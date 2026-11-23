@@ -65,6 +65,10 @@
         }
       }
       if (document.activeElement !== sel) sel.value = np.subtitleId || 'none';
+      const sl = np.sleep;
+      if (document.activeElement !== $('sleep')) $('sleep').value = sl ? String(sl.mode) : '';
+      if (sl && sl.endsAt) $('state').textContent += ` · ☾ ${Math.max(1, Math.ceil((sl.endsAt - Date.now()) / 60000))} min`;
+      else if (sl) $('state').textContent += ' · ☾';
     }
     const list = $('contList');
     $('cont').hidden = !(s.continue && s.continue.length);
@@ -106,6 +110,7 @@
   $('play').onclick = () => cmd(st && st.now && st.now.playing ? 'pause' : 'play');
   $('intro').onclick = () => cmd('skipIntro');
   $('subs').onchange = (e) => cmd('subtitle', e.target.value);
+  $('sleep').onchange = (e) => cmd('sleep', e.target.value || null);
   $('seek').oninput = () => { seeking = true; $('pos').textContent = fmt($('seek').value); paint($('seek')); };
   $('seek').onchange = async () => { await cmd('seek', +$('seek').value); setTimeout(() => { seeking = false; }, 1500); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });

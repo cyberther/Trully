@@ -281,7 +281,9 @@ function contentTypeFor(file) {
 // diferite se potrivesc între ele și derularea oriunde în film funcționează.
 
 class HlsSession {
-  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, dir, log }) {
+  // audioDelay (secunde): sunetul mai târziu (+) sau mai devreme (−) față de imagine
+  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, dir, log, audioDelay = 0 }) {
+    this.audioDelay = audioDelay || 0;
     this.info = info;
     this.audioIndex = audioIndex || 0;
     this.burnSubtitle = burnSubtitle; // index de subtitrare imagine, sau null
@@ -351,6 +353,12 @@ class HlsSession {
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y'];
     if (start > 0) args.push('-ss', String(start));
     args.push('-i', input(info.file));
+    // decalajul sunetului: același fișier, a doua oară, doar pentru sunet, mutat în timp
+    const shifted = this.audioDelay && info.audio.length;
+    if (shifted) {
+      if (start > 0) args.push('-ss', String(start));
+      args.push('-itsoffset', this.audioDelay.toFixed(3), '-i', input(info.file));
+    }
 
     if (v) {
       if (this.burnSubtitle != null) {
@@ -362,7 +370,7 @@ class HlsSession {
       if (this.encoder === 'libx264') args.push('-sc_threshold', '0');
     }
     if (info.audio.length) {
-      args.push('-map', `0:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', 'aresample=async=1:first_pts=0');
+      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', 'aresample=async=1:first_pts=0');
     }
     args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
       '-output_ts_offset', String(start), '-muxdelay', '0',
@@ -453,7 +461,8 @@ async function keyframeIndex(file, cacheDir) {
 }
 
 class CopyHlsSession {
-  constructor({ info, audioIndex, keyframes, dir, log }) {
+  constructor({ info, audioIndex, keyframes, dir, log, audioDelay = 0 }) {
+    this.audioDelay = audioDelay || 0;
     this.info = info;
     this.audioIndex = audioIndex || 0;
     this.dir = dir;
@@ -542,11 +551,22 @@ class CopyHlsSession {
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-copyts', '-start_at_zero'];
     if (pre > 0) args.push('-ss', pre.toFixed(6));
     if (!last) args.push('-to', (b + 3).toFixed(6));
-    args.push('-i', input(this.info.file), '-map', '0:v:0', '-c:v', 'copy');
+    args.push('-i', input(this.info.file));
+    // decalajul sunetului: a doua citire a fișierului, cu timpii sunetului mutați cu audioDelay;
+    // atrim taie apoi același interval [a, b] pe axa mutată
+    const d = this.audioDelay;
+    const shifted = d && this.info.audio.length;
+    if (shifted) {
+      const apre = Math.max(0, pre - Math.max(0, d) - 1);
+      if (apre > 0) args.push('-ss', apre.toFixed(6));
+      if (!last) args.push('-to', (b + 3 + Math.abs(d)).toFixed(6));
+      args.push('-itsoffset', d.toFixed(3), '-i', input(this.info.file));
+    }
+    args.push('-map', '0:v:0', '-c:v', 'copy');
     if (drop) args.push('-bsf:v', `noise=drop='${drop}'`);
     if (this.info.audio.length) {
       const trim = `atrim=start=${a.toFixed(6)}` + (last ? '' : `:end=${b.toFixed(6)}`);
-      args.push('-map', `0:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
         '-af', `aresample=async=1,${trim}`);
     }
     args.push('-sn', '-dn', '-map_metadata', '-1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', tmp);

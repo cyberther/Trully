@@ -25,6 +25,7 @@
       <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z" fill="currentColor"/><path d="m16 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
       <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M6 4h4v8a2 2 0 0 0 4 0V4h4v8a6 6 0 0 1-12 0V4Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M6 8h4M14 8h4" stroke="currentColor" stroke-width="1.75"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
       <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M10.5 18.5h3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-pc" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M2 19h20" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -212,6 +213,7 @@
     <div class="player-end">
       <button class="btn small primary" id="skipIntroBtn" hidden>Sari peste intro</button>
       <button class="btn small" id="quickStereoBtn" hidden>Pornește acum în stereo</button>
+      <button class="icon-btn sleep-btn" id="sleepBtn" title="Temporizator de oprire" aria-label="Temporizator de oprire" aria-haspopup="true"><svg class="ic"><use href="#i-moon"/></svg><span id="sleepLeft"></span></button>
       <button class="icon-btn" id="avBtn" title="Sunet și subtitrare" aria-label="Sunet și subtitrare" aria-haspopup="true"><svg class="ic"><use href="#i-cc"/></svg></button>
       <button class="icon-btn" id="muteBtn" title="Fără sunet" aria-label="Fără sunet"><svg class="ic"><use id="muteIcon" href="#i-vol"/></svg></button>
       <input type="range" id="vol" class="vol" min="0" max="100" value="50" aria-label="Volum">
@@ -225,6 +227,10 @@
     <h2>Sunet și subtitrare</h2>
     <label class="field"><span>Pista audio</span><select id="audioSel"></select></label>
     <p id="avMode" class="hint"></p>
+    <div class="field inline"><span>Întârziere sunet</span>
+      <div class="stepper"><button id="adMinus" aria-label="Sunetul mai devreme cu 50 de milisecunde">−50 ms</button><output id="adVal">0 ms</output><button id="adPlus" aria-label="Sunetul mai târziu cu 50 de milisecunde">+50 ms</button></div>
+    </div>
+    <p id="adHint" class="hint"></p>
     <label class="field"><span>Subtitrare</span><select id="subSel"></select></label>
     <div class="row-actions tight">
       <button class="btn small" id="subFile"><svg class="ic"><use href="#i-file"/></svg>Din fișier…</button>

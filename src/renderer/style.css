@@ -384,6 +384,12 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .dialog::backdrop { background: rgb(5 5 8 / .65); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; }
 .dialog-head h2 { font-size: 19px; font-weight: 650; }
+/* temporizator */
+.sleep-btn { width: auto; min-width: 36px; padding: 0 8px; gap: 5px; display: inline-flex; align-items: center; }
+.sleep-btn.on { color: var(--amber); }
+.sleep-btn span:empty { display: none; }
+.sleep-btn span { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+#quickStereoBtn:not([hidden]) ~ #sleepBtn { display: none; }
 /* telefon */
 #phoneBtn { background: transparent; border-color: transparent; color: var(--text-2); }
 #phoneBtn:hover { background: var(--surface); color: var(--text); }

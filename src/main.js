@@ -571,12 +571,12 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const item = { file: playFile, contentType: media.contentTypeFor(playFile), subs: new Map() };
     token = server.register(item);
     if (mode === 'copy') {
-      item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log });
+      item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log, audioDelay: audioDelayFor(deviceId) / 1000 });
     } else if (mode === 'hls') {
       const encoder = await media.detectEncoder();
       item.hls = new media.HlsSession({
         info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder,
-        dir: path.join(TMP, token), log,
+        dir: path.join(TMP, token), log, audioDelay: audioDelayFor(deviceId) / 1000,
       });
     }
 
@@ -872,6 +872,7 @@ function nowPlaying() {
     audio: cur.info.audio, audioIndex: cur.audioIndex,
     subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
     subOffset: cur.subOffset, video: cur.info.video, intro: introFor(cur.info.file),
+    audioDelay: audioDelayFor(cur.deviceId), sleep: sleepState(),
   };
 }
 
@@ -888,6 +889,7 @@ function discardStream(token) {
 }
 
 async function stopPlayback(disconnect) {
+  clearSleep();
   cancelDolbyUpgrade();
   stopPolling();
   savePosition(true);
@@ -919,7 +921,11 @@ function onStatus(st) {
   if (st.playerState === 'IDLE' && st.idleReason === 'FINISHED' && !cur.loading) {
     if (cur.info) store.setPosition(cur.info.file, cur.info.duration, cur.info.duration);
     const next = cur.index + 1;
-    if (next < queue.length) play({ index: next, deviceId: cur.deviceId, startAt: 0 });
+    if (sleepTimer && sleepTimer.mode === 'episode') {
+      sleepTimer = null;
+      send('toast', tr("Episodul s-a terminat; temporizatorul a oprit redarea. Noapte bună!"));
+      stopPlayback(false);
+    } else if (next < queue.length) play({ index: next, deviceId: cur.deviceId, startAt: 0 });
     else stopPlayback(false);
   } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') {
     send('status', { state: 'ERROR', message: tr("Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.") });
@@ -1518,7 +1524,8 @@ const PHONE_PAGES = { 'index.html': 'text/html; charset=utf-8', 'remote.css': 't
 // textele paginii, traduse la servire
 const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde', 'Redă sau pauză', 'Înainte 30 de secunde', 'Episodul următor',
   'Mai încet', 'Mai tare', 'Fără sunet', 'Mut', 'Subtitrare', 'Oprește', 'Nu rulează nimic acum.', 'Continuă', 'Poziție',
-  'Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.'];
+  'Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.',
+  'Oprire automată', 'Oprită', 'Peste 15 min', 'Peste 30 min', 'Peste 60 min', 'Peste 90 min', 'La final'];
 
 function phoneToken() {
   if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
@@ -1570,13 +1577,14 @@ function phoneState() {
       muted: !!(cur.volume && cur.volume.muted),
       subtitles: np.subtitles, subtitleId: np.subtitle,
       intro: intro ? { label: tr("Sari peste intro") } : null,
+      sleep: sleepState(), isEpisode: e.kind === 'episode',
     };
   }
   return { lang: store.settings.language || 'ro', device: device ? device.name : '', now, continue: phoneContinue() };
 }
 
 async function phoneCommand({ action, value } = {}) {
-  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro'];
+  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'sleep'];
   if (!allowed.includes(action)) return phoneState();
   try {
     if (action === 'playFile') {
@@ -1588,6 +1596,8 @@ async function phoneCommand({ action, value } = {}) {
       await setSubtitle(String(value));
     } else if (action === 'skipIntro') {
       await skipIntro();
+    } else if (action === 'sleep') {
+      setSleep(value === 'episode' ? 'episode' : +value || null);
     } else if (action === 'volumeStep' && !isRemotePaired(cur.deviceId || store.settings.lastDevice)) {
       // fără telecomanda TV asociată: volumul Cast, în pași de 5%
       const level = Math.max(0, Math.min(1, ((cur.volume && cur.volume.level) || 0.5) + Math.sign(+value || 1) * 0.05));
@@ -1759,6 +1769,50 @@ ipcMain.handle('os:download', async (_e, { file, fileId, language }) => {
   }
   return { path: saved, status: opensubs.status() };
 });
+
+// ---------- Întârzierea sunetului (per dispozitiv) ----------
+// Se aplică doar fluxurilor convertite de Trully (HLS). La redarea directă televizorul citește singur fișierul.
+function audioDelayFor(deviceId) {
+  const v = (store.settings.audioDelays || {})[deviceId || ''];
+  return Number.isFinite(v) ? v : 0;
+}
+ipcMain.handle('audio:delay', async (_e, ms) => {
+  const deviceId = cur.deviceId || store.settings.lastDevice;
+  if (!deviceId) return;
+  const value = Math.max(-2000, Math.min(2000, Math.round((+ms || 0) / 10) * 10));
+  store.setSettings({ audioDelays: { ...(store.settings.audioDelays || {}), [deviceId]: value } });
+  send('nowPlaying', nowPlaying());
+  // fluxul convertit se reface din poziția curentă, cu noul decalaj
+  if (cur.info && ['hls', 'copy'].includes(cur.mode) && !cur.loading) {
+    return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition(), extraSubs: cur.extraSubs });
+  }
+});
+
+// ---------- Temporizator de oprire ----------
+let sleepTimer = null; // { mode: 30 | 60 | 90 | 'episode', endsAt, timer }
+function sleepState() { return sleepTimer ? { mode: sleepTimer.mode, endsAt: sleepTimer.endsAt || null } : null; }
+function clearSleep() {
+  if (sleepTimer && sleepTimer.timer) clearTimeout(sleepTimer.timer);
+  sleepTimer = null;
+}
+function setSleep(mode) {
+  clearSleep();
+  if (mode === 'episode') sleepTimer = { mode };
+  else if ([15, 30, 45, 60, 90, 120].includes(+mode)) {
+    const ms = +mode * 60000;
+    sleepTimer = { mode: +mode, endsAt: Date.now() + ms, timer: setTimeout(sleepFire, ms) };
+  }
+  if (sleepTimer) log(tr("temporizator: {}", mode === 'episode' ? tr("la finalul episodului") : tr("peste {} min", mode)));
+  send('nowPlaying', nowPlaying());
+  return sleepState();
+}
+async function sleepFire() {
+  sleepTimer = null;
+  if (!cur.info) return;
+  send('toast', tr("Temporizatorul a oprit redarea. Noapte bună!"));
+  await stopPlayback(false).catch((e) => log(e.message));
+}
+ipcMain.handle('sleep:set', (_e, mode) => setSleep(mode));
 
 // ---------- Sari peste intro ----------
 // Când pornește un episod, îl comparăm în fundal cu episoade vecine din același sezon (amprente audio,

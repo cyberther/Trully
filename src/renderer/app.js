@@ -611,6 +611,14 @@ function renderAv() {
     surround: tr("Sunetul {} merge spre soundbar.", np && np.audioLabel),
   };
   $('avMode').textContent = np ? MODE[np.mode] || '' : '';
+  // întârzierea sunetului: se aplică doar când Trully convertește fluxul
+  const delay = np ? np.audioDelay || 0 : 0;
+  const shiftable = !!np && ['hls', 'copy'].includes(np.mode);
+  $('adVal').textContent = `${delay > 0 ? '+' : ''}${delay} ms`;
+  $('adMinus').disabled = $('adPlus').disabled = !np;
+  $('adHint').textContent = !np ? '' : shiftable
+    ? tr("Se ține minte pentru {}. Plus: sunetul vine mai târziu; minus: mai devreme.", np.device || '')
+    : tr("Filmul merge direct pe dispozitiv, deci Trully nu poate muta sunetul. Folosește sincronizarea A/V din setările televizorului, sau reglajul se aplică de la următorul film convertit.");
   const s = $('subSel');
   s.innerHTML = '';
   (np ? np.subtitles : []).forEach((t) => { const o = h('option'); o.value = t.id; o.textContent = t.label; s.appendChild(o); });
@@ -810,7 +818,9 @@ $('subSel').onchange = async () => {
 };
 $('subFile').onclick = () => api.invoke('subtitle:pick');
 $('subOnline').onclick = () => state.np && openSubSearch(state.np.file);
-$('subMinus').onclick = () => state.np && api.invoke('subtitle:offset', state.np.subOffset - 0.5);
+$('adMinus').onclick = () => state.np && api.invoke('audio:delay', (state.np.audioDelay || 0) - 50);
+$('adPlus').onclick = () => state.np && api.invoke('audio:delay', (state.np.audioDelay || 0) + 50);
+$('subMinus').onclick =() => state.np && api.invoke('subtitle:offset', state.np.subOffset - 0.5);
 $('subPlus').onclick = () => state.np && api.invoke('subtitle:offset', state.np.subOffset + 0.5);
 
 // previzualizare la derulare
@@ -1101,6 +1111,32 @@ pv.addEventListener('dblclick', toggleFullscreen);
 pv.addEventListener('click', () => $('playBtn').click());
 $('pvFull').onclick = toggleFullscreen;
 $('skipIntroBtn').onclick = () => api.invoke('intro:skip');
+
+// temporizator de oprire
+function renderSleep() {
+  const sl = state.np && state.np.sleep;
+  const btn = $('sleepBtn');
+  btn.classList.toggle('on', !!sl);
+  let label = '';
+  if (sl && sl.mode === 'episode') label = tr("ep.");
+  else if (sl && sl.endsAt) label = tr("{} min", Math.max(1, Math.ceil((sl.endsAt - Date.now()) / 60000)));
+  $('sleepLeft').textContent = label;
+  btn.title = sl ? (sl.mode === 'episode' ? tr("Se oprește la finalul episodului") : tr("Se oprește peste {}", label)) : tr("Temporizator de oprire");
+}
+setInterval(() => { if (state.np && state.np.sleep) renderSleep(); }, 15000);
+$('sleepBtn').onclick = () => {
+  const sl = state.np && state.np.sleep;
+  const set = (mode) => api.invoke('sleep:set', mode).catch((e) => toast(cleanErr(e), 'err'));
+  const isEpisode = state.np && state.np.entry && state.np.entry.kind === 'episode';
+  openMenu($('sleepBtn'), [
+    [tr("Oprește peste 15 min"), () => set(15)],
+    [tr("Oprește peste 30 min"), () => set(30)],
+    [tr("Oprește peste 60 min"), () => set(60)],
+    [tr("Oprește peste 90 min"), () => set(90)],
+    [isEpisode ? tr("La finalul episodului") : tr("La finalul filmului"), () => set('episode')],
+    ...(sl ? [[tr("Anulează temporizatorul"), () => set(null)]] : []),
+  ]);
+};
 $('pvSkipIntro').onclick = (e) => { e.stopPropagation(); api.invoke('intro:skip'); };
 $('pvBack').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); go('home'); };
 // din bara de jos, înapoi la film când rulează pe calculator
@@ -1280,7 +1316,7 @@ $('osForm').addEventListener('submit', (e) => { if (e.submitter && e.submitter.v
 // ---------- evenimente din aplicație ----------
 api.on('devices', (d) => { state.devices = d; renderDevices(); if (state.view === 'home') renderHero(); });
 api.on('library', (l) => { state.library = l; render(); });
-api.on('nowPlaying', (np) => { state.np = np; renderPlayer(); renderDevices(); if (!$('avPop').hidden) renderAv(); render(); });
+api.on('nowPlaying', (np) => { state.np = np; renderPlayer(); renderSleep(); renderDevices(); if (!$('avPop').hidden) renderAv(); render(); });
 api.on('status', (st) => {
   const prev = state.status.state;
   state.status = { ...state.status, message: undefined, canStartStereo: false, ...st };
