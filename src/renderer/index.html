@@ -125,6 +125,10 @@
           <button class="btn primary" data-pick="folder"><svg class="ic"><use href="#i-plus"/></svg>Adaugă folder</button>
         </div>
       </div>
+      <details class="roots">
+        <summary>Folderele urmărite</summary>
+        <ul id="rootList"></ul>
+      </details>
       <div class="filter-row">
         <div class="search"><svg class="ic"><use href="#i-search"/></svg><input id="libSearch" placeholder="Caută în bibliotecă" spellcheck="false" aria-label="Caută în bibliotecă"></div>
         <div class="seg" role="tablist" aria-label="Arată">
@@ -135,10 +139,6 @@
       </div>
       <div id="libGrid" class="grid"></div>
       <p id="libNone" class="muted center" hidden>Nimic nu se potrivește căutării.</p>
-      <details class="roots">
-        <summary>Folderele urmărite</summary>
-        <ul id="rootList"></ul>
-      </details>
     </section>
 
     <!-- SERIAL -->
