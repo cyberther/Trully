@@ -1,7 +1,7 @@
 {
   "name": "trully",
   "productName": "Trully",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Trully",
@@ -17,6 +17,7 @@
     "castv2-client": "^1.2.0",
     "hls.js": "^1.7.4",
     "node-forge": "^1.4.4",
+    "qrcode-generator": "^2.0.4",
     "tesseract.js": "^6.0.1",
     "webtorrent": "^3.0.21"
   },

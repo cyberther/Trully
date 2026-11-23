@@ -27,16 +27,59 @@ class MediaServer {
 
   removeStream(file) { this.streams.delete(file); }
 
-  start() {
+  // Port fix (preferred), ca linkul telecomenzii de pe telefon să rămână valabil; dacă e ocupat, oricare.
+  start(preferred = 0) {
     this.server = http.createServer((req, res) => this.handle(req, res).catch((e) => {
       this.log('eroare server: ' + e.message);
       if (!res.headersSent) res.writeHead(500, CORS);
       res.end();
     }));
-    return new Promise((resolve) => this.server.listen(0, '0.0.0.0', () => {
+    const listen = (port) => new Promise((resolve, reject) => {
+      const onError = (e) => { this.server.off('listening', onOk); reject(e); };
+      const onOk = () => { this.server.off('error', onError); resolve(); };
+      this.server.once('error', onError);
+      this.server.once('listening', onOk);
+      this.server.listen(port, '0.0.0.0');
+    });
+    return listen(preferred).catch(() => listen(0)).then(() => {
       this.port = this.server.address().port;
-      resolve(this.port);
-    }));
+      return this.port;
+    });
+  }
+
+  // ---------- Telecomanda de pe telefon (/r/<cod secret>/...) ----------
+  // remote: { token(), page(name) -> { body, type } | null, state(), command(body), art() -> Buffer | null }
+  async handleRemote(req, res, token, rest) {
+    const want = Buffer.from(this.remote.token());
+    const got = Buffer.from(token);
+    const headers = {
+      'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    };
+    if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) { res.writeHead(404, headers); return res.end(); }
+    if (rest === '/state' && req.method === 'GET') {
+      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify(await this.remote.state()));
+    }
+    if (rest === '/cmd' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (body.length > 4096) { res.writeHead(413, headers); return res.end(); } }
+      let data;
+      try { data = JSON.parse(body); } catch (_) { res.writeHead(400, headers); return res.end(); }
+      const out = await this.remote.command(data);
+      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify(out));
+    }
+    if (rest === '/art' && req.method === 'GET') {
+      const jpg = await this.remote.art().catch(() => null);
+      if (!jpg) { res.writeHead(204, headers); return res.end(); }
+      res.writeHead(200, { ...headers, 'Content-Type': 'image/jpeg', 'Content-Length': jpg.length });
+      return res.end(jpg);
+    }
+    const page = req.method === 'GET' && this.remote.page(rest === '' || rest === '/' ? 'index.html' : rest.slice(1));
+    if (!page) { res.writeHead(404, headers); return res.end(); }
+    res.writeHead(200, { ...headers, 'Content-Type': page.type });
+    return res.end(page.body);
   }
 
   // Item: { file, contentType, hls?: HlsSession, subs: Map<id, () => Promise<string vtt>> }
@@ -58,6 +101,8 @@ class MediaServer {
 
   async handle(req, res) {
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
+    const r = this.remote && req.url.match(/^\/r\/([0-9a-f]{32})(\/[a-z.]*)?(?:\?.*)?$/);
+    if (r) return this.handleRemote(req, res, r[1], r[2] || '');
     // flux torrent pentru FFmpeg (doar de pe acest calculator)
     const t = req.url.match(/^\/t\/([0-9a-f]+)\//);
     if (t) {

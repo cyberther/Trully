@@ -99,8 +99,9 @@ class OpenSubtitles {
   async search({ file, query, languages }) {
     const parsed = file ? parseName(file) : {};
     const params = {};
-    const langs = (languages || this.store.settings.subLanguages || 'ro,en')
-      .toLowerCase().split(/[\s,]+/).filter(Boolean).sort().join(',');
+    // ordinea preferată de utilizator (pentru sortarea rezultatelor); API-ul vrea lista sortată
+    const order = (languages || this.store.settings.subLanguages || 'ro,en').toLowerCase().split(/[\s,]+/).filter(Boolean);
+    const langs = [...order].sort().join(',');
     if (langs) params.languages = langs;
     const q = (query != null ? query : parsed.query || '').trim();
     if (q) params.query = q.toLowerCase();
@@ -129,7 +130,6 @@ class OpenSubtitles {
       };
     }).filter((x) => x.fileId);
     // Potrivirile exacte (după hash) primele, apoi limba preferată, apoi descărcările.
-    const order = langs.split(',');
     items.sort((a, b) => (b.hashMatch - a.hashMatch) || (order.indexOf(a.language) - order.indexOf(b.language)) || (b.downloads - a.downloads));
     return { items, query: q, hash, parsed };
   }

@@ -11,11 +11,12 @@ const { CastSession } = require('./cast');
 const { LocalSession } = require('./local-session');
 const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
 const { TorrentEngine } = require('./torrents');
-const { MediaServer } = require('./server');
+const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library } = require('./library');
+const { Tmdb } = require('./tmdb');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
 if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', process.env.TRULLY_USERDATA);
@@ -85,7 +86,10 @@ const cur = {
 };
 let wakeLock = null;
 
-const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
+const send = (ch, data) => {
+  if (ch === 'volume' && data) cur.volume = data;
+  if (win && !win.isDestroyed()) win.webContents.send(ch, data);
+};
 const log = (msg) => { console.log('[trully]', msg); send('log', String(msg)); };
 
 // ---------- Fereastra ----------
@@ -151,11 +155,13 @@ app.whenReady().then(async () => {
   if (!['ro', 'en'].includes(store.settings.language)) store.settings.language = installedLanguage();
   setLanguage(store.settings.language);
   library = new Library(store);
+  tmdb = new Tmdb({ dir: app.getPath('userData'), getKey: () => store.settings.tmdbKey, getLanguage: () => store.settings.language, log });
   fillDurations();
   opensubs = new OpenSubtitles(store, secret, app.getVersion());
   cleanStaleTemp();
   server = new MediaServer(log);
-  await server.start();
+  server.remote = phoneRemote();
+  await server.start(PHONE_PORT);
   discovery = new Discovery(log);
   discovery.on('change', () => send('devices', deviceList()));
   discovery.start();
@@ -165,6 +171,7 @@ app.whenReady().then(async () => {
     send('encoder', e);
   });
   createWindow();
+  setTimeout(() => enrichLibrary(), 4000);
   if (process.env.TRULLY_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
   // fișiere deschise cu „Deschide cu Trully”
   const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => fs.existsSync(a));
@@ -243,7 +250,7 @@ function addToQueue(paths) {
 let libTimer = null;
 function sendLibrary(now) {
   clearTimeout(libTimer);
-  const go = () => send('library', library.view());
+  const go = () => send('library', libraryView());
   if (now) go(); else libTimer = setTimeout(go, 800);
 }
 
@@ -251,8 +258,73 @@ function addToLibrary(paths) {
   const added = library.addRoots(paths);
   sendLibrary(true);
   fillDurations();
+  enrichLibrary();
   return added;
 }
+
+// ---------- TMDB: imagini, descrieri, titluri de episoade ----------
+let tmdb = null;
+let enriching = false;
+
+// Biblioteca, cu ce știm deja de la TMDB (fără rețea).
+function libraryView() {
+  const v = library.view();
+  if (!tmdb || !tmdb.enabled) return v;
+  const movieMeta = (m) => tmdb.cachedMovie(m.title, m.year);
+  const episodeMeta = (show, e) => {
+    const ep = show && tmdb.cachedEpisode(show.id, e.season, e.episode);
+    return { ...e, epTitle: e.epTitle || (ep && ep.title) || e.epTitle, overview: ep && ep.overview, meta: show ? { image: show.image, overview: show.overview, title: show.title } : null };
+  };
+  v.movies = v.movies.map((m) => ({ ...m, meta: movieMeta(m) }));
+  v.series = v.series.map((sr) => {
+    const show = tmdb.cachedShow(sr.title);
+    const episodes = sr.episodes.map((e) => episodeMeta(show, e));
+    const byFile = new Map(episodes.map((e) => [e.file, e]));
+    return { ...sr, meta: show, episodes, next: sr.next ? byFile.get(sr.next.file) : null };
+  });
+  if (v.continue) {
+    const c = v.continue;
+    if (c.kind === 'episode') {
+      const show = tmdb.cachedShow(c.series);
+      v.continue = episodeMeta(show, c);
+      Object.assign(v.continue, { seriesKey: c.seriesKey, seriesTitle: c.seriesTitle, reason: c.reason, at: c.at });
+    } else v.continue = { ...c, meta: movieMeta(c) };
+  }
+  return v;
+}
+
+// În fundal, câte un titlu pe rând: filmele, serialele și sezoanele care nu sunt încă în cache.
+async function enrichLibrary() {
+  if (enriching || !tmdb || !tmdb.enabled) return;
+  enriching = true;
+  try {
+    const v = library.view();
+    let n = 0;
+    const tick = () => { if (++n % 5 === 0) sendLibrary(); };
+    for (const m of v.movies) { await tmdb.movie(m.title, m.year); tick(); }
+    for (const sr of v.series) {
+      const show = await tmdb.show(sr.title);
+      tick();
+      if (show && show.id) for (const season of sr.seasons) { await tmdb.season(show.id, season); tick(); }
+    }
+  } catch (e) {
+    log(tr("TMDB: ") + (e.code === 'BAD_KEY' ? tr("cheia nu e bună") : e.message));
+  } finally {
+    enriching = false;
+    sendLibrary(true);
+  }
+}
+
+ipcMain.handle('tmdb:image', async (_e, id) => {
+  const p = tmdb && tmdb.imagePath(id);
+  if (!p) return null;
+  return 'data:image/jpeg;base64,' + (await fs.promises.readFile(p)).toString('base64');
+});
+ipcMain.handle('tmdb:check', async () => {
+  if (!tmdb || !tmdb.enabled) return { ok: false, empty: true };
+  try { await tmdb.check(); enrichLibrary(); return { ok: true }; }
+  catch (e) { return { ok: false, error: e.code === 'BAD_KEY' ? tr("Cheia nu e bună.") : e.message }; }
+});
 
 // Durata fiecărui episod (pentru „se termină la…”), aflată în fundal, câte un fișier pe rând.
 let durationsRunning = false;
@@ -446,6 +518,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const choices = subtitleChoices(info, extraSubs);
 
     // Alegere automată: subtitrare externă, altfel prima pistă text în română, altfel nimic.
+    const autoPicked = subtitle === 'auto';
     if (subtitle === 'auto') {
       // din torrent nu alegem singuri subtitrări din fișier: extragerea lor ar aștepta tot filmul
       const embedded = choices.filter((c) => (!streaming && (c.kind === 'embedded' || c.kind === 'image')) || c.cached);
@@ -619,6 +692,11 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         upgradeToDolbyWhenReady(backgroundDolby, token);
         backgroundDolby = null;
       }
+      queueIntro(q.file);
+      if (queue[index + 1]) queueIntro(queue[index + 1].file);
+      if (autoPicked && !preparedDolby && !media.isStreaming(q.file)) {
+        autoSubtitle(q.file, info, choices, token).catch((e) => log(tr("subtitrare automată: ") + e.message));
+      }
       if (initialTrack && !loaded?.activeTrackIds?.includes(initialTrack)) {
         session.setTracks([initialTrack], textTrackStyle()).catch((e) => {
           if (cur.token === token) send('toast', tr("Televizorul nu a activat subtitrarea: ") + e.message);
@@ -789,11 +867,11 @@ function nowPlaying() {
   return {
     file: cur.info.file, entry: e, next: nextQ ? library.entry(nextQ.file) : null,
     remainingInQueue: queue.slice(cur.index + 1).map((q) => library.duration(q.file) || 0).reduce((a, b) => a + b, 0),
-    device: device ? device.name : null,
+    device: device ? device.name : null, deviceId: cur.deviceId,
     index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode, audioLabel: cur.audioLabel,
     audio: cur.info.audio, audioIndex: cur.audioIndex,
     subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
-    subOffset: cur.subOffset, video: cur.info.video,
+    subOffset: cur.subOffset, video: cur.info.video, intro: introFor(cur.info.file),
   };
 }
 
@@ -889,14 +967,14 @@ function currentPosition() { return (cur.status && cur.status.currentTime) || 0;
 
 ipcMain.handle('init', async () => ({
   devices: deviceList(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
-  version: app.getVersion(), encoder: detectedEncoder, library: library.view(), dolbyProgress: cur.dolbyUpgrade?.message,
+  version: app.getVersion(), encoder: detectedEncoder, library: libraryView(), dolbyProgress: cur.dolbyUpgrade?.message,
   remotePaired: remotePairedList(),
   status: cur.status ? { state: cur.status.playerState, position: cur.status.currentTime } : null,
 }));
 
 // ---------- Biblioteca: IPC ----------
 
-ipcMain.handle('library:get', () => library.view());
+ipcMain.handle('library:get', () => libraryView());
 ipcMain.handle('library:add', (_e, paths) => addToLibrary(paths || []));
 ipcMain.handle('library:pick', async (_e, { folder } = {}) => {
   const r = await dialog.showOpenDialog(win, {
@@ -908,7 +986,7 @@ ipcMain.handle('library:pick', async (_e, { folder } = {}) => {
 });
 ipcMain.handle('library:hide', (_e, files) => { library.hide(files || []); sendLibrary(true); });
 ipcMain.handle('library:removeRoot', (_e, p) => { library.removeRoot(p); sendLibrary(true); });
-ipcMain.handle('library:rescan', () => { library.scan(); fillDurations(); sendLibrary(true); return library.view(); });
+ipcMain.handle('library:rescan', () => { library.scan(); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
 ipcMain.handle('library:watched', (_e, { files, watched }) => {
   for (const f of files || []) { library.markWatched(f, watched); if (watched) store.clearPosition(f); }
   sendLibrary(true);
@@ -1025,7 +1103,10 @@ ipcMain.handle('queue:resetPosition', (_e, i) => {
 
 ipcMain.handle('play', (_e, opts) => play(opts));
 
-ipcMain.handle('control', async (_e, { action, value }) => {
+ipcMain.handle('control', (_e, { action, value }) => control(action, value));
+
+// Comenzile de redare, aceleași din fereastră și de pe telefon.
+async function control(action, value) {
   const s = cur.session;
   if (action === 'quickStereo' && cur.stereoRequest) {
     const startStereo = cur.stereoRequest;
@@ -1053,7 +1134,22 @@ ipcMain.handle('control', async (_e, { action, value }) => {
     case 'next': if (cur.index + 1 < queue.length) return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 }); return;
     case 'prev': if (cur.index > 0) return play({ index: cur.index - 1, deviceId: cur.deviceId, startAt: 0 }); return;
   }
-});
+}
+
+// Mută filmul pe alt dispozitiv (televizor ↔ acest calculator), din același punct.
+async function moveTo(deviceId) {
+  if (!cur.info || cur.deviceId === deviceId || cur.index < 0) return false;
+  const at = currentPosition();
+  const keep = { index: cur.index, audioIndex: cur.audioIndex, subtitle: cur.subtitle, extraSubs: cur.extraSubs };
+  const old = cur.session;
+  cancelDolbyUpgrade();
+  stopPolling();
+  cur.session = null;
+  if (old) old.stop().catch(() => {});
+  log(tr("mut filmul pe {} de la {}", (getDevice(deviceId) || {}).name || deviceId, Math.round(at) + 's'));
+  return play({ ...keep, deviceId, startAt: at });
+}
+ipcMain.handle('play:move', (_e, deviceId) => moveTo(deviceId));
 
 // ---------- Torrente: redare cât se descarcă ----------
 // Fișierul se salvează în Video\Trully Torrents. Cât nu e complet, FFmpeg și televizorul îl citesc
@@ -1342,7 +1438,8 @@ ipcMain.handle('track:audio', (_e, audioIndex) => {
   return play({ index: cur.index, deviceId: cur.deviceId, audioIndex, subtitle: cur.subtitle, startAt: currentPosition() });
 });
 
-ipcMain.handle('track:subtitle', async (_e, id) => {
+ipcMain.handle('track:subtitle', (_e, id) => setSubtitle(id));
+async function setSubtitle(id) {
   if (!cur.info || !cur.session || cur.loading) return;
   const prev = (cur.choices || []).find((c) => c.id === cur.subtitle) || {};
   const next = (cur.choices || []).find((c) => c.id === id) || { id: 'none' };
@@ -1368,7 +1465,7 @@ ipcMain.handle('track:subtitle', async (_e, id) => {
   if (cur.session !== session || cur.token !== token) return;
   cur.subtitle = next.id;
   send('nowPlaying', nowPlaying());
-});
+}
 
 ipcMain.handle('subtitle:offset', (_e, offset) => {
   if (!cur.info) return;
@@ -1397,7 +1494,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps',
+const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
   'torrentEncryption', 'torrentStealth', 'torrentVpnOnly'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
@@ -1410,8 +1507,142 @@ ipcMain.handle('settings:set', (_e, patch) => {
   return publicSettings(saved);
 });
 ipcMain.handle('vpn:status', () => activeVpn());
-// Tokenul nu pleacă spre interfață.
-function publicSettings(s) { const { osToken, ...rest } = s; return rest; }
+// Tokenurile nu pleacă spre interfață.
+function publicSettings(s) { const { osToken, remoteToken, ...rest } = s; return rest; }
+
+// ---------- Telecomanda de pe telefon ----------
+// O pagină servită de Trully în rețeaua locală, la http://<IP>:47821/r/<cod secret>/.
+// Codul (128 de biți) se păstrează între porniri; „Schimbă linkul” îl înlocuiește.
+const PHONE_PORT = 47821;
+const PHONE_PAGES = { 'index.html': 'text/html; charset=utf-8', 'remote.css': 'text/css; charset=utf-8', 'remote.js': 'text/javascript; charset=utf-8' };
+// textele paginii, traduse la servire
+const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde', 'Redă sau pauză', 'Înainte 30 de secunde', 'Episodul următor',
+  'Mai încet', 'Mai tare', 'Fără sunet', 'Mut', 'Subtitrare', 'Oprește', 'Nu rulează nimic acum.', 'Continuă', 'Poziție',
+  'Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.'];
+
+function phoneToken() {
+  if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
+  return store.settings.remoteToken;
+}
+
+function phoneUrl() {
+  // adresa calculatorului din aceeași rețea cu televizoarele (nu un adaptor virtual)
+  const tv = discovery && discovery.list()[0];
+  return `http://${localAddressFor(tv ? tv.address : null)}:${server.port}/r/${phoneToken()}/`;
+}
+
+function phoneContinue() {
+  const lib = libraryView();
+  const items = [];
+  for (const sr of lib.series) {
+    if (sr.next && sr.lastActivity && sr.watchedCount < sr.episodes.length) {
+      items.push({ at: sr.lastActivity, file: sr.next.file, title: sr.title, detail: [sr.next.code, sr.next.epTitle].filter(Boolean).join(' · ') });
+    }
+  }
+  for (const m of lib.movies) {
+    if (m.position && !m.watched) items.push({ at: m.lastAt || 0, file: m.file, title: m.title, detail: tr("rămas la {}", fmtTime(m.position)) });
+  }
+  return items.sort((a, b) => b.at - a.at).slice(0, 6).map(({ at, ...rest }) => rest);
+}
+const fmtTime = (sec) => {
+  sec = Math.floor(sec || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
+};
+
+function phoneState() {
+  const np = nowPlaying();
+  const st = cur.status || {};
+  const device = getDevice(cur.deviceId || store.settings.lastDevice);
+  let now = null;
+  if (np) {
+    const e = np.entry || {};
+    const playing = ['PLAYING', 'BUFFERING'].includes(st.playerState);
+    const label = { PLAYING: tr("În redare"), PAUSED: tr("Pe pauză"), BUFFERING: tr("Se încarcă"), IDLE: tr("Oprit") }[st.playerState] || '';
+    const intro = introNow();
+    now = {
+      file: np.file,
+      title: e.kind === 'episode' ? e.series : (e.title || np.name),
+      subtitle: e.kind === 'episode' ? [e.code, e.epTitle].filter(Boolean).join(' · ') : (e.year ? String(e.year) : ''),
+      position: currentPosition(), duration: np.duration || 0, playing,
+      stateLabel: label, message: cur.loading ? tr("Se încarcă…") : '',
+      hasPrev: cur.index > 0, hasNext: cur.index + 1 < queue.length,
+      muted: !!(cur.volume && cur.volume.muted),
+      subtitles: np.subtitles, subtitleId: np.subtitle,
+      intro: intro ? { label: tr("Sari peste intro") } : null,
+    };
+  }
+  return { lang: store.settings.language || 'ro', device: device ? device.name : '', now, continue: phoneContinue() };
+}
+
+async function phoneCommand({ action, value } = {}) {
+  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro'];
+  if (!allowed.includes(action)) return phoneState();
+  try {
+    if (action === 'playFile') {
+      // doar fișiere din bibliotecă
+      if (typeof value === 'string' && library.files.includes(value)) {
+        await playFile({ file: value, deviceId: cur.deviceId || store.settings.lastDevice || 'local' });
+      }
+    } else if (action === 'subtitle') {
+      await setSubtitle(String(value));
+    } else if (action === 'skipIntro') {
+      await skipIntro();
+    } else if (action === 'volumeStep' && !isRemotePaired(cur.deviceId || store.settings.lastDevice)) {
+      // fără telecomanda TV asociată: volumul Cast, în pași de 5%
+      const level = Math.max(0, Math.min(1, ((cur.volume && cur.volume.level) || 0.5) + Math.sign(+value || 1) * 0.05));
+      await control('volume', level);
+    } else if (['skip', 'seek'].includes(action)) {
+      if (Number.isFinite(+value)) await control(action, +value);
+    } else {
+      await control(action, value);
+    }
+  } catch (e) { log(tr("telecomanda telefon: ") + e.message); }
+  await new Promise((r) => setTimeout(r, 250));
+  return phoneState();
+}
+
+const phoneArtCache = new Map();
+async function phoneArt() {
+  if (!cur.info || !cur.info.video) return null;
+  const t = Math.floor(currentPosition() / 120) * 120 + 30;
+  const key = cur.info.file + '|' + t;
+  if (!phoneArtCache.has(key)) {
+    phoneArtCache.set(key, await media.thumbnail(cur.info.file, Math.min(t, Math.max(0, (cur.info.duration || t) - 5)), 640, !!cur.info.video.hdr));
+    if (phoneArtCache.size > 20) phoneArtCache.delete(phoneArtCache.keys().next().value);
+  }
+  return phoneArtCache.get(key);
+}
+
+function phoneRemote() {
+  return {
+    token: phoneToken,
+    page: (name) => {
+      if (!PHONE_PAGES[name]) return null;
+      let body = fs.readFileSync(path.join(__dirname, 'remote', name), 'utf8');
+      if (name === 'index.html') {
+        for (const text of PHONE_TEXT) body = body.split(text).join(tr(text));
+        body = body.replace('<html lang="ro">', `<html lang="${store.settings.language || 'ro'}">`);
+      }
+      return { body, type: PHONE_PAGES[name] };
+    },
+    state: phoneState,
+    command: phoneCommand,
+    art: phoneArt,
+  };
+}
+
+ipcMain.handle('phone:info', () => {
+  const url = phoneUrl();
+  const qr = require('qrcode-generator')(0, 'M');
+  qr.addData(url);
+  qr.make();
+  return { url, qr: qr.createDataURL(6, 2), sameNetwork: !!(discovery && discovery.list().length) };
+});
+ipcMain.handle('phone:reset', () => {
+  store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
+  return true;
+});
 
 ipcMain.handle('settings:language', (_e, language) => {
   if (language !== 'ro' && language !== 'en') return;
@@ -1446,6 +1677,66 @@ ipcMain.handle('thumb', async (_e, t) => {
 
 // ---------- OpenSubtitles ----------
 
+// ---------- Subtitrare automată de pe OpenSubtitles ----------
+// Când filmul nu are subtitrare în prima limbă preferată, o căutăm după hash (potrivită exact cu fișierul)
+// și o punem singuri. O singură încercare pe fișier în 7 zile, ca să nu consumăm descărcările zilnice.
+const LANG_CODES = { ro: ['ro', 'rum', 'ron'], en: ['en', 'eng'], fr: ['fr', 'fre', 'fra'], de: ['de', 'ger', 'deu'], es: ['es', 'spa'], it: ['it', 'ita'], hu: ['hu', 'hun'] };
+function hasSubtitleIn(info, extra, lang) {
+  const codes = LANG_CODES[lang] || [lang];
+  const ext = [...info.external, ...(extra || [])].some((e) => codes.some((c) => new RegExp('(^|[._\\s-])' + c + '([._\\s-]|$)', 'i').test(e.language || e.name || '')));
+  const emb = info.subtitles.some((t) => (t.text || t.image) && codes.includes((t.language || '').toLowerCase()));
+  return ext || emb;
+}
+
+// Fără potrivire după hash, acceptăm o subtitrare doar dacă e pentru același film: cuvintele din numele
+// fișierului se regăsesc în titlul ei, iar anul (dacă îl știm) e același.
+function sameTitle(parsed, item) {
+  const norm = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = norm(parsed.query).split(' ').filter((w) => w.length > 1);
+  if (!words.length) return false;
+  const title = ' ' + norm(item.title) + ' ';
+  const found = words.filter((w) => title.includes(' ' + w + ' ')).length;
+  if (found / words.length < 0.8) return false;
+  if (parsed.year && !title.includes(' ' + parsed.year + ' ')) return false;
+  return true;
+}
+
+async function autoSubtitle(file, info, choices, token) {
+  if (!store.settings.autoSubs || !opensubs.status().hasKey) return;
+  const lang = (store.settings.subLanguages || 'ro').toLowerCase().split(/[\s,]+/).filter(Boolean)[0] || 'ro';
+  if (hasSubtitleIn(info, cur.extraSubs, lang)) return;
+  store.data.autoSubs ||= {};
+  const last = store.data.autoSubs[file];
+  if (last && Date.now() - last < 7 * 864e5) return;
+  store.data.autoSubs[file] = Date.now();
+  store.save();
+  const r = await opensubs.search({ file, languages: lang });
+  // potrivirea exactă (hash) e sigură; altfel doar una făcută de oameni, nu tradusă automat
+  // fără hash: dintre cele pentru același film, cea cu numele de versiune cel mai apropiat de fișier
+  // (aceeași sursă — remux, bluray, web — înseamnă de obicei aceeași sincronizare), apoi cea mai descărcată
+  const tokens = (t) => new Set(String(t || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1));
+  const titleWords = tokens(`${r.parsed.query || ''} ${r.parsed.year || ''}`);
+  const mine = new Set([...tokens(path.basename(file, path.extname(file)))].filter((w) => !titleWords.has(w)));
+  const overlap = (x) => [...tokens(x.release)].filter((w) => mine.has(w)).length;
+  const byName = r.items.filter((x) => x.language === lang && !x.machine && x.downloads >= 50 && sameTitle(r.parsed, x))
+    .sort((a, b) => overlap(b) - overlap(a) || b.downloads - a.downloads);
+  const best = r.items.find((x) => x.language === lang && x.hashMatch) || byName[0];
+  if (!best) { log(tr("subtitrare automată: nimic în {} pentru {}", lang, path.basename(file))); return; }
+  const dl = await opensubs.download({ fileId: best.fileId, videoFile: file, language: lang });
+  const saved = await saveNextToVideo(file, lang, dl.ext, dl.buffer, path.join(app.getPath('userData'), 'subtitles'));
+  infoCache.delete(file);
+  log(tr("subtitrare automată: {} ({})", path.basename(saved), best.hashMatch ? tr("potrivită exact") : tr("după nume")));
+  // dacă filmul rulează tot, trecem pe ea din același punct
+  if (cur.token !== token || !cur.info || cur.info.file !== file) return;
+  const extra = [...(cur.extraSubs || []).filter((e) => e.path !== saved), { path: saved, name: path.basename(saved), language: lang }];
+  const fresh = subtitleChoices(await getInfo(file), extra);
+  const id = fresh.find((c) => c.path === saved).id;
+  send('toast', best.hashMatch
+    ? tr("Am găsit pe OpenSubtitles subtitrare în {}, potrivită exact cu fișierul. O pornesc.", lang.toUpperCase())
+    : tr("Am găsit pe OpenSubtitles subtitrare în {}. O pornesc; dacă nu e sincronizată, o poți potrivi din Sunet și subtitrare.", lang.toUpperCase()));
+  await play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition(), extraSubs: extra });
+}
+
 ipcMain.handle('os:status', () => opensubs.status());
 ipcMain.handle('os:login', (_e, { username, password }) => opensubs.login(username, password));
 ipcMain.handle('os:logout', () => opensubs.logout());
@@ -1468,3 +1759,89 @@ ipcMain.handle('os:download', async (_e, { file, fileId, language }) => {
   }
   return { path: saved, status: opensubs.status() };
 });
+
+// ---------- Sari peste intro ----------
+// Când pornește un episod, îl comparăm în fundal cu episoade vecine din același sezon (amprente audio,
+// vezi intro.js). Rezultatul (sau „nimic”) se păstrează în intros.json, pentru ambele episoade.
+const introLib = require('./intro');
+let introData = null;
+const introPrints = new Map(); // fișier -> amprentă (doar în sesiunea curentă)
+const introQueue = [];
+let introBusy = false;
+
+function introStore() {
+  if (!introData) {
+    try { introData = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'intros.json'), 'utf8')); } catch (_) { introData = {}; }
+  }
+  return introData;
+}
+function saveIntros() {
+  fs.promises.writeFile(path.join(app.getPath('userData'), 'intros.json'), JSON.stringify(introStore())).catch((e) => log(e.message));
+}
+function introFor(file) {
+  const e = introStore()[file];
+  return e && e.end ? { start: e.start, end: e.end } : null;
+}
+// butonul apare din intro până cu 3 s înainte de final
+function introNow() {
+  const it = cur.info && introFor(cur.info.file);
+  if (!it || cur.loading) return null;
+  const pos = currentPosition();
+  return pos >= Math.max(0, it.start - 1) && pos < it.end - 3 ? it : null;
+}
+async function skipIntro() {
+  const it = cur.info && introFor(cur.info.file);
+  if (it) await control('seek', it.end);
+}
+ipcMain.handle('intro:skip', () => skipIntro());
+
+async function introPrint(file) {
+  if (!introPrints.has(file)) {
+    const pcm = await introLib.decode(media.FFMPEG, file);
+    introPrints.set(file, introLib.fingerprint(pcm));
+    if (introPrints.size > 12) introPrints.delete(introPrints.keys().next().value);
+  }
+  return introPrints.get(file);
+}
+
+function queueIntro(file) {
+  const e = library.entry(file);
+  if (!e || e.kind !== 'episode' || media.isStreaming(file) || introStore()[file] || introQueue.includes(file)) return;
+  introQueue.push(file);
+  runIntroQueue();
+}
+
+async function runIntroQueue() {
+  if (introBusy) return;
+  introBusy = true;
+  try {
+    while (introQueue.length) {
+      const file = introQueue.shift();
+      if (introStore()[file]) continue;
+      const me = library.entry(file);
+      // episoade din același sezon, cele mai apropiate întâi
+      const sib = library.files.map((x) => library.entry(x))
+        .filter((x) => x.kind === 'episode' && x.file !== file && x.series.toLowerCase() === me.series.toLowerCase() && x.season === me.season)
+        .sort((a, b) => Math.abs(a.episode - me.episode) - Math.abs(b.episode - me.episode)).slice(0, 3);
+      if (!sib.length) continue;
+      let found = null;
+      try {
+        const a = await introPrint(file);
+        for (const other of sib) {
+          const r = introLib.commonSegment(a, await introPrint(other.file));
+          if (r) { found = { r, other }; break; }
+        }
+      } catch (e) { log(tr("intro: ") + e.message); continue; }
+      const data = introStore();
+      if (found) {
+        data[file] = { ...found.r.a, at: Date.now() };
+        if (!data[found.other.file] || !data[found.other.file].end) data[found.other.file] = { ...found.r.b, at: Date.now() };
+        log(tr("intro găsit în {}: {}–{} s", path.basename(file), Math.round(found.r.a.start), Math.round(found.r.a.end)));
+      } else data[file] = { none: true, at: Date.now() };
+      saveIntros();
+      if (cur.info && cur.info.file === file) send('nowPlaying', nowPlaying());
+    }
+  } finally {
+    introBusy = false;
+  }
+}

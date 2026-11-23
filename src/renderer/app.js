@@ -23,7 +23,7 @@ const dur = (sec) => {
 };
 const clock = (secFromNow) => new Date(Date.now() + secFromNow * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
 const epLine = (e) => (e.kind === 'episode' ? tr("Sezonul {}, episodul {}", e.season, e.episode) : (e.year ? String(e.year) : tr("Film")));
-const titleOf = (e) => (e.kind === 'episode' ? e.series : e.title);
+const titleOf = (e) => (e.meta && e.meta.title) || (e.kind === 'episode' ? e.series : e.title);
 const cleanErr = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 // ---------- mesaje ----------
@@ -60,6 +60,25 @@ function loadFrame(img, file, t, width = 480) {
   }
   frameUrl(file, t, width).then((url) => {
     if (!url || img.dataset.want !== `${file}|${t}`) return;
+    img.onload = () => img.classList.add('ready');
+    img.src = url;
+  });
+}
+// Imaginea de la TMDB, dacă o avem; altfel un cadru din film.
+const tmdbUrls = new Map();
+function tmdbUrl(id) {
+  if (!tmdbUrls.has(id)) tmdbUrls.set(id, api.invoke('tmdb:image', id).catch(() => null));
+  return tmdbUrls.get(id);
+}
+function loadArt(img, entry, file, t, width) {
+  const id = entry && entry.meta && entry.meta.image;
+  if (!id) return loadFrame(img, file, t, width);
+  if (img.dataset.want === 'tmdb|' + id) return;
+  img.classList.remove('ready');
+  img.dataset.want = 'tmdb|' + id;
+  tmdbUrl(id).then((url) => {
+    if (img.dataset.want !== 'tmdb|' + id) return;
+    if (!url) { loadFrame(img, file, t, width); return; }
     img.onload = () => img.classList.add('ready');
     img.src = url;
   });
@@ -107,10 +126,20 @@ function renderDevices() {
     b.setAttribute('aria-selected', String(d && d.id === dev.id));
     b.appendChild(icon(dev.local ? 'pc' : /speaker|mini|nest|audio/i.test(dev.model) ? 'speaker' : 'tv'));
     const t = h('span');
-    t.append(h('span', 'd-name', dev.name), h('span', 'd-model', dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model));
+    // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
+    const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
+    const model = dev.local ? tr("Redă în fereastra Trully") : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
+    t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
-    b.onclick = async () => { state.settings = await api.invoke('settings:set', { lastDevice: dev.id }); renderDevices(); renderHome(); closePops(); };
+    b.onclick = async () => {
+      state.settings = await api.invoke('settings:set', { lastDevice: dev.id });
+      renderDevices(); renderHome(); closePops();
+      if (moveHere) {
+        toast(tr("Mut filmul pe {}…", dev.name), 'info', 3000);
+        api.invoke('play:move', dev.id).catch((e) => toast(cleanErr(e), 'err'));
+      }
+    };
     li.appendChild(b);
     list.appendChild(li);
   }
@@ -183,7 +212,7 @@ function renderHero() {
   const picked = state.heroFile && !(np && np.file === state.heroFile) ? entryFor(state.heroFile) : null;
   if (starting) { e = starting; mode = 'starting'; }
   else if (picked) { e = picked; mode = picked.position ? 'resume' : 'pick'; }
-  else if (np && np.entry) { e = np.entry; mode = 'live'; }
+  else if (np && np.entry) { e = entryFor(np.file) || np.entry; mode = 'live'; }
   // „start” ar fi doar primul din bibliotecă, nu ceva început: nu-l punem în față
   else if (state.library.continue && state.library.continue.reason !== 'start') { e = state.library.continue; mode = e.reason; }
   else { hero.hidden = true; return; }
@@ -195,6 +224,9 @@ function renderHero() {
   sub.innerHTML = '';
   if (e.code) sub.appendChild(h('span', 'code', e.code));
   sub.appendChild(h('span', null, e.kind === 'episode' ? (e.epTitle || tr("Episodul {}", e.episode)) : epLine(e)));
+  const overview = e.overview || (e.meta && e.meta.overview) || '';
+  $('heroOverview').textContent = overview;
+  $('heroOverview').hidden = !overview;
 
   const total = (mode === 'live' ? np.duration : e.duration) || 0;
   let pos = mode === 'live' ? (st.position || 0) : (e.position || 0);
@@ -264,9 +296,9 @@ function renderHero() {
 
   const img = $('heroImg');
   const t = mode === 'resume' ? e.position : null;
-  const want = `${e.file}|${t}`;
+  const want = e.meta && e.meta.image ? 'tmdb|' + e.meta.image : `${e.file}|${t}`;
   if (img.dataset.want !== want) {
-    loadFrame(img, e.file, t, 1280);
+    loadArt(img, e, e.file, t, 1280);
     img.addEventListener('load', () => glowFrom(img), { once: true });
   }
 }
@@ -278,7 +310,7 @@ const seriesKeyOf = (e) => {
 };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-function tileBase(file, t, menuItems) {
+function tileBase(file, t, menuItems, entry) {
   const b = h('div', 'tile');
   b.tabIndex = 0;
   b.setAttribute('role', 'button');
@@ -286,7 +318,7 @@ function tileBase(file, t, menuItems) {
   const img = h('img');
   img.alt = '';
   f.appendChild(img);
-  loadFrame(img, file, t);
+  loadArt(img, entry, file, t);
   b.appendChild(f);
   if (menuItems) {
     const m = h('div', 'tile-menu');
@@ -313,7 +345,7 @@ function seriesTile(s) {
     [tr("Marchează tot ca văzut"), () => api.invoke('library:watched', { files: s.episodes.map((e) => e.file), watched: true })],
     [tr("Arată în folder"), () => api.invoke('library:reveal', target.file)],
     [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', s.episodes.map((e) => e.file))],
-  ]);
+  ], s);
   const done = s.watchedCount === s.episodes.length;
   const live = state.np && s.episodes.find((ep) => ep.file === state.np.file);
   b.classList.toggle('playing', !!live);
@@ -325,7 +357,7 @@ function seriesTile(s) {
   pi.style.width = `${(s.watchedCount / s.episodes.length) * 100}%`;
   p.appendChild(pi);
   f.appendChild(p);
-  b.append(h('div', 't-title', s.title));
+  b.append(h('div', 't-title', (s.meta && s.meta.title) || s.title));
   const sub = h('div', 't-sub');
   sub.innerHTML = done ? tr("{} episoade", s.episodes.length) : s.next && s.next.position
     ? tr("Continuă <b>{}</b> · rămas {}", s.next.code, dur((s.next.duration || 0) - s.next.position) || '')
@@ -342,7 +374,7 @@ function movieTile(m) {
     [m.watched ? tr("Marchează ca nevăzut") : tr("Marchează ca văzut"), () => api.invoke('library:watched', { files: [m.file], watched: !m.watched })],
     [tr("Arată în folder"), () => api.invoke('library:reveal', m.file)],
     [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', [m.file])],
-  ]);
+  ], m);
   const playing = !!(state.np && state.np.file === m.file);
   if (playing) f.appendChild(h('span', 'badge live', tr("Rulează pe TV")));
   else if (m.watched) f.appendChild(h('span', 'badge done', tr("Văzut")));
@@ -350,7 +382,7 @@ function movieTile(m) {
   if (m.position && m.duration) {
     const p = h('div', 'progress'); const pi = h('i'); pi.style.width = `${(m.position / m.duration) * 100}%`; p.appendChild(pi); f.appendChild(p);
   }
-  b.append(h('div', 't-title', m.title));
+  b.append(h('div', 't-title', (m.meta && m.meta.title) || m.title));
   b.append(h('div', 't-sub', [m.year, m.position ? tr("rămas la {}", fmt(m.position)) : dur(m.duration)].filter(Boolean).join(' · ')));
   b.dataset.movie = m.file;
   b.setAttribute('aria-label', m.title);
@@ -521,6 +553,11 @@ function renderPlayer() {
   const show = !!np || loading;
   $('player').hidden = !show;
   $('quickStereoBtn').hidden = !loading || !st.canStartStereo;
+  // „Sari peste intro”, cât timp suntem în intro (până cu 3 s înainte de final)
+  const intro = np && np.intro;
+  const inIntro = !!(intro && !loading && st.position != null && st.position >= Math.max(0, intro.start - 1) && st.position < intro.end - 3);
+  $('skipIntroBtn').hidden = !inIntro;
+  $('pvSkipIntro').hidden = !inIntro;
   document.body.classList.toggle('has-player', show);
   if (!show) return;
   // cât se pregătește alt film, bara arată deja filmul nou
@@ -933,6 +970,21 @@ document.addEventListener('paste', (e) => {
   if (/^\s*magnet:\?/i.test(text)) { e.preventDefault(); openTorrentDialog(text.trim()); }
 });
 
+// ---------- telecomanda pe telefon ----------
+async function openPhoneDialog() {
+  closePops();
+  const info = await api.invoke('phone:info');
+  $('phoneQr').src = info.qr;
+  $('phoneUrl').textContent = info.url;
+  if (!$('phoneDialog').open) $('phoneDialog').showModal();
+}
+$('phoneBtn').onclick = () => openPhoneDialog().catch((e) => toast(cleanErr(e), 'err'));
+$('phoneReset').onclick = async () => {
+  await api.invoke('phone:reset');
+  await openPhoneDialog();
+  toast(tr("Linkul vechi nu mai merge. Scanează codul nou."), 'info', 4000);
+};
+
 // ---------- player pe acest calculator ----------
 // Main trimite comenzi ca unui Chromecast (local:load / local:cmd); aici le executăm pe un <video>
 // și raportăm starea înapoi (local:report), cu același format.
@@ -1048,6 +1100,8 @@ pv.addEventListener('waiting', () => { $('pvWaitText').textContent = tr("Se înc
 pv.addEventListener('dblclick', toggleFullscreen);
 pv.addEventListener('click', () => $('playBtn').click());
 $('pvFull').onclick = toggleFullscreen;
+$('skipIntroBtn').onclick = () => api.invoke('intro:skip');
+$('pvSkipIntro').onclick = (e) => { e.stopPropagation(); api.invoke('intro:skip'); };
 $('pvBack').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); go('home'); };
 // din bara de jos, înapoi la film când rulează pe calculator
 $('npTitle').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
@@ -1101,6 +1155,9 @@ function renderSettings() {
   $('osKey').value = s.osApiKey || '';
   $('osLangs').value = s.subLanguages || 'ro,en';
   $('sTorEnc').value = s.torrentEncryption || 'prefer';
+  $('sAutoSubs').checked = s.autoSubs !== false;
+  if (document.activeElement !== $('tmdbKey')) $('tmdbKey').value = s.tmdbKey || '';
+  renderTmdbState();
   $('sTorStealth').checked = s.torrentStealth !== false;
   $('sTorVpn').checked = !!s.torrentVpnOnly;
   api.invoke('vpn:status').then((name) => {
@@ -1108,7 +1165,20 @@ function renderSettings() {
   }).catch(() => {});
   renderOs();
 }
-$('sTorEnc').onchange = () => saveSetting({ torrentEncryption: $('sTorEnc').value });
+$('sAutoSubs').onchange = () => saveSetting({ autoSubs: $('sAutoSubs').checked });
+let tmdbChecked = null;
+async function renderTmdbState(force) {
+  if (!state.settings.tmdbKey) { $('tmdbState').textContent = ''; return; }
+  if (force || !tmdbChecked) tmdbChecked = await api.invoke('tmdb:check').catch((e) => ({ ok: false, error: cleanErr(e) }));
+  $('tmdbState').textContent = tmdbChecked.ok
+    ? tr("Cheia merge. Imaginile și descrierile se completează în fundal.")
+    : tr("Cheia nu merge: {}", tmdbChecked.error || '');
+}
+$('tmdbKey').onchange = async () => {
+  state.settings = await api.invoke('settings:set', { tmdbKey: $('tmdbKey').value.trim() });
+  renderTmdbState(true);
+};
+$('sTorEnc').onchange =() => saveSetting({ torrentEncryption: $('sTorEnc').value });
 $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
 $('sLanguage').onchange = async (event) => {

@@ -13,11 +13,13 @@ const DEFAULTS = {
   copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
   audioSystem: 'stereo', // stereo | dd (Dolby Digital 5.1) | ddp (Dolby Digital Plus)
   tvCaps: 'auto',        // auto | yes | no: televizorul știe HEVC, HDR și MKV
+  autoSubs: true,        // caută singur subtitrarea pe OpenSubtitles când lipsește în limba preferată
   torrentEncryption: 'prefer', // prefer | require | off (criptarea protocolului BitTorrent, MSE/PE)
   torrentStealth: true,  // mod discret: fără numele programului, fără căutare în rețeaua locală
   torrentVpnOnly: false, // torrentele pornesc doar cu un VPN activ
   subLanguages: 'ro,en', // limbi preferate pentru OpenSubtitles
   osApiKey: '',
+  tmdbKey: '',           // cheie TMDB (v3) sau token de citire (v4), pentru imagini și descrieri
   osToken: null,
   osUser: null,
   osBaseUrl: null,

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B0B0F">
+  <meta name="color-scheme" content="dark">
+  <title>Trully</title>
+  <link rel="stylesheet" href="remote.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Trully</span>
+    <span id="device" class="device"></span>
+  </header>
+
+  <main>
+    <section id="now" class="now" hidden>
+      <div class="art"><img id="art" alt=""></div>
+      <h1 id="title"></h1>
+      <p id="sub" class="sub"></p>
+      <p id="state" class="state"></p>
+
+      <div class="scrub">
+        <input type="range" id="seek" min="0" max="0" step="1" value="0" aria-label="Poziție">
+        <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+      </div>
+
+      <button id="intro" class="intro" hidden>Sari peste intro</button>
+
+      <div class="transport">
+        <button class="round" data-cmd="prev" id="prev" aria-label="Episodul anterior">⏮</button>
+        <button class="round" data-cmd="back" aria-label="Înapoi 10 secunde">−10</button>
+        <button class="play" id="play" aria-label="Redă sau pauză">▶</button>
+        <button class="round" data-cmd="fwd" aria-label="Înainte 30 de secunde">+30</button>
+        <button class="round" data-cmd="next" id="next" aria-label="Episodul următor">⏭</button>
+      </div>
+
+      <div class="row">
+        <button class="pill" data-cmd="voldown" aria-label="Mai încet">Vol −</button>
+        <button class="pill" data-cmd="mute" id="mute" aria-label="Fără sunet">Mut</button>
+        <button class="pill" data-cmd="volup" aria-label="Mai tare">Vol +</button>
+      </div>
+
+      <label class="field"><span>Subtitrare</span><select id="subs"></select></label>
+      <button class="pill stop" data-cmd="stop">Oprește</button>
+    </section>
+
+    <section id="idle" class="idle" hidden>
+      <p class="muted">Nu rulează nimic acum.</p>
+    </section>
+
+    <section id="cont" class="cont" hidden>
+      <h2>Continuă</h2>
+      <ul id="contList"></ul>
+    </section>
+  </main>
+
+  <p id="err" class="err" hidden>Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.</p>
+  <script src="remote.js"></script>
+</body>
+</html>
