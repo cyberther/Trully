@@ -7,160 +7,275 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="top">
+  <!-- Pictogramele: un singur set desenat, linie de 1.75 -->
+  <svg class="sprite" width="0" height="0" aria-hidden="true">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><text x="12" y="15.2" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" font-family="Segoe UI">10</text></symbol>
+      <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><text x="12" y="15.2" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" font-family="Segoe UI">30</text></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6.5v11l8-5.5-8-5.5Z" fill="currentColor"/><rect x="16" y="6" width="2.2" height="12" rx="1" fill="currentColor"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 6.5v11l-8-5.5 8-5.5Z" fill="currentColor"/><rect x="5.8" y="6" width="2.2" height="12" rx="1" fill="currentColor"/></symbol>
+      <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M8.5 20h7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-speaker" viewBox="0 0 24 24"><rect x="7" y="3.5" width="10" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="1.75"/><circle cx="12" cy="14" r="2.6" fill="none" stroke="currentColor" stroke-width="1.75"/><circle cx="12" cy="7.5" r=".9" fill="currentColor"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M19.4 13.5c.1-.5.1-1 .1-1.5s0-1-.1-1.5l2-1.6-2-3.4-2.4.9a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.4A7.6 7.6 0 0 0 7 6.4l-2.4-.9-2 3.4 2 1.6c-.1.5-.1 1-.1 1.5s0 1 .1 1.5l-2 1.6 2 3.4 2.4-.9c.8.6 1.7 1.1 2.6 1.5l.4 2.4h4l.4-2.4c1-.4 1.8-.9 2.6-1.5l2.4.9 2-3.4-2-1.6Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+      <symbol id="i-cc" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M10.5 10.2a2.2 2.2 0 1 0 0 3.6M17 10.2a2.2 2.2 0 1 0 0 3.6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z" fill="currentColor"/><path d="m16 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8L14 3.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11m0-11-11 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="18" cy="12" r="1.6" fill="currentColor"/></symbol>
+      <symbol id="i-restart" viewBox="0 0 24 24"><path d="M5 5v5h5M5.6 9.5A7.5 7.5 0 1 1 6 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h11M9 12h11M9 17h11" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="5" cy="7" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="17" r="1.2" fill="currentColor"/></symbol>
+      <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="titlebar">
     <div class="brand"><img src="icon.png" alt=""><span>Zbor</span></div>
-    <div class="device">
-      <label for="device" class="sr">Televizor</label>
-      <select id="device"><option value="">Caut televizoare…</option></select>
-      <button id="refresh" class="icon" title="Caută din nou">⟳</button>
-      <button id="addIp" class="ghost" title="Adaugă după adresa IP">+ IP</button>
+    <nav class="tabs" role="tablist" aria-label="Secțiuni">
+      <button role="tab" class="tab" data-view="home" aria-selected="true">Acasă</button>
+      <button role="tab" class="tab" data-view="library" aria-selected="false">Bibliotecă</button>
+    </nav>
+    <div class="titlebar-end">
+      <button id="deviceBtn" class="device-chip" aria-haspopup="true" aria-expanded="false">
+        <span class="dot" id="deviceDot"></span>
+        <svg class="ic"><use href="#i-tv"/></svg>
+        <span id="deviceName">Caut televizoare…</span>
+        <svg class="ic sm"><use href="#i-down"/></svg>
+      </button>
+      <button id="settingsBtn" class="icon-btn" title="Setări" aria-label="Setări"><svg class="ic"><use href="#i-gear"/></svg></button>
     </div>
-    <button id="openSettings" class="icon" title="Setări">⚙</button>
   </header>
 
-  <main id="drop">
-    <div class="queue-head">
-      <h2>Coada de redare</h2>
-      <div class="actions">
-        <button id="addFiles">Adaugă fișiere</button>
-        <button id="addFolder" class="ghost">Adaugă folder</button>
-        <button id="clearQueue" class="ghost">Golește</button>
+  <div id="devicePop" class="popover device-pop" hidden>
+    <div class="pop-head"><span>Trimite pe</span>
+      <button id="deviceRefresh" class="icon-btn sm" title="Caută din nou" aria-label="Caută din nou"><svg class="ic"><use href="#i-refresh"/></svg></button></div>
+    <ul id="deviceList" class="device-list" role="listbox"></ul>
+    <form id="ipForm" class="ip-form">
+      <input id="ipInput" placeholder="Adaugă după IP, ex. 192.168.1.50" inputmode="decimal" spellcheck="false" aria-label="Adresa IP a televizorului">
+      <button class="btn small">Adaugă</button>
+    </form>
+  </div>
+
+  <main id="views">
+    <!-- ACASĂ -->
+    <section id="view-home" class="view">
+      <div id="homeEmpty" class="empty" hidden>
+        <div class="empty-art"><img src="icon.png" alt=""></div>
+        <h1>Filmele tale, pe televizor</h1>
+        <p>Adaugă folderul cu filme sau seriale. Zbor le recunoaște singur, ține minte unde ai rămas și pornește episodul următor fără să mai vii la calculator.</p>
+        <div class="row-actions">
+          <button class="btn primary" data-pick="folder"><svg class="ic"><use href="#i-folder"/></svg>Alege un folder</button>
+          <button class="btn" data-pick="files"><svg class="ic"><use href="#i-file"/></svg>Alege fișiere</button>
+        </div>
+        <ol class="first-steps">
+          <li id="stepTv"><span class="step-dot"></span><span><b>Televizorul.</b> <span id="stepTvText">Caut în rețea un televizor cu Google Cast…</span></span></li>
+          <li><span class="step-dot"></span><span><b>Prima redare.</b> Windows te întreabă dacă Zbor poate folosi rețeaua: alege <i>Rețele private</i>, altfel televizorul nu poate citi filmul.</span></li>
+        </ol>
       </div>
-    </div>
-    <ol id="queue"></ol>
-    <div id="empty" class="empty">
-      <div class="empty-icon">🎬</div>
-      <p><strong>Trage filmele aici</strong> sau apasă „Adaugă fișiere”.</p>
-      <p class="muted">MKV, MP4, AVI și altele. Ce nu merge direct pe Chromecast se transcodează automat.</p>
-    </div>
+
+      <div id="homeFull">
+        <article id="hero" class="hero" hidden>
+          <div class="hero-media"><img id="heroImg" alt=""></div>
+          <div class="hero-body">
+            <h1 id="heroTitle"></h1>
+            <p id="heroSub" class="hero-sub"></p>
+            <p id="heroMeta" class="hero-meta"></p>
+            <div id="heroChips" class="chips"></div>
+            <div class="hero-actions">
+              <button id="heroPrimary" class="btn primary large"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+              <button id="heroRestart" class="btn ghost-on-media"><svg class="ic"><use href="#i-restart"/></svg>De la început</button>
+              <button id="heroEpisodes" class="btn ghost-on-media"><svg class="ic"><use href="#i-list"/></svg>Toate episoadele</button>
+            </div>
+          </div>
+          <div class="hero-progress"><i id="heroProgress"></i></div>
+        </article>
+
+        <div class="shelf-head" id="seriesHead"><h2>Serialele tale</h2><button class="link-btn" data-goto="library">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+        <div id="homeSeries" class="shelf"></div>
+        <div class="shelf-head" id="moviesHead"><h2>Filme</h2></div>
+        <div id="homeMovies" class="shelf"></div>
+      </div>
+    </section>
+
+    <!-- BIBLIOTECĂ -->
+    <section id="view-library" class="view" hidden>
+      <div class="page-head">
+        <h1>Bibliotecă</h1>
+        <div class="row-actions">
+          <button class="btn" id="rescanBtn"><svg class="ic"><use href="#i-refresh"/></svg>Caută episoade noi</button>
+          <button class="btn primary" data-pick="folder"><svg class="ic"><use href="#i-plus"/></svg>Adaugă folder</button>
+        </div>
+      </div>
+      <div class="filter-row">
+        <div class="search"><svg class="ic"><use href="#i-search"/></svg><input id="libSearch" placeholder="Caută în bibliotecă" spellcheck="false" aria-label="Caută în bibliotecă"></div>
+        <div class="seg" role="tablist" aria-label="Arată">
+          <button class="seg-btn" data-filter="all" aria-selected="true">Tot</button>
+          <button class="seg-btn" data-filter="series" aria-selected="false">Seriale</button>
+          <button class="seg-btn" data-filter="movies" aria-selected="false">Filme</button>
+        </div>
+      </div>
+      <div id="libGrid" class="grid"></div>
+      <p id="libNone" class="muted center" hidden>Nimic nu se potrivește căutării.</p>
+      <details class="roots">
+        <summary>Folderele urmărite</summary>
+        <ul id="rootList"></ul>
+      </details>
+    </section>
+
+    <!-- SERIAL -->
+    <section id="view-series" class="view" hidden>
+      <div class="series-head">
+        <button class="icon-btn" id="seriesBack" aria-label="Înapoi"><svg class="ic"><use href="#i-chev-l"/></svg></button>
+        <div class="series-title">
+          <h1 id="seriesTitle"></h1>
+          <p id="seriesSub" class="muted"></p>
+        </div>
+        <div class="row-actions">
+          <button class="btn" id="seriesMark"><svg class="ic"><use href="#i-check"/></svg><span>Marchează sezonul văzut</span></button>
+          <button class="btn primary" id="seriesPlay"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+        </div>
+      </div>
+      <div id="seasonTabs" class="seg seasons" role="tablist" aria-label="Sezon"></div>
+      <div class="ep-table" role="table" aria-label="Episoade">
+        <div class="ep-row ep-headrow" role="row"><span></span><span>Episod</span><span>Titlu</span><span class="num">Durată</span><span>Stare</span><span></span></div>
+        <div id="epRows"></div>
+      </div>
+      <p id="seriesEnd" class="muted end-line"></p>
+    </section>
   </main>
 
-  <footer class="player" id="player">
-    <div class="now">
-      <div class="title-row">
-        <span id="npTitle" class="np-title">Nimic în redare</span>
-        <span id="npMode" class="badge hidden"></span>
-        <span id="npState" class="state"></span>
+  <!-- BARA DE REDARE -->
+  <footer id="player" class="player" hidden>
+    <div class="np">
+      <img id="npImg" alt="">
+      <div class="np-text">
+        <b id="npTitle"></b>
+        <span id="npState"></span>
+      </div>
+    </div>
+    <div class="transport">
+      <div class="transport-btns">
+        <button class="icon-btn" id="prevBtn" title="Episodul anterior" aria-label="Episodul anterior"><svg class="ic"><use href="#i-prev"/></svg></button>
+        <button class="icon-btn" id="backBtn" title="Înapoi 10 secunde (←)" aria-label="Înapoi 10 secunde"><svg class="ic lg"><use href="#i-back"/></svg></button>
+        <button class="play-btn" id="playBtn" title="Redă / Pauză (Spațiu)" aria-label="Redă sau pauză"><svg class="ic"><use id="playIcon" href="#i-play"/></svg></button>
+        <button class="icon-btn" id="fwdBtn" title="Înainte 30 de secunde (→)" aria-label="Înainte 30 de secunde"><svg class="ic lg"><use href="#i-fwd"/></svg></button>
+        <button class="icon-btn" id="nextBtn" title="Episodul următor" aria-label="Episodul următor"><svg class="ic"><use href="#i-next"/></svg></button>
       </div>
       <div class="scrub">
         <span id="tPos" class="time">0:00</span>
         <div class="seek-wrap">
-          <input type="range" id="seek" min="0" max="0" step="1" value="0" disabled aria-label="Poziție">
-          <div id="preview" class="preview hidden"><img id="previewImg" alt=""><span id="previewTime"></span></div>
+          <input type="range" id="seek" min="0" max="0" step="1" value="0" aria-label="Poziție">
+          <div id="preview" class="preview" hidden><img id="previewImg" alt=""><span id="previewTime"></span></div>
         </div>
         <span id="tDur" class="time">0:00</span>
       </div>
     </div>
-    <div class="controls">
-      <div class="transport">
-        <button id="prev" class="icon" title="Anterior">⏮&#xFE0E;</button>
-        <button id="back" class="icon" title="Înapoi 10 s">↺10</button>
-        <button id="playPause" class="play" title="Redă / Pauză (Spațiu)">▶</button>
-        <button id="fwd" class="icon" title="Înainte 30 s">30↻</button>
-        <button id="next" class="icon" title="Următorul">⏭&#xFE0E;</button>
-        <button id="stop" class="icon" title="Oprește">■</button>
-      </div>
-      <div class="tracks">
-        <label>Audio <select id="audio" disabled></select></label>
-        <label>Subtitrare <select id="subs" disabled></select></label>
-        <button id="pickSub" class="ghost small" disabled title="Încarcă o subtitrare din alt fișier">Fișier…</button>
-        <button id="osOpen" class="ghost small" disabled title="Caută subtitrări pe OpenSubtitles">Online…</button>
-        <span class="sync" title="Sincronizare subtitrare">
-          <button id="subMinus" class="ghost small" disabled>−0.5s</button>
-          <span id="subOffset">0.0s</span>
-          <button id="subPlus" class="ghost small" disabled>+0.5s</button>
-        </span>
-      </div>
-      <div class="volume">
-        <button id="mute" class="icon" title="Mut">🔊&#xFE0E;</button>
-        <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volum">
-      </div>
+    <div class="player-end">
+      <button class="icon-btn" id="avBtn" title="Sunet și subtitrare" aria-label="Sunet și subtitrare" aria-haspopup="true"><svg class="ic"><use href="#i-cc"/></svg></button>
+      <button class="icon-btn" id="muteBtn" title="Fără sunet" aria-label="Fără sunet"><svg class="ic"><use id="muteIcon" href="#i-vol"/></svg></button>
+      <input type="range" id="vol" class="vol" min="0" max="100" value="50" aria-label="Volum">
+      <button class="icon-btn" id="stopBtn" title="Oprește redarea" aria-label="Oprește redarea"><svg class="ic"><use href="#i-stop"/></svg></button>
     </div>
-    <div id="toast" class="toast hidden"></div>
   </footer>
 
-  <dialog id="settings">
-    <form method="dialog">
-      <h3>Setări</h3>
-      <label class="row">Calitate maximă
-        <select id="sMaxHeight">
-          <option value="2160">4K (doar Chromecast Ultra / Google TV)</option>
-          <option value="1080">1080p</option>
-          <option value="720">720p (Wi-Fi slab)</option>
-        </select>
-      </label>
-      <label class="row">Sistem audio
-        <select id="sAudio">
-          <option value="stereo">Boxele TV / căști (stereo)</option>
-          <option value="dd">Soundbar: Dolby Digital 5.1</option>
-          <option value="ddp">Soundbar: Dolby Digital Plus / Atmos</option>
-        </select>
-      </label>
-      <p class="muted small" id="sAudioHint"></p>
-      <label class="row check"><input type="checkbox" id="sForce"> Transcodează mereu (dacă un fișier nu pornește)</label>
-      <label class="row check"><input type="checkbox" id="sCopy"> Nu re-encoda video H.264 (mai puțin procesor; dezactivează dacă imaginea sacadează)</label>
-      <label class="row">Mărime subtitrare
-        <input type="range" id="sSubSize" min="0.6" max="2" step="0.1">
-        <span id="sSubSizeVal"></span>
-      </label>
-      <label class="row check"><input type="checkbox" id="sSubBg"> Fundal negru sub subtitrare</label>
-      <p class="muted">Encoder video: <span id="sEncoder">se verifică…</span></p>
+  <div id="avPop" class="popover av-pop" hidden>
+    <h2>Sunet și subtitrare</h2>
+    <label class="field"><span>Pista audio</span><select id="audioSel"></select></label>
+    <p id="avMode" class="hint"></p>
+    <label class="field"><span>Subtitrare</span><select id="subSel"></select></label>
+    <div class="row-actions tight">
+      <button class="btn small" id="subFile"><svg class="ic"><use href="#i-file"/></svg>Din fișier…</button>
+      <button class="btn small" id="subOnline"><svg class="ic"><use href="#i-search"/></svg>Caută online…</button>
+    </div>
+    <div class="field inline"><span>Sincronizare</span>
+      <div class="stepper"><button id="subMinus" aria-label="Subtitrarea mai devreme cu jumătate de secundă">−0,5 s</button><output id="subOffset">0,0 s</output><button id="subPlus" aria-label="Subtitrarea mai târziu cu jumătate de secundă">+0,5 s</button></div>
+    </div>
+  </div>
 
-      <h4>OpenSubtitles</h4>
-      <p class="muted small">Ai nevoie de o cheie API gratuită: creează un cont pe opensubtitles.com, apoi
-        <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Zbor” și copiezi cheia.</p>
-      <label class="row">Cheie API <input id="osKey" type="password" autocomplete="off" spellcheck="false" placeholder="lipește cheia aici"></label>
-      <label class="row">Limbi preferate <input id="osLangs" spellcheck="false" placeholder="ro,en"></label>
-      <div id="osLoggedOut">
-        <p class="muted small">Opțional: conectează-te ca să ai mai multe descărcări pe zi. Parola nu se salvează, doar sesiunea.</p>
-        <div class="row">
-          <input id="osUser" placeholder="utilizator" autocomplete="username" spellcheck="false">
-          <input id="osPass" type="password" placeholder="parolă" autocomplete="current-password">
-          <button type="button" id="osLogin" class="small">Conectează</button>
+  <!-- SETĂRI -->
+  <aside id="settings" class="sheet" hidden aria-label="Setări">
+    <div class="sheet-head"><h2>Setări</h2><button class="icon-btn" id="settingsClose" aria-label="Închide setările"><svg class="ic"><use href="#i-close"/></svg></button></div>
+    <div class="sheet-body">
+      <section>
+        <h3>Sunet</h3>
+        <label class="field"><span>Ce ai la televizor</span>
+          <select id="sAudio">
+            <option value="stereo">Boxele televizorului sau căști (stereo)</option>
+            <option value="dd">Soundbar sau receiver cu Dolby Digital 5.1</option>
+            <option value="ddp">Soundbar sau receiver cu Dolby Digital Plus / Atmos</option>
+          </select></label>
+        <p class="hint" id="sAudioHint"></p>
+      </section>
+      <section>
+        <h3>Imagine</h3>
+        <label class="field"><span>Calitate maximă</span>
+          <select id="sMaxHeight">
+            <option value="2160">4K (Chromecast Ultra, Google TV)</option>
+            <option value="1080">1080p</option>
+            <option value="720">720p, pentru Wi-Fi slab</option>
+          </select></label>
+        <label class="switch"><input type="checkbox" id="sCopy"><span>Nu re-encoda imaginea H.264 când nu e nevoie</span></label>
+        <label class="switch"><input type="checkbox" id="sForce"><span>Convertește mereu (dacă un fișier nu pornește)</span></label>
+        <p class="hint">Encoder video: <b id="sEncoder">se verifică…</b></p>
+      </section>
+      <section>
+        <h3>Subtitrări</h3>
+        <label class="field"><span>Mărime pe televizor</span>
+          <div class="range-row"><input type="range" id="sSubSize" min="0.6" max="2" step="0.1"><output id="sSubSizeVal"></output></div></label>
+        <label class="switch"><input type="checkbox" id="sSubBg"><span>Fundal negru sub text</span></label>
+      </section>
+      <section>
+        <h3>OpenSubtitles</h3>
+        <p class="hint">Pentru căutarea subtitrărilor ai nevoie de o cheie gratuită: îți faci cont pe opensubtitles.com, apoi <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Zbor” și copiezi cheia.</p>
+        <label class="field"><span>Cheie API</span><input id="osKey" type="password" autocomplete="off" spellcheck="false" placeholder="Lipește cheia aici"></label>
+        <label class="field"><span>Limbi preferate</span><input id="osLangs" spellcheck="false" placeholder="ro,en"></label>
+        <div id="osLoggedOut">
+          <p class="hint">Opțional, conectează-te pentru mai multe descărcări pe zi. Parola nu se salvează.</p>
+          <div class="login-row">
+            <input id="osUser" placeholder="Utilizator" autocomplete="username" spellcheck="false" aria-label="Utilizator OpenSubtitles">
+            <input id="osPass" type="password" placeholder="Parolă" autocomplete="current-password" aria-label="Parolă OpenSubtitles">
+            <button type="button" id="osLogin" class="btn small">Conectează</button>
+          </div>
         </div>
-      </div>
-      <div id="osLoggedIn" class="row hidden">
-        <span id="osWho" class="muted"></span>
-        <button type="button" id="osLogout" class="ghost small">Deconectează</button>
-      </div>
-      <details>
-        <summary>Jurnal</summary>
-        <pre id="log"></pre>
-      </details>
-      <p class="muted small" id="version"></p>
-      <div class="dialog-actions"><button value="close">Gata</button></div>
-    </form>
-  </dialog>
+        <div id="osLoggedIn" class="login-row" hidden><span id="osWho" class="muted"></span><button type="button" id="osLogout" class="btn small">Deconectează</button></div>
+      </section>
+      <section>
+        <h3>Despre</h3>
+        <p class="hint" id="version"></p>
+        <details class="log"><summary>Jurnal tehnic</summary><pre id="log"></pre></details>
+      </section>
+    </div>
+  </aside>
 
-  <dialog id="osDialog" class="wide">
+  <!-- OPENSUBTITLES -->
+  <dialog id="osDialog" class="dialog">
     <form method="dialog" id="osForm">
-      <h3>Subtitrări de pe OpenSubtitles</h3>
+      <div class="dialog-head"><h2>Subtitrări de pe OpenSubtitles</h2><button value="close" class="icon-btn" formnovalidate aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
       <p class="muted small" id="osFor"></p>
-      <div class="row search-row">
-        <input id="osQuery" placeholder="Titlu" spellcheck="false">
-        <input id="osQLangs" class="langs" placeholder="ro,en" spellcheck="false" title="Limbi, separate prin virgulă">
-        <button type="submit" id="osGo" value="search">Caută</button>
+      <div class="search-row">
+        <div class="search grow"><svg class="ic"><use href="#i-search"/></svg><input id="osQuery" spellcheck="false" aria-label="Titlu"></div>
+        <input id="osQLangs" class="langs" spellcheck="false" title="Limbi, separate prin virgulă" aria-label="Limbi">
+        <button type="submit" class="btn primary" value="search">Caută</button>
       </div>
-      <div id="osMsg" class="muted small"></div>
+      <p id="osMsg" class="muted small"></p>
       <ul id="osResults" class="results"></ul>
-      <div class="dialog-actions">
-        <span id="osQuota" class="muted small quota"></span>
-        <button value="close" class="ghost" formnovalidate>Închide</button>
-      </div>
+      <p id="osQuota" class="muted small"></p>
     </form>
   </dialog>
 
-  <dialog id="ipDialog">
-    <form method="dialog">
-      <h3>Adaugă televizor după IP</h3>
-      <p class="muted">Dacă Chromecast-ul nu apare singur, scrie adresa lui IP (o găsești în aplicația Google Home).</p>
-      <input id="ipInput" placeholder="192.168.1.50" inputmode="decimal">
-      <div class="dialog-actions">
-        <button value="cancel" class="ghost">Renunță</button>
-        <button value="ok" id="ipOk">Adaugă</button>
-      </div>
-    </form>
-  </dialog>
+  <div id="dropOverlay" class="drop-overlay" hidden><div><svg class="ic xl"><use href="#i-plus"/></svg><p>Lasă aici ca să adaugi în bibliotecă</p></div></div>
+  <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="app.js"></script>
 </body>

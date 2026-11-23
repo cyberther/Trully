@@ -10,11 +10,14 @@ const { MediaServer } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
+const { Library } = require('./library');
 
+// Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
+if (process.env.ZBOR_USERDATA && !app.isPackaged) app.setPath('userData', process.env.ZBOR_USERDATA);
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
-let store, discovery, server, opensubs;
+let store, discovery, server, opensubs, library;
 
 // Tokenul OpenSubtitles e criptat cu DPAPI (contul Windows), prin safeStorage.
 const secret = {
@@ -51,20 +54,38 @@ const log = (msg) => { console.log('[zbor]', msg); send('log', String(msg)); };
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1040, height: 720, minWidth: 760, minHeight: 560,
-    backgroundColor: '#0f1420', title: 'Zbor', autoHideMenuBar: true,
+    width: 1280, height: 820, minWidth: 940, minHeight: 620,
+    backgroundColor: '#0B0B0F', title: 'Zbor', autoHideMenuBar: true,
+    // bară de titlu proprie; butoanele de fereastră rămân cele native ale Windows
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0B0B0F', symbolColor: '#BDB7AE', height: 52 },
     icon: path.join(__dirname, 'renderer', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Doar pentru dezvoltare: ZBOR_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
+  // ZBOR_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
+  if (process.env.ZBOR_SNAPSHOTS && !app.isPackaged) {
+    win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      for (const s of JSON.parse(process.env.ZBOR_SNAPSHOTS)) {
+        if (s.size) win.setContentSize(s.size[0], s.size[1]);
+        if (s.js) {
+          const v = await win.webContents.executeJavaScript(s.js).catch((e) => console.log('[zbor] js:', e.message));
+          if (v != null) console.log('[zbor] js =>', typeof v === 'string' ? v : JSON.stringify(v));
+        }
+        await new Promise((r) => setTimeout(r, s.wait || 1500));
+        fs.writeFileSync(s.file, (await win.webContents.capturePage()).toPNG());
+      }
+      app.exit(0);
+    }, 4000));
+  }
   if (process.env.ZBOR_SNAPSHOT && !app.isPackaged) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
       if (process.env.ZBOR_SNAPSHOT_JS) { await win.webContents.executeJavaScript(process.env.ZBOR_SNAPSHOT_JS); await new Promise((r) => setTimeout(r, 1500)); }
       const img = await win.webContents.capturePage();
       fs.writeFileSync(process.env.ZBOR_SNAPSHOT, img.toPNG());
       console.log('[zbor] televizoare găsite:', JSON.stringify(discovery.list()));
-      app.quit();
+      app.exit(0);
     }, 6000));
   }
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
@@ -72,11 +93,13 @@ function createWindow() {
 
 app.on('second-instance', (_e, argv) => {
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
-  addToQueue(argv.slice(1).filter((a) => fs.existsSync(a)));
+  addToLibrary(argv.slice(1).filter((a) => fs.existsSync(a)));
 });
 
 app.whenReady().then(async () => {
   store = new Store(app.getPath('userData'));
+  library = new Library(store);
+  fillDurations();
   opensubs = new OpenSubtitles(store, secret, app.getVersion());
   fs.rmSync(TMP, { recursive: true, force: true });
   server = new MediaServer(log);
@@ -89,7 +112,7 @@ app.whenReady().then(async () => {
   if (process.env.ZBOR_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
   // fișiere deschise cu „Deschide cu Zbor”
   const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => fs.existsSync(a));
-  if (args.length) win.webContents.once('did-finish-load', () => addToQueue(args));
+  if (args.length) win.webContents.once('did-finish-load', () => addToLibrary(args));
 });
 
 app.on('window-all-closed', async () => {
@@ -131,6 +154,48 @@ function addToQueue(paths) {
   files.forEach((f) => queue.push({ file: f, name: path.basename(f) }));
   send('queue', queueView());
   return files.length;
+}
+
+// ---------- Biblioteca ----------
+
+let libTimer = null;
+function sendLibrary(now) {
+  clearTimeout(libTimer);
+  const go = () => send('library', library.view());
+  if (now) go(); else libTimer = setTimeout(go, 800);
+}
+
+function addToLibrary(paths) {
+  const added = library.addRoots(paths);
+  sendLibrary(true);
+  fillDurations();
+  return added;
+}
+
+// Durata fiecărui episod (pentru „se termină la…”), aflată în fundal, câte un fișier pe rând.
+let durationsRunning = false;
+async function fillDurations() {
+  if (durationsRunning) return;
+  durationsRunning = true;
+  try {
+    for (const f of library.missingDurations()) {
+      try {
+        const info = await getInfo(f);
+        library.setDuration(f, Math.round(info.duration));
+      } catch (_) { library.setDuration(f, 0); }
+      sendLibrary();
+    }
+  } finally {
+    durationsRunning = false;
+  }
+}
+
+// Redă un fișier din bibliotecă; după el urmează restul episoadelor serialului.
+async function playFile({ file, deviceId, fromStart = false }) {
+  queue.length = 0;
+  library.upNext(file).forEach((f) => queue.push({ file: f, name: path.basename(f) }));
+  if (fromStart) store.clearPosition(file);
+  return play({ index: 0, deviceId, startAt: fromStart ? 0 : null });
 }
 
 async function getInfo(file) {
@@ -417,7 +482,13 @@ async function prepareSurroundFile(q, info, audioIndex, burn, plan, settings) {
 
 function nowPlaying() {
   if (!cur.info) return null;
+  const e = library.entry(cur.info.file);
+  const nextQ = queue[cur.index + 1];
+  const device = cur.deviceId && discovery.get(cur.deviceId);
   return {
+    file: cur.info.file, entry: e, next: nextQ ? library.entry(nextQ.file) : null,
+    remainingInQueue: queue.slice(cur.index + 1).map((q) => library.duration(q.file) || 0).reduce((a, b) => a + b, 0),
+    device: device ? device.name : null,
     index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode, audioLabel: cur.audioLabel,
     audio: cur.info.audio, audioIndex: cur.audioIndex,
     subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
@@ -475,6 +546,7 @@ function savePosition(force) {
   if (!force && Date.now() - cur.lastSave < 5000) return;
   cur.lastSave = Date.now();
   store.setPosition(cur.info.file, st.currentTime, cur.info.duration);
+  sendLibrary();
 }
 
 function startPolling() {
@@ -498,8 +570,81 @@ function currentPosition() { return (cur.status && cur.status.currentTime) || 0;
 
 ipcMain.handle('init', async () => ({
   devices: discovery.list(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
-  version: app.getVersion(),
+  version: app.getVersion(), library: library.view(), status: cur.status ? { state: cur.status.playerState, position: cur.status.currentTime } : null,
 }));
+
+// ---------- Biblioteca: IPC ----------
+
+ipcMain.handle('library:get', () => library.view());
+ipcMain.handle('library:add', (_e, paths) => addToLibrary(paths || []));
+ipcMain.handle('library:pick', async (_e, { folder } = {}) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: folder ? 'Alege folderul cu filme sau seriale' : 'Alege fișiere video',
+    properties: folder ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections'],
+    filters: folder ? undefined : [{ name: 'Video', extensions: media.VIDEO_EXT.map((e) => e.slice(1)) }],
+  });
+  return r.canceled ? 0 : addToLibrary(r.filePaths);
+});
+ipcMain.handle('library:hide', (_e, files) => { library.hide(files || []); sendLibrary(true); });
+ipcMain.handle('library:removeRoot', (_e, p) => { library.removeRoot(p); sendLibrary(true); });
+ipcMain.handle('library:rescan', () => { library.scan(); fillDurations(); sendLibrary(true); return library.view(); });
+ipcMain.handle('library:watched', (_e, { files, watched }) => {
+  for (const f of files || []) { library.markWatched(f, watched); if (watched) store.clearPosition(f); }
+  sendLibrary(true);
+});
+ipcMain.handle('library:reveal', (_e, file) => shell.showItemInFolder(file));
+ipcMain.handle('play:file', (_e, opts) => playFile(opts));
+
+// Ce sunet și ce subtitrare va avea un fișier, spus pe înțeles (pentru cartonul de pe Acasă).
+const LANG_RO = { rum: 'română', ron: 'română', ro: 'română', eng: 'engleză', en: 'engleză', fre: 'franceză', fra: 'franceză', ger: 'germană', deu: 'germană', spa: 'spaniolă', ita: 'italiană', hun: 'maghiară' };
+const CODEC = { ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', dts: 'DTS', truehd: 'Dolby TrueHD', aac: 'AAC', flac: 'FLAC', opus: 'Opus', mp3: 'MP3' };
+ipcMain.handle('media:summary', async (_e, file) => {
+  let info;
+  try { info = await getInfo(file); } catch (_) { return null; }
+  const out = [];
+  const aud = (info.audio.find((a) => a.default) || info.audio[0]);
+  if (aud) {
+    const ch = aud.channels >= 8 ? '7.1' : aud.channels >= 6 ? '5.1' : aud.channels === 1 ? 'mono' : 'stereo';
+    const plan = media.surroundPlan(info, aud.index, null, store.settings);
+    const name = CODEC[aud.codec] || aud.codec.toUpperCase();
+    if (plan && plan.kind === 'direct') out.push(`${name} ${ch} spre soundbar`);
+    else if (plan) out.push(`${name} ${ch} → ${plan.target === 'eac3' ? 'Dolby Digital Plus' : 'Dolby Digital'}`);
+    else out.push(aud.channels > 2 ? `${name} ${ch}, redat stereo` : `Sunet ${ch}`);
+  }
+  const ext = info.external.map((s) => LANG_RO[(s.language || '').toLowerCase()] || null);
+  const emb = info.subtitles.filter((s) => s.text || s.image).map((s) => LANG_RO[(s.language || '').toLowerCase()] || null);
+  const langs = [...new Set([...ext, ...emb].filter(Boolean))];
+  if (langs.length) out.push(`Subtitrare ${langs.slice(0, 2).join(', ')}`);
+  else if (ext.length || emb.length) out.push('Are subtitrare');
+  else out.push('Fără subtitrare');
+  return out;
+});
+
+// Cadre din fișiere (pentru Acasă și bibliotecă), păstrate pe disc.
+const frameJobs = new Map();
+ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
+  const crypto = require('crypto');
+  let st;
+  try { st = fs.statSync(file); } catch (_) { return null; }
+  const at = Math.max(0, Math.round(t != null ? t : Math.min(600, (library.duration(file) || 600) * 0.12)));
+  const key = crypto.createHash('sha1').update(`${file}|${st.size}|${at}|${width}`).digest('hex');
+  const out = path.join(app.getPath('userData'), 'frames', key + '.jpg');
+  if (!fs.existsSync(out)) {
+    if (!frameJobs.has(out)) {
+      // dacă poziția cerută e după sfârșitul fișierului (durată estimată greșit), luăm un cadru din interior
+      const grab = () => media.thumbnail(file, at, width).catch(async () => {
+        const real = (await getInfo(file)).duration || 0;
+        return media.thumbnail(file, Math.min(at, real * 0.4), width);
+      });
+      frameJobs.set(out, grab().then(async (jpg) => {
+        await fs.promises.mkdir(path.dirname(out), { recursive: true });
+        await fs.promises.writeFile(out, jpg);
+      }).finally(() => frameJobs.delete(out)));
+    }
+    try { await frameJobs.get(out); } catch (_) { return null; }
+  }
+  return 'data:image/jpeg;base64,' + (await fs.promises.readFile(out)).toString('base64');
+});
 
 ipcMain.handle('devices:refresh', () => { discovery.refresh(); return discovery.list(); });
 ipcMain.handle('devices:add', (_e, ip) => {

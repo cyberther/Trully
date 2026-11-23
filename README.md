@@ -4,6 +4,9 @@ Trimite filmele de pe PC pe televizor prin Chromecast, cu transcodare automată 
 
 ## Ce știe
 
+- Bibliotecă: adaugi o dată folderele cu filme și seriale; Zbor recunoaște serialele după nume (S02E06), le ordonează pe episoade, ține minte ce ai văzut și unde ai rămas.
+- Acasă îți arată mare episodul de continuat, cu ora la care se termină, sunetul și subtitrarea, și îl pornește cu un singur buton; episodul următor urmează singur.
+
 - Găsește singur Chromecast-urile din rețea (mDNS). Dacă unul nu apare, îl adaugi după IP.
 - Redă direct fișierele compatibile (MP4/H.264/AAC, WebM).
 - Restul (MKV, AVI, AC3/DTS, HEVC etc.) le transcodează din mers în HLS, cu encoder hardware când există (NVIDIA NVENC, Intel Quick Sync, AMD AMF), altfel x264.

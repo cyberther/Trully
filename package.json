@@ -1,7 +1,7 @@
 {
   "name": "zbor",
   "productName": "Zbor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Zbor",
@@ -31,6 +31,7 @@
     },
     "files": [
       "src/**/*",
+      "!src/selftest.js",
       "package.json",
       "!node_modules/ffprobe-static/bin/darwin/**",
       "!node_modules/ffprobe-static/bin/linux/**",
@@ -48,9 +49,16 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "shortcutName": "Zbor"
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Zbor",
+      "include": "build/installer.nsh",
+      "installerLanguages": ["ro_RO"],
+      "language": "1048",
+      "multiLanguageInstaller": false,
+      "artifactName": "Zbor-Setup-${version}.${ext}"
     }
   },
   "allowScripts": {

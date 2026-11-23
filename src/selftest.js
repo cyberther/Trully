@@ -57,15 +57,32 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     }
   }
 
+  // Biblioteca: pornește un episod ca butonul „Continuă”, verifică episodul următor și trecerea la el.
+  async function libraryFlow(dev) {
+    const lib = await invoke('library:get');
+    const s = lib.series[0];
+    const ep = s.episodes.find((e) => !e.watched) || s.episodes[0];
+    out(`bibliotecă: ${lib.series.length} seriale, ${lib.movies.length} filme; continui: ${lib.continue && lib.continue.code}`);
+    await invoke('play:file', { file: ep.file, deviceId: dev.id, fromStart: true });
+    let st = await waitPlaying(30000);
+    const np = getCur();
+    out(`pornit ${ep.code}: mod ${np.mode} | stare ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s`);
+    await sleep(3000);
+    await invoke('control', { action: 'next' });
+    await sleep(1500);
+    st = await waitPlaying(30000);
+    out(`după „Următorul”: redă ${require('path').basename(getCur().info.file)} | stare ${st && st.playerState}`);
+  }
+
   (async () => {
     let dev;
     for (let i = 0; i < 40 && !(dev = discovery.list().find((d) => d.name === cfg.device)); i++) await sleep(250);
     if (!dev) throw new Error('televizorul nu a fost găsit');
     const before = (await invoke('init')).settings;
     if (cfg.settings) await invoke('settings:set', cfg.settings);
-    addToQueue(cfg.files);
+    if (cfg.files) addToQueue(cfg.files);
     try {
-      await (cfg.scenario === 'surround' ? surround : basic)(dev);
+      await ({ surround, library: libraryFlow }[cfg.scenario] || basic)(dev);
     } finally {
       // setările utilizatorului rămân cum erau
       if (cfg.settings) await invoke('settings:set', Object.fromEntries(Object.keys(cfg.settings).map((k) => [k, before[k]])));

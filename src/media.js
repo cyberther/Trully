@@ -531,10 +531,20 @@ async function embeddedToVtt(file, subIndex, outPath) {
 }
 
 // Un cadru JPEG mic la secunda `t`, pentru previzualizarea de la derulare.
-function thumbnail(file, t) {
+// Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată).
+let thumbActive = 0;
+const thumbWaiting = [];
+function thumbnail(file, t, width = 320) {
+  return new Promise((resolve, reject) => {
+    const go = () => { thumbActive++; thumbnailNow(file, t, width).then(resolve, reject).finally(() => { thumbActive--; const n = thumbWaiting.shift(); if (n) n(); }); };
+    if (thumbActive < 3) go(); else thumbWaiting.push(go);
+  });
+}
+
+function thumbnailNow(file, t, width) {
   return new Promise((resolve, reject) => {
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-ss', String(Math.max(0, t)), '-i', file,
-      '-map', '0:v:0', '-frames:v', '1', '-vf', "scale=320:-2:flags=fast_bilinear,format=yuvj420p", '-q:v', '6',
+      '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${width}:-2:flags=bicubic,format=yuvj420p`, '-q:v', width > 400 ? '4' : '6',
       '-f', 'image2pipe', '-c:v', 'mjpeg', '-'];
     const proc = spawn(FFMPEG, args, { windowsHide: true });
     const chunks = [];

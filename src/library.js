@@ -1,0 +1,186 @@
+// Biblioteca: folderele și fișierele adăugate (păstrate între porniri), grupate în seriale și filme,
+// plus ce ai văzut și ce urmează.
+const fs = require('fs');
+const path = require('path');
+
+const VIDEO_EXT = ['.mp4', '.m4v', '.mkv', '.avi', '.mov', '.webm', '.ts', '.m2ts', '.mts', '.wmv', '.flv', '.mpg', '.mpeg', '.vob', '.3gp', '.ogv', '.divx', '.rmvb'];
+const JUNK = /\b(2160p|1080p|720p|480p|4k|uhd|bluray|blu-ray|brrip|bdrip|web-?dl|webrip|web|hdtv|x264|x265|h\.?264|h\.?265|hevc|av1|dvdrip|xvid|remux|hdr10?|dv|dolby|atmos|ddp?5\.1|dd\+?|aac|ac3|dts|proper|repack|amzn|nf|dsnp|hmax|atvp|multi|ro|eng)\b.*$/i;
+
+const tidy = (s) => s.replace(/[._]+/g, ' ').replace(/\s*[-–]\s*$/, '').replace(/\s+/g, ' ').trim();
+
+// „The.Last.of.Us.S02E06.The.Price.1080p.mkv” → serial, sezon, episod, titlul episodului
+function parse(file) {
+  const base = path.basename(file, path.extname(file));
+  const name = base.replace(/[._]+/g, ' ');
+  let m = name.match(/^(.*?)\bS(\d{1,2})\s?E(\d{1,3})(?:\s?-?\s?E?\d{1,3})?\b(.*)$/i) || name.match(/^(.*?)\b(\d{1,2})x(\d{2,3})\b(.*)$/i);
+  if (m) {
+    let series = tidy(m[1].replace(/[([]?\b(19|20)\d{2}\b[)\]]?\s*$/, ''));
+    if (!series) series = tidy(path.basename(path.dirname(file)).replace(/\bS(eason|ezonul)?\s*\d+\b.*$/i, ''));
+    const epTitle = tidy(m[4].replace(JUNK, ''));
+    return { kind: 'episode', series, season: +m[2], episode: +m[3], epTitle };
+  }
+  const year = name.match(/^(.*?)[\s(\[]((?:19|20)\d{2})(?:[\s)\]]|$)/);
+  const title = tidy((year ? year[1] : name).replace(JUNK, '')) || base;
+  return { kind: 'movie', title, year: year ? +year[2] : null };
+}
+
+const code = (s, e) => `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`;
+const keyOf = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+class Library {
+  constructor(store) {
+    this.store = store;
+    if (!store.data.library) store.data.library = { roots: [] };
+    if (!store.data.watched) store.data.watched = {};
+    if (!store.data.durations) store.data.durations = {};
+    this.files = [];
+    this.scan();
+  }
+
+  get roots() { return this.store.data.library.roots; }
+
+  addRoots(paths) {
+    let added = 0;
+    for (const p of paths) {
+      if (!this.roots.includes(p) && fs.existsSync(p)) { this.roots.push(p); added++; }
+    }
+    this.store.save();
+    this.scan();
+    return added;
+  }
+
+  removeRoot(p) {
+    this.store.data.library.roots = this.roots.filter((r) => r !== p);
+    this.store.save();
+    this.scan();
+  }
+
+  // Scoate un serial sau un film: îl scoatem din rădăcini dacă e chiar o rădăcină, altfel îl ascundem.
+  hide(files) {
+    const set = new Set(files);
+    const hidden = new Set(this.store.data.library.hidden || []);
+    for (const f of files) {
+      if (this.roots.includes(f)) this.store.data.library.roots = this.roots.filter((r) => r !== f);
+      else hidden.add(f);
+    }
+    this.store.data.library.hidden = [...hidden];
+    this.store.save();
+    this.files = this.files.filter((f) => !set.has(f));
+  }
+
+  scan() {
+    const hidden = new Set(this.store.data.library.hidden || []);
+    const out = [];
+    const walk = (p, depth) => {
+      let st;
+      try { st = fs.statSync(p); } catch (_) { return; }
+      if (st.isDirectory()) {
+        if (depth > 6) return;
+        let entries = [];
+        try { entries = fs.readdirSync(p); } catch (_) { return; }
+        for (const e of entries) if (!e.startsWith('.')) walk(path.join(p, e), depth + 1);
+      } else if (VIDEO_EXT.includes(path.extname(p).toLowerCase()) && !/sample/i.test(path.basename(p))) {
+        out.push(p);
+      }
+    };
+    for (const r of this.roots) walk(r, 0);
+    this.files = [...new Set(out)].filter((f) => !hidden.has(f));
+    return this.files;
+  }
+
+  duration(file) {
+    const d = this.store.data.durations[file];
+    return d ? d.d : null;
+  }
+
+  setDuration(file, seconds) {
+    this.store.data.durations[file] = { d: seconds };
+    this.store.save();
+  }
+
+  missingDurations() { return this.files.filter((f) => this.duration(f) == null); }
+
+  markWatched(file, watched) {
+    if (watched) this.store.data.watched[file] = Date.now();
+    else delete this.store.data.watched[file];
+    this.store.save();
+  }
+
+  entry(file) {
+    const p = parse(file);
+    const pos = this.store.getPosition(file);
+    return {
+      file, ...p,
+      code: p.kind === 'episode' ? code(p.season, p.episode) : null,
+      duration: this.duration(file),
+      position: pos ? pos.pos : null,
+      lastAt: pos ? pos.at : null,
+      watched: !!this.store.data.watched[file],
+      watchedAt: this.store.data.watched[file] || null,
+    };
+  }
+
+  // Seriale (cu episoadele în ordine) și filme.
+  view() {
+    const series = new Map();
+    const movies = [];
+    for (const f of this.files) {
+      const e = this.entry(f);
+      if (e.kind === 'episode') {
+        const k = keyOf(e.series);
+        if (!series.has(k)) series.set(k, { key: k, title: e.series, folder: path.dirname(f), episodes: [] });
+        series.get(k).episodes.push(e);
+      } else movies.push(e);
+    }
+    const list = [...series.values()].map((s) => {
+      s.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+      s.seasons = [...new Set(s.episodes.map((e) => e.season))];
+      s.watchedCount = s.episodes.filter((e) => e.watched).length;
+      s.next = this.nextInSeries(s);
+      s.lastActivity = Math.max(0, ...s.episodes.map((e) => Math.max(e.lastAt || 0, e.watchedAt || 0)));
+      return s;
+    });
+    list.sort((a, b) => b.lastActivity - a.lastActivity || a.title.localeCompare(b.title));
+    movies.sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0) || a.title.localeCompare(b.title));
+    return { series: list, movies, continue: this.continueItem(list, movies), roots: this.roots };
+  }
+
+  // Episodul de continuat într-un serial: unul început, altfel primul nevăzut după ultimul văzut.
+  nextInSeries(s) {
+    const started = s.episodes.filter((e) => e.position && !e.watched).sort((a, b) => b.lastAt - a.lastAt)[0];
+    if (started) return started;
+    let lastIdx = -1;
+    s.episodes.forEach((e, i) => { if (e.watched) lastIdx = i; });
+    return s.episodes.slice(lastIdx + 1).find((e) => !e.watched) || null;
+  }
+
+  // Ce arătăm mare pe Acasă: lucrul cu cea mai recentă activitate.
+  continueItem(series, movies) {
+    const cands = [];
+    for (const s of series) {
+      if (s.next && s.lastActivity) cands.push({ ...s.next, seriesKey: s.key, seriesTitle: s.title, at: s.lastActivity, reason: s.next.position ? 'resume' : 'next' });
+    }
+    for (const m of movies) if (m.position) cands.push({ ...m, at: m.lastAt, reason: 'resume' });
+    cands.sort((a, b) => b.at - a.at);
+    if (cands.length) return cands[0];
+    const s = series[0];
+    if (s && s.next) return { ...s.next, seriesKey: s.key, seriesTitle: s.title, reason: 'start' };
+    if (movies[0]) return { ...movies[0], reason: 'start' };
+    return null;
+  }
+
+  // Ce se redă după un fișier: restul episoadelor serialului, în ordine.
+  upNext(file) {
+    const e = parse(file);
+    if (e.kind !== 'episode') return [file];
+    const k = keyOf(e.series);
+    const eps = this.files.map((f) => ({ f, p: parse(f) }))
+      .filter((x) => x.p.kind === 'episode' && keyOf(x.p.series) === k)
+      .sort((a, b) => a.p.season - b.p.season || a.p.episode - b.p.episode)
+      .map((x) => x.f);
+    const i = eps.indexOf(file);
+    return i >= 0 ? eps.slice(i) : [file];
+  }
+}
+
+module.exports = { Library, parse, code, VIDEO_EXT };

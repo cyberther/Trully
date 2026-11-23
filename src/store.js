@@ -25,8 +25,7 @@ class Store {
     this.data = { settings: { ...DEFAULTS }, positions: {} };
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      this.data.settings = { ...DEFAULTS, ...(saved.settings || {}) };
-      this.data.positions = saved.positions || {};
+      this.data = { ...saved, settings: { ...DEFAULTS, ...(saved.settings || {}) }, positions: saved.positions || {} };
     } catch (_) { /* prima pornire */ }
   }
 
@@ -40,9 +39,15 @@ class Store {
 
   getPosition(file) { return this.data.positions[file] || null; }
 
+  clearPosition(file) { delete this.data.positions[file]; this.save(); }
+
   setPosition(file, pos, duration) {
-    if (duration && pos > duration - 60) delete this.data.positions[file]; // terminat
-    else if (pos > 30) this.data.positions[file] = { pos, duration, at: Date.now() };
+    if (duration && pos > duration - 60) {
+      // terminat: nu mai reluăm de aici și îl marcăm văzut
+      delete this.data.positions[file];
+      this.data.watched = this.data.watched || {};
+      this.data.watched[file] = Date.now();
+    } else if (pos > 30) this.data.positions[file] = { pos, duration, at: Date.now() };
     // păstrăm doar ultimele 500
     const keys = Object.keys(this.data.positions);
     if (keys.length > 500) {
