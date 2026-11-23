@@ -8,6 +8,7 @@ const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery } = require('./discovery');
 const { CastSession } = require('./cast');
+const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
 const { MediaServer } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
@@ -853,6 +854,7 @@ function currentPosition() { return (cur.status && cur.status.currentTime) || 0;
 ipcMain.handle('init', async () => ({
   devices: discovery.list(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
   version: app.getVersion(), encoder: detectedEncoder, library: library.view(), dolbyProgress: cur.dolbyUpgrade?.message,
+  remotePaired: remotePairedList(),
   status: cur.status ? { state: cur.status.playerState, position: cur.status.currentTime } : null,
 }));
 
@@ -997,6 +999,11 @@ ipcMain.handle('control', async (_e, { action, value }) => {
     if (cur.loadAbort) cur.loadAbort.abort();
     return stopPlayback(false);
   }
+  // Televizor asociat ca telecomandă: volumul merge spre soundbar, ca de pe telecomanda fizică.
+  const deviceId = cur.deviceId || store.settings.lastDevice;
+  if (['volumeStep', 'mute'].includes(action) && isRemotePaired(deviceId)) {
+    return remoteVolume(deviceId, action === 'mute' ? 0 : Math.sign(value) * Math.min(10, Math.abs(value | 0) || 1));
+  }
   if (!s) return;
   switch (action) {
     case 'play': return s.play();
@@ -1009,6 +1016,105 @@ ipcMain.handle('control', async (_e, { action, value }) => {
     case 'prev': if (cur.index > 0) return play({ index: cur.index - 1, deviceId: cur.deviceId, startAt: 0 }); return;
   }
 });
+
+// ---------- Telecomanda televizorului (volumul soundbarului) ----------
+// Volumul Cast schimbă doar difuzoarele televizorului. Cu soundbar pe HDMI, volumul se schimbă
+// prin tastele telecomenzii, pe care le trimitem prin protocolul de telecomandă Google TV.
+
+let remoteData = null; // { identity: { cert, key }, paired: { [deviceId]: true } }
+const remotes = new Map(); // deviceId -> TvRemote
+let pendingPairing = null; // { deviceId, pairing }
+
+function remoteFile() { return path.join(app.getPath('userData'), 'tv-remote.json'); }
+function remoteStore() {
+  if (!remoteData) {
+    try { remoteData = JSON.parse(fs.readFileSync(remoteFile(), 'utf8')); } catch (_) { remoteData = {}; }
+    remoteData.paired ||= {};
+  }
+  return remoteData;
+}
+function saveRemoteStore() {
+  fs.writeFileSync(remoteFile(), JSON.stringify(remoteStore()));
+}
+function remoteIdentity() {
+  const d = remoteStore();
+  if (!d.identity) { d.identity = makeIdentity(); saveRemoteStore(); }
+  return d.identity;
+}
+function isRemotePaired(deviceId) { return !!(deviceId && remoteStore().paired[deviceId]); }
+function remotePairedList() { return Object.keys(remoteStore().paired); }
+function sendRemoteState() { send('remote', { paired: remotePairedList() }); }
+
+function forgetRemote(deviceId) {
+  delete remoteStore().paired[deviceId];
+  saveRemoteStore();
+  remotes.get(deviceId)?.close();
+  remotes.delete(deviceId);
+  sendRemoteState();
+}
+
+function remoteFor(deviceId) {
+  const device = discovery.get(deviceId);
+  if (!device) throw new Error(tr("Televizorul nu mai e în rețea"));
+  let r = remotes.get(deviceId);
+  if (!r || r.host !== device.address) {
+    r?.close();
+    r = new TvRemote(device.address, remoteIdentity());
+    remotes.set(deviceId, r);
+  }
+  return r;
+}
+
+// steps: număr de apăsări (+ sus, − jos); 0 = fără sunet / cu sunet
+async function remoteVolume(deviceId, steps) {
+  const r = remoteFor(deviceId);
+  try {
+    if (steps === 0) await r.toggleMute();
+    else if (steps > 0) await r.volumeUp(steps);
+    else await r.volumeDown(-steps);
+  } catch (e) {
+    if (e.code === 'NOT_PAIRED') {
+      forgetRemote(deviceId);
+      throw new Error(tr("Televizorul nu mai recunoaște Trully ca telecomandă. Asociază-l din nou din Setări → Sunet."));
+    }
+    throw e;
+  }
+  return { remote: true };
+}
+
+ipcMain.handle('remote:pairStart', async (_e, deviceId) => {
+  const device = discovery.get(deviceId);
+  if (!device) throw new Error(tr("Televizorul nu mai e în rețea"));
+  pendingPairing?.pairing.cancel();
+  pendingPairing = null;
+  try {
+    pendingPairing = { deviceId, pairing: await startPairing(device.address, remoteIdentity()) };
+  } catch (e) {
+    log(tr("asocierea a eșuat: ") + e.message);
+    throw new Error(tr("Televizorul nu a pornit asocierea. Verifică să fie pornit și în aceeași rețea."));
+  }
+  return true;
+});
+ipcMain.handle('remote:pairFinish', async (_e, code) => {
+  const p = pendingPairing;
+  if (!p) throw new Error(tr("Pornește din nou asocierea."));
+  try {
+    await p.pairing.finish(code);
+  } catch (e) {
+    if (e.code === 'BAD_CODE') throw new Error(tr("Codul nu se potrivește. Verifică cele 6 caractere de pe televizor."));
+    pendingPairing = null;
+    log(tr("asocierea a eșuat: ") + e.message);
+    throw new Error(tr("Asocierea nu a reușit. Încearcă din nou."));
+  }
+  pendingPairing = null;
+  remoteStore().paired[p.deviceId] = true;
+  saveRemoteStore();
+  sendRemoteState();
+  log(tr("televizorul e asociat ca telecomandă: volumul merge spre soundbar"));
+  return true;
+});
+ipcMain.handle('remote:pairCancel', () => { pendingPairing?.pairing.cancel(); pendingPairing = null; });
+ipcMain.handle('remote:forget', (_e, deviceId) => forgetRemote(deviceId));
 
 ipcMain.handle('track:audio', (_e, audioIndex) => {
   if (!cur.info || !cur.info.audio.some((track) => track.index === audioIndex)) return false;

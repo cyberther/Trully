@@ -7,7 +7,7 @@ const icon = (name, cls = '') => { const s = document.createElementNS('http://ww
 const state = {
   devices: [], settings: {}, library: { series: [], movies: [], continue: null, roots: [] },
   np: null, status: { state: 'IDLE' }, volume: null, changingAudio: false, dolbyProgress: null,
-  view: 'home', seriesKey: null, season: null, filter: 'all', search: '', seeking: false, selectedMovie: null,
+  view: 'home', seriesKey: null, season: null, filter: 'all', search: '', seeking: false,
 };
 
 // ---------- formatare ----------
@@ -90,6 +90,7 @@ function glowFrom(img) {
 const currentDevice = () => state.devices.find((d) => d.id === state.settings.lastDevice) || state.devices[0] || null;
 function renderDevices() {
   const d = currentDevice();
+  if (state.remotePaired) renderRemote();
   $('deviceName').textContent = d ? d.name : tr("Caut televizoare…");
   const live = !!state.np && ['PLAYING', 'BUFFERING'].includes(state.status.state);
   $('deviceDot').className = 'dot' + (live ? ' live' : d ? ' ready' : '');
@@ -316,25 +317,12 @@ function movieTile(m) {
   b.append(h('div', 't-sub', [m.year, m.position ? tr("rămas la {}", fmt(m.position)) : dur(m.duration)].filter(Boolean).join(' · ')));
   b.dataset.movie = m.file;
   b.setAttribute('aria-label', m.title);
-  const play = h('button', 'btn primary movie-play');
-  play.append(icon('play'), document.createTextNode(m.position ? tr("Continuă") : tr("Redă")));
-  play.onclick = (event) => {
-    event.stopPropagation();
+  // Clic pe film îl pornește (de unde a rămas); filmul care rulează deja nu se reîncarcă.
+  b.onclick = () => {
+    if (state.np && state.np.file === m.file) return;
     playFile(m.file);
   };
-  f.appendChild(play);
-  renderMovieSelection(b);
-  b.onclick = () => {
-    state.selectedMovie = m.file;
-    document.querySelectorAll('[data-movie]').forEach(renderMovieSelection);
-  };
   return b;
-}
-
-function renderMovieSelection(tile) {
-  const selected = tile.dataset.movie === state.selectedMovie;
-  tile.setAttribute('aria-pressed', String(selected));
-  tile.querySelector('.movie-play').hidden = !selected;
 }
 
 // ---------- meniu contextual ----------
@@ -619,11 +607,87 @@ vol.oninput = () => {
 };
 $('muteBtn').onclick = async () => {
   try {
-    renderVolume(await api.invoke('control', { action: 'mute', value: !state.volume?.muted }));
+    const r = await api.invoke('control', { action: 'mute', value: !state.volume?.muted });
+    if (!r?.remote) renderVolume(r);
   } catch (e) {
-    toast(tr("Nu am putut schimba starea sunetului: ") + e.message, 'err');
+    toast(tr("Nu am putut schimba starea sunetului: ") + cleanErr(e), 'err');
   }
 };
+
+// Televizor asociat ca telecomandă: volumul soundbarului se schimbă în pași, ca de pe telecomandă.
+const remotePaired = () => { const d = currentDevice(); return !!(d && (state.remotePaired || []).includes(d.id)); };
+function renderRemote() {
+  const paired = remotePaired();
+  vol.hidden = paired;
+  $('volDownBtn').hidden = !paired;
+  $('volUpBtn').hidden = !paired;
+  $('muteBtn').title = $('muteBtn').ariaLabel = paired ? tr("Fără sunet / cu sunet") : tr("Fără sunet");
+  const d = currentDevice();
+  $('sRemoteHint').textContent = paired
+    ? tr("{} e asociat: butoanele de volum din Trully schimbă volumul soundbarului.", d.name)
+    : tr("Cu soundbar sau receiver pe HDMI, volumul se schimbă doar de pe telecomanda televizorului. Asociază televizorul ca Trully să poată trimite tastele de volum.");
+  $('sRemotePair').hidden = paired || !d;
+  $('sRemoteForget').hidden = !paired;
+}
+let volSteps = 0;
+let volStepTimer;
+function stepVolume(dir) {
+  volSteps += dir;
+  clearTimeout(volStepTimer);
+  // apăsările rapide se trimit împreună
+  volStepTimer = setTimeout(async () => {
+    const value = volSteps;
+    volSteps = 0;
+    if (!value) return;
+    try { await api.invoke('control', { action: 'volumeStep', value }); }
+    catch (e) { toast(cleanErr(e), 'err'); }
+  }, 150);
+}
+$('volDownBtn').onclick = () => stepVolume(-1);
+$('volUpBtn').onclick = () => stepVolume(1);
+let remoteHintShown = false;
+vol.addEventListener('change', () => {
+  if (remoteHintShown || !['dd', 'ddp'].includes(state.settings.audioSystem)) return;
+  remoteHintShown = true;
+  toast(tr("Nu se schimbă volumul soundbarului? Asociază televizorul din Setări → Sunet."), 'info', 9000);
+});
+
+$('sRemotePair').onclick = async () => {
+  const d = currentDevice();
+  if (!d) return;
+  const button = $('sRemotePair');
+  button.disabled = true;
+  try {
+    await api.invoke('remote:pairStart', d.id);
+    $('pairCode').value = '';
+    $('pairErr').textContent = '';
+    $('pairFor').textContent = tr("Pe {} a apărut un cod de 6 caractere. Scrie-l aici.", d.name);
+    $('pairDialog').showModal();
+    $('pairCode').focus();
+  } catch (e) {
+    toast(cleanErr(e), 'err');
+  } finally {
+    button.disabled = false;
+  }
+};
+$('pairForm').onsubmit = async (event) => {
+  if (event.submitter?.value === 'close') { api.invoke('remote:pairCancel'); return; }
+  event.preventDefault();
+  const ok = $('pairOk');
+  ok.disabled = true;
+  try {
+    await api.invoke('remote:pairFinish', $('pairCode').value);
+    $('pairDialog').close();
+    toast(tr("Gata: volumul din Trully schimbă acum volumul soundbarului."), 'info', 5000);
+  } catch (e) {
+    $('pairErr').textContent = cleanErr(e);
+  } finally {
+    ok.disabled = false;
+  }
+};
+$('pairDialog').addEventListener('cancel', () => api.invoke('remote:pairCancel'));
+$('sRemoteForget').onclick = () => { const d = currentDevice(); if (d) api.invoke('remote:forget', d.id); };
+api.on('remote', (r) => { state.remotePaired = r.paired; renderRemote(); });
 $('audioSel').onchange = async (event) => {
   const select = event.currentTarget;
   state.changingAudio = true;
@@ -875,7 +939,8 @@ api.on('queue', () => {});
   setLanguage(init.settings.language);
   localizeMarkup(document);
   Object.assign(state, { devices: init.devices, settings: init.settings, np: init.nowPlaying,
-    library: init.library, dolbyProgress: init.dolbyProgress });
+    library: init.library, dolbyProgress: init.dolbyProgress, remotePaired: init.remotePaired || [] });
+  renderRemote();
   if (init.status) state.status = init.status;
   $('version').textContent = `Trully ${init.version}`;
   if (init.encoder) renderEncoder(init.encoder);

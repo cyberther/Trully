@@ -24,6 +24,7 @@
       <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z" fill="currentColor"/><path d="m16 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+      <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
       <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8L14 3.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
@@ -170,6 +171,7 @@
         <button class="icon-btn" id="prevBtn" title="Episodul anterior" aria-label="Episodul anterior"><svg class="ic"><use href="#i-prev"/></svg></button>
         <button class="icon-btn" id="backBtn" title="Înapoi 10 secunde (←)" aria-label="Înapoi 10 secunde"><svg class="ic lg"><use href="#i-back"/></svg></button>
         <button class="play-btn" id="playBtn" title="Redă / Pauză (Spațiu)" aria-label="Redă sau pauză"><svg class="ic"><use id="playIcon" href="#i-play"/></svg></button>
+        <button class="icon-btn" id="stopBtn" title="Oprește redarea" aria-label="Oprește redarea"><svg class="ic"><use href="#i-stop"/></svg></button>
         <button class="icon-btn" id="fwdBtn" title="Înainte 30 de secunde (→)" aria-label="Înainte 30 de secunde"><svg class="ic lg"><use href="#i-fwd"/></svg></button>
         <button class="icon-btn" id="nextBtn" title="Episodul următor" aria-label="Episodul următor"><svg class="ic"><use href="#i-next"/></svg></button>
       </div>
@@ -187,7 +189,8 @@
       <button class="icon-btn" id="avBtn" title="Sunet și subtitrare" aria-label="Sunet și subtitrare" aria-haspopup="true"><svg class="ic"><use href="#i-cc"/></svg></button>
       <button class="icon-btn" id="muteBtn" title="Fără sunet" aria-label="Fără sunet"><svg class="ic"><use id="muteIcon" href="#i-vol"/></svg></button>
       <input type="range" id="vol" class="vol" min="0" max="100" value="50" aria-label="Volum">
-      <button class="icon-btn" id="stopBtn" title="Oprește redarea" aria-label="Oprește redarea"><svg class="ic"><use href="#i-stop"/></svg></button>
+      <button class="icon-btn" id="volDownBtn" title="Mai încet" aria-label="Mai încet" hidden><svg class="ic"><use href="#i-minus"/></svg></button>
+      <button class="icon-btn" id="volUpBtn" title="Mai tare" aria-label="Mai tare" hidden><svg class="ic"><use href="#i-plus"/></svg></button>
     </div>
   </footer>
 
@@ -226,6 +229,12 @@
             <option value="ddp">Soundbar sau receiver cu Dolby Digital Plus / Atmos</option>
           </select></label>
         <p class="hint" id="sAudioHint"></p>
+        <h3>Volumul soundbarului</h3>
+        <p class="hint" id="sRemoteHint"></p>
+        <div class="row-actions tight">
+          <button type="button" class="btn small" id="sRemotePair">Asociază televizorul</button>
+          <button type="button" class="btn small" id="sRemoteForget" hidden>Renunță la asociere</button>
+        </div>
       </section>
       <section>
         <h3>Imagine</h3>
@@ -274,6 +283,17 @@
       </section>
     </div>
   </aside>
+
+  <!-- ASOCIERE TELECOMANDĂ -->
+  <dialog id="pairDialog" class="dialog pair-dialog">
+    <form method="dialog" id="pairForm">
+      <div class="dialog-head"><h2>Asociază televizorul</h2><button value="close" class="icon-btn" formnovalidate aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <p class="muted small" id="pairFor"></p>
+      <input id="pairCode" class="pair-code" maxlength="6" autocomplete="off" spellcheck="false" aria-label="Codul de pe televizor" pattern="[0-9A-Fa-f]{6}" required>
+      <p class="err small" id="pairErr" role="alert"></p>
+      <div class="row-actions"><button class="btn primary" id="pairOk" value="ok">Asociază</button></div>
+    </form>
+  </dialog>
 
   <!-- OPENSUBTITLES -->
   <dialog id="osDialog" class="dialog">
