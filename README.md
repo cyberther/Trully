@@ -1,6 +1,6 @@
 # Zbor
 
-Trimite filmele de pe PC pe televizor prin Chromecast (sau orice TV cu Google Cast).
+Trimite filmele de pe PC pe televizor prin Chromecast, cu transcodare automată și subtitrări.
 
 ## Ce știe
 
