@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'">
+  <title>Zbor</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="icon.png" alt=""><span>Zbor</span></div>
+    <div class="device">
+      <label for="device" class="sr">Televizor</label>
+      <select id="device"><option value="">Caut televizoare…</option></select>
+      <button id="refresh" class="icon" title="Caută din nou">⟳</button>
+      <button id="addIp" class="ghost" title="Adaugă după adresa IP">+ IP</button>
+    </div>
+    <button id="openSettings" class="icon" title="Setări">⚙</button>
+  </header>
+
+  <main id="drop">
+    <div class="queue-head">
+      <h2>Coada de redare</h2>
+      <div class="actions">
+        <button id="addFiles">Adaugă fișiere</button>
+        <button id="addFolder" class="ghost">Adaugă folder</button>
+        <button id="clearQueue" class="ghost">Golește</button>
+      </div>
+    </div>
+    <ol id="queue"></ol>
+    <div id="empty" class="empty">
+      <div class="empty-icon">🎬</div>
+      <p><strong>Trage filmele aici</strong> sau apasă „Adaugă fișiere”.</p>
+      <p class="muted">MKV, MP4, AVI și altele. Ce nu merge direct pe Chromecast se transcodează automat.</p>
+    </div>
+  </main>
+
+  <footer class="player" id="player">
+    <div class="now">
+      <div class="title-row">
+        <span id="npTitle" class="np-title">Nimic în redare</span>
+        <span id="npMode" class="badge hidden"></span>
+        <span id="npState" class="state"></span>
+      </div>
+      <div class="scrub">
+        <span id="tPos" class="time">0:00</span>
+        <div class="seek-wrap">
+          <input type="range" id="seek" min="0" max="0" step="1" value="0" disabled aria-label="Poziție">
+          <div id="preview" class="preview hidden"><img id="previewImg" alt=""><span id="previewTime"></span></div>
+        </div>
+        <span id="tDur" class="time">0:00</span>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="transport">
+        <button id="prev" class="icon" title="Anterior">⏮&#xFE0E;</button>
+        <button id="back" class="icon" title="Înapoi 10 s">↺10</button>
+        <button id="playPause" class="play" title="Redă / Pauză (Spațiu)">▶</button>
+        <button id="fwd" class="icon" title="Înainte 30 s">30↻</button>
+        <button id="next" class="icon" title="Următorul">⏭&#xFE0E;</button>
+        <button id="stop" class="icon" title="Oprește">■</button>
+      </div>
+      <div class="tracks">
+        <label>Audio <select id="audio" disabled></select></label>
+        <label>Subtitrare <select id="subs" disabled></select></label>
+        <button id="pickSub" class="ghost small" disabled title="Încarcă o subtitrare din alt fișier">Fișier…</button>
+        <button id="osOpen" class="ghost small" disabled title="Caută subtitrări pe OpenSubtitles">Online…</button>
+        <span class="sync" title="Sincronizare subtitrare">
+          <button id="subMinus" class="ghost small" disabled>−0.5s</button>
+          <span id="subOffset">0.0s</span>
+          <button id="subPlus" class="ghost small" disabled>+0.5s</button>
+        </span>
+      </div>
+      <div class="volume">
+        <button id="mute" class="icon" title="Mut">🔊&#xFE0E;</button>
+        <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volum">
+      </div>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+  </footer>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h3>Setări</h3>
+      <label class="row">Calitate maximă
+        <select id="sMaxHeight">
+          <option value="2160">4K (doar Chromecast Ultra / Google TV)</option>
+          <option value="1080">1080p</option>
+          <option value="720">720p (Wi-Fi slab)</option>
+        </select>
+      </label>
+      <label class="row check"><input type="checkbox" id="sForce"> Transcodează mereu (dacă un fișier nu pornește)</label>
+      <label class="row check"><input type="checkbox" id="sCopy"> Nu re-encoda video H.264 (mai puțin procesor; dezactivează dacă imaginea sacadează)</label>
+      <label class="row">Mărime subtitrare
+        <input type="range" id="sSubSize" min="0.6" max="2" step="0.1">
+        <span id="sSubSizeVal"></span>
+      </label>
+      <label class="row check"><input type="checkbox" id="sSubBg"> Fundal negru sub subtitrare</label>
+      <p class="muted">Encoder video: <span id="sEncoder">se verifică…</span></p>
+
+      <h4>OpenSubtitles</h4>
+      <p class="muted small">Ai nevoie de o cheie API gratuită: creează un cont pe opensubtitles.com, apoi
+        <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Zbor” și copiezi cheia.</p>
+      <label class="row">Cheie API <input id="osKey" type="password" autocomplete="off" spellcheck="false" placeholder="lipește cheia aici"></label>
+      <label class="row">Limbi preferate <input id="osLangs" spellcheck="false" placeholder="ro,en"></label>
+      <div id="osLoggedOut">
+        <p class="muted small">Opțional: conectează-te ca să ai mai multe descărcări pe zi. Parola nu se salvează, doar sesiunea.</p>
+        <div class="row">
+          <input id="osUser" placeholder="utilizator" autocomplete="username" spellcheck="false">
+          <input id="osPass" type="password" placeholder="parolă" autocomplete="current-password">
+          <button type="button" id="osLogin" class="small">Conectează</button>
+        </div>
+      </div>
+      <div id="osLoggedIn" class="row hidden">
+        <span id="osWho" class="muted"></span>
+        <button type="button" id="osLogout" class="ghost small">Deconectează</button>
+      </div>
+      <details>
+        <summary>Jurnal</summary>
+        <pre id="log"></pre>
+      </details>
+      <p class="muted small" id="version"></p>
+      <div class="dialog-actions"><button value="close">Gata</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="osDialog" class="wide">
+    <form method="dialog" id="osForm">
+      <h3>Subtitrări de pe OpenSubtitles</h3>
+      <p class="muted small" id="osFor"></p>
+      <div class="row search-row">
+        <input id="osQuery" placeholder="Titlu" spellcheck="false">
+        <input id="osQLangs" class="langs" placeholder="ro,en" spellcheck="false" title="Limbi, separate prin virgulă">
+        <button type="submit" id="osGo" value="search">Caută</button>
+      </div>
+      <div id="osMsg" class="muted small"></div>
+      <ul id="osResults" class="results"></ul>
+      <div class="dialog-actions">
+        <span id="osQuota" class="muted small quota"></span>
+        <button value="close" class="ghost" formnovalidate>Închide</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="ipDialog">
+    <form method="dialog">
+      <h3>Adaugă televizor după IP</h3>
+      <p class="muted">Dacă Chromecast-ul nu apare singur, scrie adresa lui IP (o găsești în aplicația Google Home).</p>
+      <input id="ipInput" placeholder="192.168.1.50" inputmode="decimal">
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost">Renunță</button>
+        <button value="ok" id="ipOk">Adaugă</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

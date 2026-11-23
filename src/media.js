@@ -1,0 +1,503 @@
+// Analiza fișierelor, decizia redare directă / transcodare, sesiuni HLS și subtitrări.
+const { spawn, execFile } = require('child_process');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+
+const unpacked = (p) => p.replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+const FFMPEG = unpacked(require('ffmpeg-static'));
+const FFPROBE = unpacked(require('ffprobe-static').path);
+
+const SEGMENT = 6; // secunde per segment HLS
+const VIDEO_EXT = ['.mp4', '.m4v', '.mkv', '.avi', '.mov', '.webm', '.ts', '.m2ts', '.mts', '.wmv', '.flv', '.mpg', '.mpeg', '.vob', '.3gp', '.ogv', '.divx', '.xvid', '.rmvb'];
+const SUB_EXT = ['.srt', '.vtt', '.ass', '.ssa', '.sub', '.smi', '.sami'];
+const TEXT_SUB_CODECS = ['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'microdvd', 'sami'];
+const IMAGE_SUB_CODECS = ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'];
+
+function run(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...opts }, (err, stdout, stderr) => {
+      if (err) { err.stderr = stderr; return reject(err); }
+      resolve({ stdout, stderr });
+    });
+  });
+}
+
+// ---------- Encodere hardware ----------
+
+const ENCODERS = {
+  h264_nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0', '-profile:v', 'high', '-forced-idr', '1'],
+  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '23', '-profile:v', 'high'],
+  h264_amf: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '24', '-profile:v', 'high'],
+  libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-level', '4.1'],
+};
+
+let encoderPromise = null;
+function detectEncoder() {
+  if (!encoderPromise) {
+    encoderPromise = (async () => {
+      for (const name of ['h264_nvenc', 'h264_qsv', 'h264_amf']) {
+        try {
+          await run(FFMPEG, ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=0.5',
+            '-pix_fmt', 'yuv420p', ...ENCODERS[name], '-f', 'null', '-'], { timeout: 15000 });
+          return name;
+        } catch (_) { /* nu e disponibil */ }
+      }
+      return 'libx264';
+    })();
+  }
+  return encoderPromise;
+}
+
+// ---------- Analiza fișierului ----------
+
+async function probe(file) {
+  const { stdout } = await run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 60000 });
+  const data = JSON.parse(stdout);
+  const streams = data.streams || [];
+  const lang = (s) => (s.tags && (s.tags.language || s.tags.LANGUAGE)) || '';
+  const title = (s) => (s.tags && (s.tags.title || s.tags.TITLE)) || '';
+
+  const video = streams.find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
+  const audio = streams.filter((s) => s.codec_type === 'audio').map((s, i) => ({
+    index: i, codec: s.codec_name, channels: s.channels || 2, language: lang(s), title: title(s),
+    default: !!(s.disposition && s.disposition.default),
+  }));
+  const subtitles = streams.filter((s) => s.codec_type === 'subtitle').map((s, i) => ({
+    index: i, codec: s.codec_name, language: lang(s), title: title(s),
+    image: IMAGE_SUB_CODECS.includes(s.codec_name),
+    text: TEXT_SUB_CODECS.includes(s.codec_name),
+    forced: !!(s.disposition && s.disposition.forced),
+  }));
+
+  return {
+    file,
+    name: path.basename(file),
+    format: (data.format && data.format.format_name) || '',
+    start: parseFloat((data.format && data.format.start_time) || '0') || 0,
+    duration: parseFloat((data.format && data.format.duration) || (video && video.duration) || '0') || 0,
+    video: video ? {
+      codec: video.codec_name, width: video.width, height: video.height,
+      pixFmt: video.pix_fmt, profile: video.profile || '', level: video.level || 0,
+      interlaced: video.field_order && !['progressive', 'unknown'].includes(video.field_order),
+    } : null,
+    audio,
+    subtitles,
+    external: await findExternalSubs(file),
+  };
+}
+
+async function findExternalSubs(file) {
+  const dir = path.dirname(file);
+  const base = path.basename(file, path.extname(file)).toLowerCase();
+  let entries = [];
+  try { entries = await fsp.readdir(dir); } catch (_) { return []; }
+  return entries
+    .filter((e) => SUB_EXT.includes(path.extname(e).toLowerCase()) && e.toLowerCase().startsWith(base))
+    .map((e) => {
+      // ex: Film.ro.srt -> „ro”
+      const rest = e.slice(base.length, -path.extname(e).length).replace(/^[._\-\s]+/, '');
+      return { path: path.join(dir, e), name: e, language: rest };
+    });
+}
+
+// Poate Chromecast-ul să redea fișierul așa cum e?
+function canDirectPlay(info, audioIndex, opts) {
+  if (opts.forceTranscode || !info.video) return info.video ? false : isAudioDirect(info, audioIndex);
+  const fmt = info.format; // ex: „mov,mp4,m4a,3gp,3g2,mj2” sau „matroska,webm”
+  const ext = path.extname(info.file).toLowerCase();
+  const containerOk = /mp4|mov/.test(fmt) || (ext === '.webm' && fmt.includes('webm'));
+  const extOk = ['.mp4', '.m4v', '.mov', '.webm'].includes(ext);
+  const v = info.video;
+  const videoOk =
+    (v.codec === 'h264' && (v.pixFmt === 'yuv420p' || v.pixFmt === 'yuvj420p') && !/High 10|4:2:2|4:4:4/.test(v.profile)) ||
+    (ext === '.webm' && (v.codec === 'vp8' || v.codec === 'vp9'));
+  const sizeOk = !opts.maxHeight || v.height <= opts.maxHeight;
+  // Redarea directă nu poate alege pista audio: doar prima merge.
+  const a = info.audio[audioIndex] || info.audio[0];
+  const audioOk = !a || ((audioIndex || 0) === 0 && ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(a.codec));
+  return containerOk && extOk && videoOk && sizeOk && audioOk && !v.interlaced;
+}
+
+function isAudioDirect(info) {
+  const a = info.audio[0];
+  return !!a && ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(a.codec) && /mp3|mp4|m4a|ogg|flac|webm/.test(info.format);
+}
+
+function contentTypeFor(file) {
+  const ext = path.extname(file).toLowerCase();
+  return ({ '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm',
+    '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.ogg': 'audio/ogg' })[ext] || 'video/mp4';
+}
+
+// ---------- Sesiune HLS cu transcodare la cerere ----------
+//
+// Playlistul e generat dinainte (VOD, segmente fixe de 6 s), iar FFmpeg pornește de la
+// segmentul cerut. Cadrele cheie sunt forțate la fiecare 6 s, deci segmentele din rulări
+// diferite se potrivesc între ele și derularea oriunde în film funcționează.
+
+class HlsSession {
+  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, dir, log }) {
+    this.info = info;
+    this.audioIndex = audioIndex || 0;
+    this.burnSubtitle = burnSubtitle; // index de subtitrare imagine, sau null
+    this.maxHeight = maxHeight || 1080;
+    this.encoder = encoder;
+    this.dir = dir;
+    this.log = log || (() => {});
+    this.count = Math.max(1, Math.ceil(info.duration / SEGMENT));
+    this.proc = null;
+    this.startSeg = -1;
+    this.failures = 0;
+  }
+
+  playlist() {
+    let out = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:' + SEGMENT +
+      '\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n';
+    for (let i = 0; i < this.count; i++) {
+      const d = i === this.count - 1 ? this.info.duration - i * SEGMENT : SEGMENT;
+      out += '#EXTINF:' + Math.max(0.1, d).toFixed(3) + ',\nseg/' + i + '.ts\n';
+    }
+    return out + '#EXT-X-ENDLIST\n';
+  }
+
+  segPath(n) { return path.join(this.dir, 'seg_' + n + '.ts'); }
+  // Cu hls_flags=temp_file, FFmpeg redenumește segmentul abia când e complet.
+  ready(n) { return fs.existsSync(this.segPath(n)); }
+
+  highestReady() {
+    let n = Math.max(this.startSeg, 0);
+    while (n < this.count && fs.existsSync(this.segPath(n))) n++;
+    return n - 1;
+  }
+
+  async getSegment(n) {
+    if (n < 0 || n >= this.count) throw new Error('segment inexistent');
+    await fsp.mkdir(this.dir, { recursive: true });
+    if (!this.ready(n)) {
+      const ahead = this.proc && n >= this.startSeg && n <= this.highestReady() + 3;
+      if (!ahead) this.startAt(n);
+      const t0 = Date.now();
+      while (!this.ready(n)) {
+        if (Date.now() - t0 > 90000) throw new Error('transcodarea e prea lentă');
+        if (!this.proc && !this.ready(n)) {
+          if (this.failures > 2) throw new Error('FFmpeg a eșuat');
+          this.startAt(n);
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    return this.segPath(n);
+  }
+
+  startAt(n) {
+    this.kill();
+    this.startSeg = n;
+    this.done = false;
+    const start = n * SEGMENT;
+    const info = this.info;
+    const v = info.video;
+    const scale = `scale=-2:'min(${this.maxHeight},ih)':flags=bicubic`;
+    const pre = [];
+    if (v && v.interlaced) pre.push('yadif=0:-1:1');
+    const vf = [...pre, scale, this.encoder === 'h264_qsv' ? 'format=nv12' : 'format=yuv420p'].join(',');
+
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y'];
+    if (start > 0) args.push('-ss', String(start));
+    args.push('-i', info.file);
+
+    if (v) {
+      if (this.burnSubtitle != null) {
+        args.push('-filter_complex', `[0:v:0][0:s:${this.burnSubtitle}]overlay=eof_action=pass,${vf}[v]`, '-map', '[v]');
+      } else {
+        args.push('-map', '0:v:0', '-vf', vf);
+      }
+      args.push(...ENCODERS[this.encoder], '-force_key_frames', `expr:gte(t,n_forced*${SEGMENT})`);
+      if (this.encoder === 'libx264') args.push('-sc_threshold', '0');
+    }
+    if (info.audio.length) {
+      args.push('-map', `0:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', 'aresample=async=1:first_pts=0');
+    }
+    args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
+      '-output_ts_offset', String(start), '-muxdelay', '0',
+      '-f', 'hls', '-hls_time', String(SEGMENT), '-hls_list_size', '0',
+      '-hls_flags', 'temp_file+independent_segments', '-hls_segment_type', 'mpegts',
+      '-start_number', String(n), '-hls_segment_filename', path.join(this.dir, 'seg_%d.ts'),
+      path.join(this.dir, 'ff.m3u8'));
+
+    this.log(`ffmpeg de la segmentul ${n} (${this.encoder})`);
+    const proc = spawn(FFMPEG, args, { windowsHide: true });
+    let err = '';
+    proc.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    proc.on('exit', (code) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      if (code === 0) { this.done = true; return; }
+      if (proc.killedByUs) return;
+      this.failures++;
+      this.log('ffmpeg a eșuat: ' + err.trim());
+      if (this.encoder !== 'libx264') {
+        this.log('trec pe encoderul software libx264');
+        this.encoder = 'libx264';
+      }
+    });
+    this.proc = proc;
+  }
+
+  kill() {
+    if (this.proc) {
+      this.proc.killedByUs = true;
+      try { this.proc.kill('SIGKILL'); } catch (_) {}
+      this.proc = null;
+    }
+  }
+
+  async destroy() {
+    this.kill();
+    await fsp.rm(this.dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---------- HLS cu video copiat (fără re-encodare) ----------
+//
+// Video-ul copiat se poate tăia doar la cadrele cheie existente, așa că întâi le indexăm,
+// apoi fiecare segment e un interval [cadru cheie, cadru cheie) ≥ 6 s. Fiecare segment se
+// produce de un FFmpeg separat, foarte rapid (doar audio-ul se convertește).
+
+// Poate fi copiat video-ul pe Chromecast?
+function canCopyVideo(info, opts) {
+  const v = info.video;
+  if (!v || opts.copyVideo === false || opts.forceTranscode) return false;
+  return v.codec === 'h264' && ['yuv420p', 'yuvj420p'].includes(v.pixFmt) &&
+    !/High 10|4:2:2|4:4:4/.test(v.profile) && !v.interlaced &&
+    v.height <= (opts.maxHeight || 1080) && (!v.level || v.level <= 52);
+}
+
+const kfCache = new Map();
+async function keyframeIndex(file, cacheDir) {
+  const st = await fsp.stat(file);
+  const key = `${file}|${st.size}|${st.mtimeMs}`;
+  if (kfCache.has(key)) return kfCache.get(key);
+  const crypto = require('crypto');
+  const cacheFile = cacheDir && path.join(cacheDir, crypto.createHash('sha1').update(key).digest('hex') + '.json');
+  if (cacheFile) {
+    try { const kf = JSON.parse(await fsp.readFile(cacheFile, 'utf8')); kfCache.set(key, kf); return kf; } catch (_) {}
+  }
+  const times = await new Promise((resolve, reject) => {
+    const proc = spawn(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags',
+      '-of', 'csv=p=0', file], { windowsHide: true });
+    const out = [];
+    let rest = '';
+    proc.stdout.on('data', (d) => {
+      const lines = (rest + d).split('\n');
+      rest = lines.pop();
+      for (const l of lines) {
+        const [t, flags] = l.split(',');
+        if (flags && flags[0] === 'K' && t !== 'N/A') out.push(parseFloat(t));
+      }
+    });
+    const timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error('indexarea cadrelor cheie durează prea mult')); }, 120000);
+    proc.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error('ffprobe a eșuat')); });
+  });
+  times.sort((a, b) => a - b);
+  if (cacheFile) {
+    try { await fsp.mkdir(cacheDir, { recursive: true }); await fsp.writeFile(cacheFile, JSON.stringify(times)); } catch (_) {}
+  }
+  kfCache.set(key, times);
+  return times;
+}
+
+class CopyHlsSession {
+  constructor({ info, audioIndex, keyframes, dir, log }) {
+    this.info = info;
+    this.audioIndex = audioIndex || 0;
+    this.dir = dir;
+    this.log = log || (() => {});
+    this.jobs = new Map(); // n -> Promise
+    // Timpii relativi la începutul fișierului (FFmpeg rulează cu -copyts -start_at_zero).
+    const kf = keyframes.map((k) => k - (info.start || 0)).filter((k) => k >= -0.5);
+    // Granițele segmentelor: primul cadru cheie la ≥ SEGMENT secunde după granița anterioară.
+    const b = [0];
+    for (const k of kf) if (k >= b[b.length - 1] + SEGMENT) b.push(k);
+    const end = info.duration;
+    if (end - b[b.length - 1] < 1 && b.length > 1) b.pop(); // fără coadă de sub o secundă
+    this.bounds = b;
+    this.end = end;
+    this.count = b.length;
+  }
+
+  static usable(keyframes, info) {
+    const kf = keyframes.map((k) => k - (info.start || 0));
+    if (kf.length < 2 || kf[0] > 1) return false;
+    let gap = 0;
+    for (let i = 1; i < kf.length; i++) gap = Math.max(gap, kf[i] - kf[i - 1]);
+    gap = Math.max(gap, info.duration - kf[kf.length - 1]);
+    return gap <= 20;
+  }
+
+  range(n) { return [this.bounds[n], n + 1 < this.count ? this.bounds[n + 1] : this.end]; }
+
+  playlist() {
+    let max = 1;
+    let body = '';
+    for (let i = 0; i < this.count; i++) {
+      const [a, b] = this.range(i);
+      max = Math.max(max, b - a);
+      body += '#EXTINF:' + Math.max(0.1, b - a).toFixed(3) + ',\nseg/' + i + '.ts\n';
+    }
+    return '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:' + Math.ceil(max) +
+      '\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n' + body + '#EXT-X-ENDLIST\n';
+  }
+
+  segPath(n) { return path.join(this.dir, 'seg_' + n + '.ts'); }
+
+  // Fiecare segment e produs de un FFmpeg scurt (video copiat, doar audio convertit).
+  // Căutarea în fișier nu e exactă la copiere (MKV cade pe cadrul cheie dinainte, MPEG-TS pe
+  // cel de după), așa că intrăm cu un segment mai devreme și aruncăm pachetele din afara
+  // intervalului după timestamp (filtrul `noise=drop`), iar audio-ul îl tăiem cu atrim.
+  async getSegment(n) {
+    if (n < 0 || n >= this.count) throw new Error('segment inexistent');
+    const file = await this.make(n);
+    for (const k of [n + 1, n + 2, n + 3]) if (k < this.count) this.make(k).catch(() => {});
+    return file;
+  }
+
+  make(n) {
+    if (fs.existsSync(this.segPath(n))) return Promise.resolve(this.segPath(n));
+    if (!this.jobs.has(n)) {
+      // cel mult 2 procese în paralel; cererea TV-ului trece înaintea pre-încărcărilor
+      const job = this.limit(() => this._run(n)).finally(() => this.jobs.delete(n));
+      this.jobs.set(n, job);
+    }
+    return this.jobs.get(n);
+  }
+
+  limit(fn) {
+    this.active = this.active || 0;
+    this.waiting = this.waiting || [];
+    return new Promise((resolve, reject) => {
+      const go = () => {
+        this.active++;
+        fn().then(resolve, reject).finally(() => { this.active--; const next = this.waiting.shift(); if (next) next(); });
+      };
+      if (this.active < 2) go(); else this.waiting.push(go);
+    });
+  }
+
+  async _run(n) {
+    if (this.destroyed) throw new Error('sesiune închisă');
+    await fsp.mkdir(this.dir, { recursive: true });
+    const [a, b] = this.range(n);
+    const last = n === this.count - 1;
+    const out = this.segPath(n);
+    const tmp = out + '.tmp';
+    const pre = n > 0 ? Math.max(0, this.bounds[n - 1] - 1) : 0;
+    const eps = 0.001;
+    const drop = [a > 0 && `lt(pts*tb\\,${(a - eps).toFixed(6)})`, !last && `gte(pts*tb\\,${(b - eps).toFixed(6)})`].filter(Boolean).join('+');
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-copyts', '-start_at_zero'];
+    if (pre > 0) args.push('-ss', pre.toFixed(6));
+    if (!last) args.push('-to', (b + 3).toFixed(6));
+    args.push('-i', this.info.file, '-map', '0:v:0', '-c:v', 'copy');
+    if (drop) args.push('-bsf:v', `noise=drop='${drop}'`);
+    if (this.info.audio.length) {
+      const trim = `atrim=start=${a.toFixed(6)}` + (last ? '' : `:end=${b.toFixed(6)}`);
+      args.push('-map', `0:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+        '-af', `aresample=async=1,${trim}`);
+    }
+    args.push('-sn', '-dn', '-map_metadata', '-1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', tmp);
+    await run(FFMPEG, args, { timeout: 60000 });
+    await fsp.rename(tmp, out);
+    return out;
+  }
+
+  kill() { /* procesele sunt scurte și se termină singure */ }
+
+  async destroy() {
+    this.destroyed = true;
+    this.waiting = [];
+    await Promise.allSettled([...this.jobs.values()]);
+    await fsp.rm(this.dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---------- Subtitrări → WebVTT ----------
+
+// Subtitrările românești vin des în Windows-1250, nu în UTF-8.
+function decodeText(buf) {
+  const text = decodeRaw(buf);
+  // Windows-1250 are doar ş/ţ cu sedilă; în textele românești (au ă) le trecem în ș/ț corecte.
+  if (/[ăĂ]/.test(text)) return text.replace(/ş/g, 'ș').replace(/Ş/g, 'Ș').replace(/ţ/g, 'ț').replace(/Ţ/g, 'Ț');
+  return text;
+}
+
+function decodeRaw(buf) {
+  if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return buf.slice(3).toString('utf8');
+  if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.slice(2));
+  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.slice(2));
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (_) {}
+  const cp1250 = new TextDecoder('windows-1250').decode(buf);
+  const cp1252 = new TextDecoder('windows-1252').decode(buf);
+  // Alege codarea care produce mai multe diacritice românești/central-europene.
+  const score = (s) => (s.match(/[ăâîșşțţĂÂÎȘŞȚŢčćđšžłńśźżőű]/g) || []).length;
+  return score(cp1250) >= score(cp1252) ? cp1250 : cp1252;
+}
+
+async function externalToVtt(srcPath, outPath) {
+  const ext = path.extname(srcPath).toLowerCase();
+  const text = decodeText(await fsp.readFile(srcPath));
+  if (ext === '.vtt') { await fsp.writeFile(outPath, text, 'utf8'); return outPath; }
+  const tmp = outPath + '.src' + ext;
+  await fsp.writeFile(tmp, text, 'utf8');
+  try {
+    await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-sub_charenc', 'UTF-8', '-i', tmp, '-f', 'webvtt', outPath], { timeout: 60000 });
+  } finally {
+    fsp.rm(tmp, { force: true }).catch(() => {});
+  }
+  return outPath;
+}
+
+async function embeddedToVtt(file, subIndex, outPath) {
+  await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-i', file, '-map', `0:s:${subIndex}`, '-f', 'webvtt', outPath], { timeout: 300000 });
+  return outPath;
+}
+
+// Un cadru JPEG mic la secunda `t`, pentru previzualizarea de la derulare.
+function thumbnail(file, t) {
+  return new Promise((resolve, reject) => {
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-ss', String(Math.max(0, t)), '-i', file,
+      '-map', '0:v:0', '-frames:v', '1', '-vf', "scale=320:-2:flags=fast_bilinear,format=yuvj420p", '-q:v', '6',
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-'];
+    const proc = spawn(FFMPEG, args, { windowsHide: true });
+    const chunks = [];
+    const timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error('timeout')); }, 8000);
+    proc.stdout.on('data', (d) => chunks.push(d));
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      const buf = Buffer.concat(chunks);
+      if (code === 0 && buf.length) resolve(buf); else reject(new Error('fără cadru'));
+    });
+  });
+}
+
+// Mută toate replicile cu `offset` secunde (pentru subtitrări desincronizate).
+function shiftVtt(text, offset) {
+  if (!offset) return text;
+  const fmt = (t) => {
+    t = Math.max(0, t);
+    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${s.toFixed(3).padStart(6, '0')}`;
+  };
+  const parse = (str) => {
+    const parts = str.split(':').map(parseFloat);
+    return parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+  };
+  return text.replace(/((?:\d+:)?\d{2}:\d{2}\.\d{3}) --> ((?:\d+:)?\d{2}:\d{2}\.\d{3})/g,
+    (_, a, b) => `${fmt(parse(a) + offset)} --> ${fmt(parse(b) + offset)}`);
+}
+
+module.exports = {
+  FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
+  probe, canDirectPlay, contentTypeFor, detectEncoder,
+  HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt, embeddedToVtt, shiftVtt, decodeText, thumbnail,
+};

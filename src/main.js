@@ -1,0 +1,593 @@
+// Procesul principal Zbor: leagă descoperirea, serverul media, transcodarea și controlul Cast.
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const { Discovery } = require('./discovery');
+const { CastSession } = require('./cast');
+const { MediaServer } = require('./server');
+const { Store } = require('./store');
+const media = require('./media');
+const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+
+let win = null;
+let store, discovery, server, opensubs;
+
+// Tokenul OpenSubtitles e criptat cu DPAPI (contul Windows), prin safeStorage.
+const secret = {
+  encrypt: (s) => (safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(s).toString('base64') : 'raw:' + s),
+  decrypt: (s) => (s.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(s.slice(4), 'base64')) : s.slice(4)),
+};
+const TMP = path.join(os.tmpdir(), 'zbor');
+const queue = []; // { file, name }
+const infoCache = new Map();
+
+// Starea redării curente
+const cur = {
+  session: null,     // CastSession
+  deviceId: null,
+  token: null,
+  item: null,
+  info: null,
+  index: -1,
+  audioIndex: 0,
+  subtitle: 'none',  // id din subtitleChoices()
+  subOffset: 0,
+  mode: null,        // 'direct' | 'hls'
+  status: null,
+  poll: null,
+  lastSave: 0,
+  loading: false,
+};
+let wakeLock = null;
+
+const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
+const log = (msg) => { console.log('[zbor]', msg); send('log', String(msg)); };
+
+// ---------- Fereastra ----------
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1040, height: 720, minWidth: 760, minHeight: 560,
+    backgroundColor: '#0f1420', title: 'Zbor', autoHideMenuBar: true,
+    icon: path.join(__dirname, 'renderer', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // Doar pentru dezvoltare: ZBOR_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
+  if (process.env.ZBOR_SNAPSHOT && !app.isPackaged) {
+    win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      if (process.env.ZBOR_SNAPSHOT_JS) { await win.webContents.executeJavaScript(process.env.ZBOR_SNAPSHOT_JS); await new Promise((r) => setTimeout(r, 1500)); }
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync(process.env.ZBOR_SNAPSHOT, img.toPNG());
+      console.log('[zbor] televizoare găsite:', JSON.stringify(discovery.list()));
+      app.quit();
+    }, 6000));
+  }
+  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+}
+
+app.on('second-instance', (_e, argv) => {
+  if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  addToQueue(argv.slice(1).filter((a) => fs.existsSync(a)));
+});
+
+app.whenReady().then(async () => {
+  store = new Store(app.getPath('userData'));
+  opensubs = new OpenSubtitles(store, secret, app.getVersion());
+  fs.rmSync(TMP, { recursive: true, force: true });
+  server = new MediaServer(log);
+  await server.start();
+  discovery = new Discovery();
+  discovery.on('change', () => send('devices', discovery.list()));
+  discovery.start();
+  media.detectEncoder().then((e) => { log('encoder video: ' + e); send('encoder', e); });
+  createWindow();
+  if (process.env.ZBOR_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
+  // fișiere deschise cu „Deschide cu Zbor”
+  const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => fs.existsSync(a));
+  if (args.length) win.webContents.once('did-finish-load', () => addToQueue(args));
+});
+
+app.on('window-all-closed', async () => {
+  await stopPlayback(true).catch(() => {});
+  discovery && discovery.stop();
+  server && server.stop();
+  fs.rmSync(TMP, { recursive: true, force: true });
+  app.quit();
+});
+
+// ---------- Coada de redare ----------
+
+function expand(paths) {
+  const out = [];
+  for (const p of paths) {
+    let st;
+    try { st = fs.statSync(p); } catch (_) { continue; }
+    if (st.isDirectory()) {
+      const entries = fs.readdirSync(p).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      out.push(...expand(entries.map((e) => path.join(p, e)).filter((e) => {
+        try { return fs.statSync(e).isDirectory() || media.VIDEO_EXT.includes(path.extname(e).toLowerCase()); } catch (_) { return false; }
+      })));
+    } else if (media.VIDEO_EXT.includes(path.extname(p).toLowerCase()) || ['.mp3', '.m4a', '.flac'].includes(path.extname(p).toLowerCase())) {
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function queueView() {
+  return queue.map((q, i) => ({
+    file: q.file, name: q.name, current: i === cur.index,
+    resume: store.getPosition(q.file),
+  }));
+}
+
+function addToQueue(paths) {
+  const files = expand(paths).filter((f) => !queue.some((q) => q.file === f));
+  files.forEach((f) => queue.push({ file: f, name: path.basename(f) }));
+  send('queue', queueView());
+  return files.length;
+}
+
+async function getInfo(file) {
+  if (!infoCache.has(file)) infoCache.set(file, media.probe(file).catch((e) => { infoCache.delete(file); throw e; }));
+  return infoCache.get(file);
+}
+
+// Lista de subtitrări disponibile pentru un fișier
+function subtitleChoices(info, extraExternal = []) {
+  const out = [{ id: 'none', label: 'Fără subtitrare' }];
+  const ext = [...info.external, ...extraExternal.filter((e) => !info.external.some((x) => x.path === e.path))];
+  ext.forEach((s, i) => out.push({ id: 'ext:' + i, kind: 'external', path: s.path, label: `${s.name} (fișier)`, cast: true }));
+  info.subtitles.forEach((s) => {
+    const name = [s.language && s.language.toUpperCase(), s.title, s.forced && 'forțată'].filter(Boolean).join(' · ') || `Pista ${s.index + 1}`;
+    if (s.text) out.push({ id: 'emb:' + s.index, kind: 'embedded', index: s.index, label: `${name} (${s.codec})`, cast: true });
+    else if (s.image) {
+      const cached = fs.existsSync(ocrCachePath(info.file, s.index));
+      out.push({ id: 'ocr:' + s.index, kind: 'ocr', index: s.index, cast: cached, cached,
+        label: `${name} (text prin OCR${cached ? '' : ', durează câteva minute'})` });
+      out.push({ id: 'img:' + s.index, kind: 'image', index: s.index, label: `${name} (imagine, arsă în video)`, cast: false });
+    }
+  });
+  return out;
+}
+
+// ---------- OCR pentru subtitrări imagine ----------
+
+const ocrJobs = new Map(); // cheie cache -> Promise
+
+function ocrCachePath(file, subIndex) {
+  let st = { size: 0, mtimeMs: 0 };
+  try { st = fs.statSync(file); } catch (_) {}
+  const key = require('crypto').createHash('sha1').update(`${file}|${st.size}|${st.mtimeMs}|${subIndex}`).digest('hex');
+  return path.join(app.getPath('userData'), 'ocr', key + '.vtt');
+}
+
+function runOcr(info, subIndex) {
+  const out = ocrCachePath(info.file, subIndex);
+  if (ocrJobs.has(out)) return ocrJobs.get(out);
+  const { ocrSubtitleTrack } = require('./ocr');
+  const sub = info.subtitles[subIndex];
+  log(`OCR pornit: ${info.name}, pista ${subIndex + 1} (${sub.language || 'limbă necunoscută'})`);
+  let last = -1;
+  const job = ocrSubtitleTrack({
+    file: info.file, subIndex, language: sub.language, duration: info.duration, start: info.start,
+    cacheDir: path.join(app.getPath('userData'), 'tessdata'),
+    onProgress: (p) => {
+      const pct = Math.floor(p * 100);
+      if (pct !== last) { last = pct; send('ocr', { file: info.file, subIndex, pct }); }
+    },
+  }).then(async ({ vtt, count }) => {
+    await fs.promises.mkdir(path.dirname(out), { recursive: true });
+    await fs.promises.writeFile(out, vtt, 'utf8');
+    log(`OCR gata: ${count} replici`);
+    send('ocr', { file: info.file, subIndex, pct: 100, done: true });
+    return out;
+  }).catch((e) => {
+    log('OCR eșuat: ' + e.message);
+    send('ocr', { file: info.file, subIndex, error: e.message });
+    throw e;
+  }).finally(() => ocrJobs.delete(out));
+  ocrJobs.set(out, job);
+  return job;
+}
+
+// ---------- Redare ----------
+
+async function ensureSession(deviceId) {
+  if (cur.session && !cur.session.closed && cur.deviceId === deviceId) return cur.session;
+  if (cur.session) cur.session.close();
+  const device = discovery.get(deviceId);
+  if (!device) throw new Error('Televizorul nu mai e în rețea');
+  log(`mă conectez la ${device.name} (${device.address})`);
+  const s = new CastSession(device);
+  await s.connect();
+  s.on('status', (st) => onStatus(st));
+  s.on('closed', (err) => {
+    if (cur.session !== s) return;
+    log(err ? err.message : 'deconectat');
+    cur.session = null;
+    stopPolling();
+    send('status', { state: 'DISCONNECTED', message: err && err.message });
+  });
+  cur.session = s;
+  cur.deviceId = deviceId;
+  store.setSettings({ lastDevice: deviceId });
+  return s;
+}
+
+function textTrackStyle() {
+  const s = store.settings;
+  return {
+    fontScale: s.subSize, foregroundColor: '#FFFFFFFF', fontFamily: 'Sans-Serif',
+    edgeType: s.subBackground ? 'NONE' : 'DROP_SHADOW', edgeColor: '#000000FF',
+    backgroundColor: s.subBackground ? '#000000AA' : '#00000000', windowType: 'NONE',
+  };
+}
+
+async function play({ index, deviceId, audioIndex = 0, subtitle = 'auto', startAt = null, extraSubs = null }) {
+  if (cur.loading) return;
+  cur.loading = true;
+  try {
+    const q = queue[index];
+    if (!q) throw new Error('Nimic de redat');
+    const sameFile = cur.info && cur.info.file === q.file;
+    if (!sameFile) cur.subOffset = 0;
+    if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
+    cur.extraSubs = extraSubs;
+    send('status', { state: 'LOADING', title: q.name });
+    const info = await getInfo(q.file);
+    const choices = subtitleChoices(info, extraSubs);
+
+    // Alegere automată: subtitrare externă, altfel prima pistă text în română, altfel nimic.
+    if (subtitle === 'auto') {
+      const ro = choices.find((c) => c.kind === 'embedded' && /^(ro|rum|ron)$/i.test((info.subtitles[c.index] || {}).language));
+      const roOcr = choices.find((c) => c.kind === 'ocr' && c.cached && /^(ro|rum|ron)$/i.test((info.subtitles[c.index] || {}).language));
+      subtitle = (choices.find((c) => c.kind === 'external') || ro || roOcr || { id: 'none' }).id;
+    }
+    const chosen = choices.find((c) => c.id === subtitle) || choices[0];
+    const burn = chosen.kind === 'image' ? chosen.index : null;
+
+    const settings = store.settings;
+    const direct = burn == null && media.canDirectPlay(info, audioIndex, settings);
+
+    // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
+    // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
+    let keyframes = null;
+    if (!direct && burn == null && media.canCopyVideo(info, settings)) {
+      send('status', { state: 'LOADING', title: q.name, message: 'Pregătesc fișierul…' });
+      try {
+        const kf = await media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
+        if (media.CopyHlsSession.usable(kf, info)) keyframes = kf;
+        else log('cadrele cheie sunt prea rare pentru copiere; transcodez');
+      } catch (e) { log('indexarea cadrelor cheie a eșuat: ' + e.message); }
+    }
+    const mode = direct ? 'direct' : keyframes ? 'copy' : 'hls';
+
+    // curățăm redarea anterioară (dar păstrăm conexiunea cu TV-ul)
+    await releaseItem();
+
+    const item = { file: q.file, contentType: media.contentTypeFor(q.file), subs: new Map() };
+    const token = server.register(item);
+    if (mode === 'copy') {
+      item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log });
+    } else if (mode === 'hls') {
+      const encoder = await media.detectEncoder();
+      item.hls = new media.HlsSession({
+        info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder,
+        dir: path.join(TMP, token), log,
+      });
+    }
+
+    const session = await ensureSession(deviceId);
+    const device = discovery.get(deviceId);
+
+    // Piste de subtitrare text, convertite în WebVTT doar când TV-ul le cere
+    const tracks = [];
+    let trackId = 1;
+    const offset = cur.subOffset;
+    for (const c of choices.filter((x) => x.cast)) {
+      const id = trackId++;
+      c.trackId = id;
+      let cache = null;
+      item.subs.set(id, async () => {
+        if (!cache) {
+          await fs.promises.mkdir(TMP, { recursive: true });
+          const out = path.join(TMP, `${token}-${id}.vtt`);
+          if (c.kind === 'ocr') { cache = await fs.promises.readFile(ocrCachePath(q.file, c.index), 'utf8'); }
+          else {
+            if (c.kind === 'external') await media.externalToVtt(c.path, out);
+            else await media.embeddedToVtt(q.file, c.index, out);
+            cache = await fs.promises.readFile(out, 'utf8');
+          }
+        }
+        return media.shiftVtt(cache, offset);
+      });
+      tracks.push({
+        trackId: id, type: 'TEXT', subtype: 'SUBTITLES', name: c.label,
+        trackContentId: server.urlFor(device.address, token, `sub/${id}.vtt`), trackContentType: 'text/vtt',
+        language: (c.kind === 'embedded' && info.subtitles[c.index].language) || 'und',
+      });
+    }
+
+    const mediaInfo = {
+      contentId: server.urlFor(device.address, token, direct ? 'file' : 'index.m3u8'),
+      contentType: direct ? item.contentType : 'application/x-mpegurl',
+      streamType: 'BUFFERED',
+      duration: info.duration || undefined,
+      metadata: { type: 0, metadataType: 0, title: path.basename(q.file, path.extname(q.file)), subtitle: 'Zbor' },
+      tracks,
+      textTrackStyle: textTrackStyle(),
+    };
+    if (!direct) { mediaInfo.hlsSegmentFormat = 'ts'; mediaInfo.hlsVideoSegmentFormat = 'mpeg2_ts'; }
+
+    if (startAt == null) {
+      const saved = store.getPosition(q.file);
+      startAt = saved ? saved.pos : 0;
+    }
+
+    Object.assign(cur, { token, item, info, index, audioIndex, subtitle: chosen.id, mode, choices });
+    const label = { direct: 'redare directă', copy: 'video copiat, sunet convertit', hls: 'transcodare' }[mode];
+    log(`${label}: ${q.name}${startAt ? ` de la ${Math.round(startAt)}s` : ''}`);
+
+    await session.load(mediaInfo, {
+      autoplay: true, currentTime: startAt,
+      activeTrackIds: chosen.trackId ? [chosen.trackId] : [],
+    });
+    if (!wakeLock) wakeLock = powerSaveBlocker.start('prevent-app-suspension');
+    startPolling();
+    send('queue', queueView());
+    send('nowPlaying', nowPlaying());
+  } catch (e) {
+    log('eroare: ' + e.message);
+    send('status', { state: 'ERROR', message: e.message });
+  } finally {
+    cur.loading = false;
+  }
+}
+
+function nowPlaying() {
+  if (!cur.info) return null;
+  return {
+    index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode,
+    audio: cur.info.audio, audioIndex: cur.audioIndex,
+    subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
+    subOffset: cur.subOffset, video: cur.info.video,
+  };
+}
+
+async function releaseItem() {
+  if (cur.token) {
+    const t = cur.token;
+    cur.token = null;
+    await server.unregister(t);
+  }
+}
+
+async function stopPlayback(disconnect) {
+  stopPolling();
+  savePosition(true);
+  if (cur.session) {
+    if (disconnect) await cur.session.stop();
+    else { try { await cur.session.pause(); } catch (_) {} await cur.session.stop(); }
+    cur.session = null;
+  }
+  await releaseItem();
+  cur.info = null;
+  cur.index = -1;
+  if (wakeLock != null) { powerSaveBlocker.stop(wakeLock); wakeLock = null; }
+  send('status', { state: 'IDLE' });
+  send('queue', queueView());
+  send('nowPlaying', null);
+}
+
+function onStatus(st) {
+  if (!st) return;
+  cur.status = st;
+  send('status', {
+    state: st.playerState, position: st.currentTime || 0,
+    duration: (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0,
+    volume: st.volume, idleReason: st.idleReason,
+  });
+  savePosition(false);
+  if (st.playerState === 'IDLE' && st.idleReason === 'FINISHED' && !cur.loading) {
+    if (cur.info) store.setPosition(cur.info.file, cur.info.duration, cur.info.duration);
+    const next = cur.index + 1;
+    if (next < queue.length) play({ index: next, deviceId: cur.deviceId, startAt: 0 });
+    else stopPlayback(false);
+  } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') {
+    send('status', { state: 'ERROR', message: 'Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.' });
+  }
+}
+
+function savePosition(force) {
+  const st = cur.status;
+  if (!cur.info || !st || !st.currentTime) return;
+  if (!force && Date.now() - cur.lastSave < 5000) return;
+  cur.lastSave = Date.now();
+  store.setPosition(cur.info.file, st.currentTime, cur.info.duration);
+}
+
+function startPolling() {
+  stopPolling();
+  cur.poll = setInterval(async () => {
+    if (!cur.session || cur.session.closed || cur.loading) return;
+    try {
+      const st = await cur.session.status();
+      if (st) onStatus(st);
+      const vol = await cur.session.getVolume();
+      send('volume', vol);
+    } catch (_) { /* tranzitoriu */ }
+  }, 1000);
+}
+
+function stopPolling() { clearInterval(cur.poll); cur.poll = null; }
+
+function currentPosition() { return (cur.status && cur.status.currentTime) || 0; }
+
+// ---------- IPC ----------
+
+ipcMain.handle('init', async () => ({
+  devices: discovery.list(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
+  version: app.getVersion(),
+}));
+
+ipcMain.handle('devices:refresh', () => { discovery.refresh(); return discovery.list(); });
+ipcMain.handle('devices:add', (_e, ip) => {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip || '')) throw new Error('Adresă IP invalidă');
+  return discovery.addManual(ip);
+});
+
+ipcMain.handle('files:pick', async (_e, { folder } = {}) => {
+  const r = await dialog.showOpenDialog(win, {
+    properties: folder ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections'],
+    filters: folder ? undefined : [{ name: 'Video', extensions: media.VIDEO_EXT.map((e) => e.slice(1)) }, { name: 'Toate', extensions: ['*'] }],
+  });
+  if (r.canceled) return 0;
+  return addToQueue(r.filePaths);
+});
+
+ipcMain.handle('queue:add', (_e, paths) => addToQueue(paths || []));
+ipcMain.handle('queue:remove', (_e, i) => {
+  if (i === cur.index) return queueView();
+  queue.splice(i, 1);
+  if (i < cur.index) cur.index--;
+  send('queue', queueView());
+  return queueView();
+});
+ipcMain.handle('queue:clear', () => {
+  const keep = cur.index >= 0 ? queue[cur.index] : null;
+  queue.length = 0;
+  if (keep) { queue.push(keep); cur.index = 0; }
+  send('queue', queueView());
+  return queueView();
+});
+ipcMain.handle('queue:resetPosition', (_e, i) => {
+  if (queue[i]) store.setPosition(queue[i].file, 0, 0);
+  send('queue', queueView());
+});
+
+ipcMain.handle('play', (_e, opts) => play(opts));
+
+ipcMain.handle('control', async (_e, { action, value }) => {
+  const s = cur.session;
+  if (action === 'stop') return stopPlayback(false);
+  if (!s) return;
+  switch (action) {
+    case 'play': return s.play();
+    case 'pause': return s.pause();
+    case 'seek': return s.seek(Math.max(0, Math.min(value, (cur.info && cur.info.duration - 1) || value)));
+    case 'skip': return s.seek(Math.max(0, currentPosition() + value));
+    case 'volume': return s.setVolume(value);
+    case 'mute': return s.setMuted(!!value);
+    case 'next': if (cur.index + 1 < queue.length) return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 }); return;
+    case 'prev': if (cur.index > 0) return play({ index: cur.index - 1, deviceId: cur.deviceId, startAt: 0 }); return;
+  }
+});
+
+ipcMain.handle('track:audio', (_e, audioIndex) => {
+  if (!cur.info) return;
+  return play({ index: cur.index, deviceId: cur.deviceId, audioIndex, subtitle: cur.subtitle, startAt: currentPosition() });
+});
+
+ipcMain.handle('track:subtitle', async (_e, id) => {
+  if (!cur.info) return;
+  const prev = (cur.choices || []).find((c) => c.id === cur.subtitle) || {};
+  const next = (cur.choices || []).find((c) => c.id === id) || { id: 'none' };
+  // OCR încă nefăcut: îl pornim în fundal și, când e gata, reîncărcăm din poziția curentă.
+  if (next.kind === 'ocr' && !next.cached) {
+    const info = cur.info;
+    runOcr(info, next.index).then(() => {
+      if (cur.info && cur.info.file === info.file) {
+        return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition() });
+      }
+    }).catch(() => {});
+    send('nowPlaying', nowPlaying()); // selectorul revine la pista curentă până termină OCR
+    return;
+  }
+  // Subtitrările imagine sunt arse în video, deci schimbarea lor cere repornirea fluxului.
+  if (prev.kind === 'image' || next.kind === 'image') {
+    return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition() });
+  }
+  cur.subtitle = next.id;
+  await cur.session.setTracks(next.trackId ? [next.trackId] : [], textTrackStyle());
+  send('nowPlaying', nowPlaying());
+});
+
+ipcMain.handle('subtitle:offset', (_e, offset) => {
+  if (!cur.info) return;
+  cur.subOffset = Math.round(offset * 10) / 10;
+  // TV-ul nu reîncarcă singur fișierul VTT, așa că reîncărcăm din poziția curentă.
+  return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition() });
+});
+
+ipcMain.handle('subtitle:pick', async () => {
+  if (!cur.info) return;
+  const r = await dialog.showOpenDialog(win, {
+    properties: ['openFile'], filters: [{ name: 'Subtitrări', extensions: media.SUB_EXT.map((e) => e.slice(1)) }],
+  });
+  if (r.canceled) return;
+  const p = r.filePaths[0];
+  const extra = [...(cur.extraSubs || []).filter((e) => e.path !== p), { path: p, name: path.basename(p), language: '' }];
+  const choices = subtitleChoices(cur.info, extra);
+  const id = choices.find((c) => c.path === p).id;
+  return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition(), extraSubs: extra });
+});
+
+ipcMain.handle('subtitle:style', async () => {
+  if (cur.session && cur.info) {
+    const c = (cur.choices || []).find((x) => x.id === cur.subtitle) || {};
+    await cur.session.setTracks(c.trackId ? [c.trackId] : [], textTrackStyle());
+  }
+});
+
+const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo'];
+ipcMain.handle('settings:set', (_e, patch) => {
+  const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
+  return publicSettings(store.setSettings(clean));
+});
+// Tokenul nu pleacă spre interfață.
+function publicSettings(s) { const { osToken, ...rest } = s; return rest; }
+
+// ---------- Previzualizare la derulare ----------
+
+const thumbCache = new Map(); // `${file}|${t}` -> data URL
+ipcMain.handle('thumb', async (_e, t) => {
+  if (!cur.info || !cur.info.video) return null;
+  const key = cur.info.file + '|' + t;
+  if (!thumbCache.has(key)) {
+    const jpg = await media.thumbnail(cur.info.file, t);
+    thumbCache.set(key, 'data:image/jpeg;base64,' + jpg.toString('base64'));
+    if (thumbCache.size > 400) thumbCache.delete(thumbCache.keys().next().value);
+  }
+  return thumbCache.get(key);
+});
+
+// ---------- OpenSubtitles ----------
+
+ipcMain.handle('os:status', () => opensubs.status());
+ipcMain.handle('os:login', (_e, { username, password }) => opensubs.login(username, password));
+ipcMain.handle('os:logout', () => opensubs.logout());
+ipcMain.handle('os:search', async (_e, { file, query, languages }) => {
+  const r = await opensubs.search({ file, query, languages });
+  return { ...r, status: opensubs.status() };
+});
+ipcMain.handle('os:download', async (_e, { file, fileId, language }) => {
+  const dl = await opensubs.download({ fileId, videoFile: file, language });
+  const saved = await saveNextToVideo(file, language, dl.ext, dl.buffer, path.join(app.getPath('userData'), 'subtitles'));
+  log(`subtitrare descărcată: ${saved}`);
+  infoCache.delete(file); // ca fișierul nou să apară în listă
+  send('queue', queueView());
+  // Dacă filmul rulează acum, trecem direct pe subtitrarea nouă.
+  if (cur.info && cur.info.file === file) {
+    const extra = [...(cur.extraSubs || []).filter((e) => e.path !== saved), { path: saved, name: path.basename(saved), language }];
+    const choices = subtitleChoices(await getInfo(file), extra);
+    const id = choices.find((c) => c.path === saved).id;
+    await play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition(), extraSubs: extra });
+  }
+  return { path: saved, status: opensubs.status() };
+});

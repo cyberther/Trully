@@ -1,0 +1,66 @@
+// Setări și poziția de redare per fișier, salvate ca JSON în folderul aplicației.
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULTS = {
+  maxHeight: 1080,
+  forceTranscode: false,
+  subSize: 1.0,
+  subBackground: false,
+  lastDevice: null,
+  volumeStep: 0.05,
+  copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
+  subLanguages: 'ro,en', // limbi preferate pentru OpenSubtitles
+  osApiKey: '',
+  osToken: null,
+  osUser: null,
+  osBaseUrl: null,
+  osRemaining: null,
+};
+
+class Store {
+  constructor(dir) {
+    this.file = path.join(dir, 'zbor.json');
+    this.data = { settings: { ...DEFAULTS }, positions: {} };
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      this.data.settings = { ...DEFAULTS, ...(saved.settings || {}) };
+      this.data.positions = saved.positions || {};
+    } catch (_) { /* prima pornire */ }
+  }
+
+  get settings() { return this.data.settings; }
+
+  setSettings(patch) {
+    Object.assign(this.data.settings, patch);
+    this.save();
+    return this.data.settings;
+  }
+
+  getPosition(file) { return this.data.positions[file] || null; }
+
+  setPosition(file, pos, duration) {
+    if (duration && pos > duration - 60) delete this.data.positions[file]; // terminat
+    else if (pos > 30) this.data.positions[file] = { pos, duration, at: Date.now() };
+    // păstrăm doar ultimele 500
+    const keys = Object.keys(this.data.positions);
+    if (keys.length > 500) {
+      keys.sort((a, b) => this.data.positions[a].at - this.data.positions[b].at)
+        .slice(0, keys.length - 500).forEach((k) => delete this.data.positions[k]);
+    }
+    this.save();
+  }
+
+  save() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      try {
+        fs.mkdirSync(path.dirname(this.file), { recursive: true });
+        fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data, null, 1));
+        fs.renameSync(this.file + '.tmp', this.file);
+      } catch (_) {}
+    }, 500);
+  }
+}
+
+module.exports = { Store };
