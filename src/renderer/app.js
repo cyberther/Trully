@@ -92,6 +92,7 @@ function renderDevices() {
   const d = currentDevice();
   if (state.remotePaired) renderRemote();
   $('deviceName').textContent = d ? d.name : tr("Caut televizoare…");
+  $('deviceBtn').querySelector('svg:not(.sm) use').setAttribute('href', d && d.local ? '#i-pc' : '#i-tv');
   const live = !!state.np && ['PLAYING', 'BUFFERING'].includes(state.status.state);
   $('deviceDot').className = 'dot' + (live ? ' live' : d ? ' ready' : '');
   const list = $('deviceList');
@@ -104,7 +105,7 @@ function renderDevices() {
     const b = h('button');
     b.setAttribute('role', 'option');
     b.setAttribute('aria-selected', String(d && d.id === dev.id));
-    b.appendChild(icon(/speaker|mini|nest|audio/i.test(dev.model) ? 'speaker' : 'tv'));
+    b.appendChild(icon(dev.local ? 'pc' : /speaker|mini|nest|audio/i.test(dev.model) ? 'speaker' : 'tv'));
     const t = h('span');
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model', dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model));
     b.append(t, icon('check', 'check'));
@@ -125,7 +126,8 @@ function go(view, opts = {}) {
   if (view === 'series' && state.view !== 'series') state.prevView = state.view;
   state.view = view;
   if (opts.seriesKey) { state.seriesKey = opts.seriesKey; state.season = null; }
-  for (const v of ['home', 'library', 'series']) $('view-' + v).hidden = v !== view;
+  for (const v of ['home', 'library', 'series', 'player']) $('view-' + v).hidden = v !== view;
+  document.body.classList.toggle('in-player', view === 'player');
   document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.view === (view === 'series' ? '' : view))));
   render();
   $('views').scrollTop = 0;
@@ -133,6 +135,7 @@ function go(view, opts = {}) {
 function render() {
   if (state.view === 'home') renderHome();
   else if (state.view === 'library') renderLibrary();
+  else if (state.view === 'player') return;
   else renderSeries();
 }
 
@@ -672,7 +675,8 @@ function renderRemote() {
   const paired = remotePaired();
   // cu soundbar, volumul Cast nu ajunge la el: în loc de bară arătăm direct asocierea
   const soundbar = ['dd', 'ddp'].includes(state.settings.audioSystem);
-  const needPair = !paired && soundbar && !!currentDevice();
+  const dev = currentDevice();
+  const needPair = !paired && soundbar && !!dev && !dev.local; // pe calculator sunetul iese din PC
   $('volPairBtn').hidden = !needPair;
   vol.hidden = paired || needPair;
   $('volDownBtn').hidden = !paired;
@@ -929,12 +933,133 @@ document.addEventListener('paste', (e) => {
   if (/^\s*magnet:\?/i.test(text)) { e.preventDefault(); openTorrentDialog(text.trim()); }
 });
 
+// ---------- player pe acest calculator ----------
+// Main trimite comenzi ca unui Chromecast (local:load / local:cmd); aici le executăm pe un <video>
+// și raportăm starea înapoi (local:report), cu același format.
+const pv = $('pv');
+let pvSeq = 0;
+let pvHls = null;
+let pvLastReport = 0;
+
+function pvState() {
+  if (pv.error) return 'IDLE';
+  if (pv.ended) return 'IDLE';
+  if (pv.paused) return 'PAUSED';
+  return pv.readyState < 3 ? 'BUFFERING' : 'PLAYING';
+}
+function pvReport(extra = {}) {
+  pvLastReport = Date.now();
+  api.invoke('local:report', {
+    seq: pvSeq, playerState: pvState(), currentTime: pv.currentTime || 0,
+    duration: Number.isFinite(pv.duration) ? pv.duration : undefined,
+    volume: { level: pv.volume, muted: pv.muted }, ...extra,
+  }).catch(() => {});
+}
+function pvReset() {
+  if (pvHls) { pvHls.destroy(); pvHls = null; }
+  pv.pause();
+  pv.removeAttribute('src');
+  pv.querySelectorAll('track').forEach((t) => t.remove());
+  pv.load();
+}
+function pvTracks(ids) {
+  [...pv.textTracks].forEach((t, i) => {
+    const el = pv.querySelectorAll('track')[i];
+    t.mode = el && ids.includes(+el.dataset.id) ? 'showing' : 'disabled';
+  });
+}
+function pvStyle(style) {
+  if (!style) return;
+  pv.style.setProperty('--cue-scale', style.fontScale || 1);
+  pv.classList.toggle('cue-bg', /^#000000(?!00)/i.test(style.backgroundColor || '') && !/00$/i.test(style.backgroundColor || ''));
+}
+async function toggleFullscreen() {
+  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  else await $('pvStage').requestFullscreen().catch(() => {});
+}
+
+api.on('local:load', ({ seq, media, opts }) => {
+  pvSeq = seq;
+  pvReset();
+  $('pvTitle').textContent = (media.metadata && media.metadata.title) || '';
+  $('pvWaitText').textContent = tr("Se încarcă…");
+  $('pvWait').hidden = false;
+  if (state.view !== 'player') go('player');
+  for (const t of media.tracks || []) {
+    const el = document.createElement('track');
+    el.kind = 'subtitles';
+    el.label = t.name;
+    el.srclang = t.language || 'und';
+    el.src = t.trackContentId;
+    el.dataset.id = t.trackId;
+    pv.appendChild(el);
+  }
+  pvStyle(media.textTrackStyle);
+  const start = opts.currentTime || 0;
+  let done = false;
+  const fail = (msg) => { if (done || seq !== pvSeq) return; done = true; $('pvWait').hidden = true; pvReport({ error: msg }); };
+  const ok = () => {
+    if (done || seq !== pvSeq) return;
+    done = true;
+    pvTracks(opts.activeTrackIds || []);
+    if (opts.autoplay !== false) pv.play().catch(() => {});
+    pvReport({ loaded: true });
+  };
+  pv.addEventListener('loadedmetadata', () => {
+    if (seq !== pvSeq) return;
+    if (start && !pvHls) pv.currentTime = start;
+    ok();
+  }, { once: true });
+  if (/mpegurl/i.test(media.contentType)) {
+    if (!window.Hls || !Hls.isSupported()) { fail(tr("Playerul nu poate reda conversia din mers.")); return; }
+    pvHls = new Hls({ enableWorker: false, startPosition: start, maxBufferLength: 30 });
+    pvHls.on(Hls.Events.ERROR, (_e, data) => {
+      if (!data.fatal) return;
+      if (!done) fail(tr("Playerul nu a putut porni filmul ({}).", data.details));
+      else pvReport({ playerState: 'IDLE', idleReason: 'ERROR' });
+    });
+    pvHls.loadSource(media.contentId);
+    pvHls.attachMedia(pv);
+  } else {
+    pv.src = media.contentId;
+  }
+  pv.addEventListener('error', () => fail(tr("Calculatorul nu poate reda direct acest fișier.")), { once: true });
+});
+
+api.on('local:cmd', ({ seq, cmd, value }) => {
+  if (seq !== pvSeq && cmd !== 'stop') return;
+  if (cmd === 'play') pv.play().catch(() => {});
+  else if (cmd === 'pause') pv.pause();
+  else if (cmd === 'seek') pv.currentTime = value;
+  else if (cmd === 'tracks') { pvTracks(value.ids || []); pvStyle(value.style); }
+  else if (cmd === 'volume') { pv.volume = value.level; pv.muted = !!value.muted; }
+  else if (cmd === 'stop') {
+    pvReset();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (state.view === 'player') go('home');
+  }
+});
+
+for (const ev of ['play', 'pause', 'playing', 'waiting', 'seeked', 'volumechange']) pv.addEventListener(ev, () => pvReport());
+pv.addEventListener('timeupdate', () => { if (Date.now() - pvLastReport > 900) pvReport(); });
+pv.addEventListener('ended', () => pvReport({ playerState: 'IDLE', idleReason: 'FINISHED' }));
+pv.addEventListener('playing', () => { $('pvWait').hidden = true; });
+pv.addEventListener('waiting', () => { $('pvWaitText').textContent = tr("Se încarcă…"); $('pvWait').hidden = false; });
+pv.addEventListener('dblclick', toggleFullscreen);
+pv.addEventListener('click', () => $('playBtn').click());
+$('pvFull').onclick = toggleFullscreen;
+$('pvBack').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); go('home'); };
+// din bara de jos, înapoi la film când rulează pe calculator
+$('npTitle').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
+$('npImg').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
+
 // taste
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { closePops(); if (!$('settings').hidden) closeSettings(); return; }
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'range') return;
   if (document.querySelector('dialog[open]') || !state.np) return;
   if (e.code === 'Space') { e.preventDefault(); $('playBtn').click(); }
+  else if (e.code === 'KeyF' && state.view === 'player') { e.preventDefault(); toggleFullscreen(); }
   else if (e.code === 'ArrowLeft') { e.preventDefault(); api.invoke('control', { action: 'skip', value: e.shiftKey ? -60 : -10 }); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); api.invoke('control', { action: 'skip', value: e.shiftKey ? 60 : 30 }); }
 });

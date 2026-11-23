@@ -8,6 +8,7 @@ const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery } = require('./discovery');
 const { CastSession } = require('./cast');
+const { LocalSession } = require('./local-session');
 const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
 const { TorrentEngine } = require('./torrents');
 const { MediaServer } = require('./server');
@@ -156,7 +157,7 @@ app.whenReady().then(async () => {
   server = new MediaServer(log);
   await server.start();
   discovery = new Discovery(log);
-  discovery.on('change', () => send('devices', discovery.list()));
+  discovery.on('change', () => send('devices', deviceList()));
   discovery.start();
   media.detectEncoder().then((e) => {
     detectedEncoder = e;
@@ -344,13 +345,27 @@ function runOcr(info, subIndex) {
 
 // ---------- Redare ----------
 
+// „Acest calculator”: redare în fereastra Trully. Apare primul în lista de dispozitive.
+function localDevice() {
+  return { id: 'local', name: tr("Acest calculator"), model: 'local', address: '127.0.0.1', localAddress: '127.0.0.1', local: true };
+}
+function getDevice(id) { return id === 'local' ? localDevice() : discovery.get(id); }
+function deviceList() { return [localDevice(), ...discovery.list()]; }
+// Ce poate reda dispozitivul. Pe calculator: H.264 + AAC/MP3/Opus în MP4/WebM direct, restul convertit;
+// sunetul iese în stereo din calculator, deci fără Dolby spre soundbar.
+function deviceSettings(id) {
+  const d = getDevice(id);
+  if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
+  return { ...store.settings, ...media.deviceCaps(d, store.settings.tvCaps) };
+}
+
 async function ensureSession(deviceId) {
   if (cur.session && !cur.session.closed && cur.deviceId === deviceId) return cur.session;
   if (cur.session) cur.session.close();
-  const device = discovery.get(deviceId);
+  const device = getDevice(deviceId);
   if (!device) throw new Error(tr("Televizorul nu mai e în rețea"));
-  log(tr("mă conectez la {} ({})", device.name, device.address));
-  const s = new CastSession(device);
+  if (!device.local) log(tr("mă conectez la {} ({})", device.name, device.address));
+  const s = device.local ? new LocalSession(send) : new CastSession(device);
   await s.connect();
   s.on('status', (st) => {
     if (!cur.loading && cur.session === s) onStatus(st);
@@ -442,7 +457,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const burn = chosen.kind === 'image' ? chosen.index : null;
 
     // setările plus ce știe televizorul ales (HEVC, HDR, MKV, 4K)
-    const settings = { ...store.settings, ...media.deviceCaps(discovery.get(deviceId), store.settings.tvCaps) };
+    const settings = deviceSettings(deviceId);
     if (info.video && info.video.hdr) {
       log(tr("imagine {} ({}, {}x{}): ", info.video.hdr, info.video.codec, info.video.width, info.video.height) +
         (media.videoPassable(info.video, settings) ? tr("merge direct pe televizor") : tr("se convertește în SDR")));
@@ -496,7 +511,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (relaunchError) throw relaunchError;
     const session = await ensureSession(deviceId);
     attempt.signal.throwIfAborted();
-    const device = discovery.get(deviceId);
+    const device = getDevice(deviceId);
 
     // Pregătim înainte de LOAD pista selectată. Celelalte se convertesc la cerere.
     const tracks = [];
@@ -770,7 +785,7 @@ function nowPlaying() {
   if (!cur.info) return null;
   const e = library.entry(cur.info.file);
   const nextQ = queue[cur.index + 1];
-  const device = cur.deviceId && discovery.get(cur.deviceId);
+  const device = cur.deviceId && getDevice(cur.deviceId);
   return {
     file: cur.info.file, entry: e, next: nextQ ? library.entry(nextQ.file) : null,
     remainingInQueue: queue.slice(cur.index + 1).map((q) => library.duration(q.file) || 0).reduce((a, b) => a + b, 0),
@@ -873,7 +888,7 @@ function currentPosition() { return (cur.status && cur.status.currentTime) || 0;
 // ---------- IPC ----------
 
 ipcMain.handle('init', async () => ({
-  devices: discovery.list(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
+  devices: deviceList(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
   version: app.getVersion(), encoder: detectedEncoder, library: library.view(), dolbyProgress: cur.dolbyUpgrade?.message,
   remotePaired: remotePairedList(),
   status: cur.status ? { state: cur.status.playerState, position: cur.status.currentTime } : null,
@@ -901,8 +916,8 @@ ipcMain.handle('library:watched', (_e, { files, watched }) => {
 ipcMain.handle('library:reveal', (_e, file) => shell.showItemInFolder(file));
 ipcMain.handle('play:file', (_e, opts) => playFile(opts));
 ipcMain.handle('tv:caps', () => {
-  const d = discovery.get(store.settings.lastDevice) || discovery.list()[0];
-  return d ? { name: d.name, ...media.deviceCaps(d, store.settings.tvCaps) } : null;
+  const d = getDevice(store.settings.lastDevice) || discovery.list()[0];
+  return d ? { name: d.name, ...deviceSettings(d.id) } : null;
 });
 
 // Ce sunet și ce subtitrare va avea un fișier, spus pe înțeles (pentru cartonul de pe Acasă).
@@ -916,7 +931,7 @@ ipcMain.handle('media:summary', async (_e, file) => {
   let info;
   try { info = await getInfo(file); } catch (_) { return null; }
   const out = [];
-  const opts = { ...store.settings, ...media.deviceCaps(discovery.get(store.settings.lastDevice), store.settings.tvCaps) };
+  const opts = deviceSettings(store.settings.lastDevice);
   // imaginea: rezoluție și HDR, și dacă HDR-ul ajunge pe televizor
   const v = info.video;
   if (v) {
@@ -971,7 +986,9 @@ ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
   return 'data:image/jpeg;base64,' + (await fs.promises.readFile(out)).toString('base64');
 });
 
-ipcMain.handle('devices:refresh', () => { discovery.refresh(); return discovery.list(); });
+ipcMain.handle('devices:refresh', () => { discovery.refresh(); return deviceList(); });
+// rapoartele playerului din fereastră („Acest calculator”)
+ipcMain.handle('local:report', (_e, st) => { if (cur.session instanceof LocalSession) cur.session.report(st); });
 ipcMain.handle('devices:add', (_e, ip) => {
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip || '')) throw new Error(tr("Adresă IP invalidă"));
   return discovery.addManual(ip);

@@ -2,7 +2,7 @@
 <html lang="ro">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*">
   <title>Trully</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -25,6 +25,8 @@
       <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z" fill="currentColor"/><path d="m16 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
       <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M6 4h4v8a2 2 0 0 0 4 0V4h4v8a6 6 0 0 1-12 0V4Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M6 8h4M14 8h4" stroke="currentColor" stroke-width="1.75"/></symbol>
+      <symbol id="i-pc" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M2 19h20" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
       <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
       <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8L14 3.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
@@ -160,6 +162,19 @@
         <div id="epRows"></div>
       </div>
       <p id="seriesEnd" class="muted end-line"></p>
+    </section>
+
+    <!-- PLAYER PE ACEST CALCULATOR -->
+    <section id="view-player" class="view player-view" hidden>
+      <div id="pvStage" class="pv-stage">
+        <video id="pv" crossorigin="anonymous" playsinline></video>
+        <div id="pvWait" class="pv-wait" hidden><span class="spinner"></span><span id="pvWaitText">Se încarcă…</span></div>
+        <div class="pv-top">
+          <button class="btn small ghost-on-media" id="pvBack"><svg class="ic"><use href="#i-chev-l"/></svg>Înapoi</button>
+          <span id="pvTitle" class="pv-title"></span>
+          <button class="icon-btn" id="pvFull" title="Ecran complet (F sau dublu-clic)" aria-label="Ecran complet"><svg class="ic"><use href="#i-full"/></svg></button>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -358,6 +373,7 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="i18n.js"></script>
+  <script src="../../node_modules/hls.js/dist/hls.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
