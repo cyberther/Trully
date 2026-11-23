@@ -105,9 +105,13 @@
           <div class="hero-progress"><i id="heroProgress"></i></div>
         </article>
 
-        <div class="shelf-head" id="seriesHead"><h2>Serialele tale</h2><button class="link-btn" data-goto="library">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+        <div id="homeNothing" class="home-nothing" hidden>
+          <p>Nu ai nimic început. Alege un film sau un serial din bibliotecă.</p>
+          <button class="btn primary" data-goto="library"><svg class="ic"><use href="#i-list"/></svg>Deschide biblioteca</button>
+        </div>
+        <div class="shelf-head" id="seriesHead"><h2>Seriale începute</h2><button class="link-btn" data-goto="library">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
         <div id="homeSeries" class="shelf"></div>
-        <div class="shelf-head" id="moviesHead"><h2>Filme</h2></div>
+        <div class="shelf-head" id="moviesHead"><h2>Filme începute</h2><button class="link-btn" data-goto="library" id="moviesAll">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
         <div id="homeMovies" class="shelf"></div>
       </div>
     </section>

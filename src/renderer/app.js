@@ -151,14 +151,21 @@ function renderHome() {
   $('homeFull').hidden = empty;
   if (empty) return;
   renderHero();
+  // Acasă arată doar ce ai început și n-ai terminat; restul e în Bibliotecă.
+  const playingFile = state.np && state.np.file;
+  const series = lib.series.filter((s) => s.watchedCount < s.episodes.length
+    && (s.lastActivity || s.episodes.some((e) => e.file === playingFile)));
+  const movies = lib.movies.filter((m) => (m.position && !m.watched) || m.file === playingFile);
   const sh = $('homeSeries');
   sh.innerHTML = '';
-  lib.series.slice(0, 8).forEach((s) => sh.appendChild(seriesTile(s)));
-  $('seriesHead').hidden = !lib.series.length;
+  series.forEach((s) => sh.appendChild(seriesTile(s)));
+  $('seriesHead').hidden = !series.length;
   const mv = $('homeMovies');
   mv.innerHTML = '';
-  lib.movies.slice(0, 8).forEach((m) => mv.appendChild(movieTile(m)));
-  $('moviesHead').hidden = !lib.movies.length;
+  movies.forEach((m) => mv.appendChild(movieTile(m)));
+  $('moviesHead').hidden = !movies.length;
+  $('moviesAll').hidden = !!series.length; // un singur „Toată biblioteca”, la primul raft
+  $('homeNothing').hidden = !!(series.length || movies.length || !$('hero').hidden);
 }
 
 function renderHero() {
@@ -174,7 +181,8 @@ function renderHero() {
   if (starting) { e = starting; mode = 'starting'; }
   else if (picked) { e = picked; mode = picked.position ? 'resume' : 'pick'; }
   else if (np && np.entry) { e = np.entry; mode = 'live'; }
-  else if (state.library.continue) { e = state.library.continue; mode = e.reason; }
+  // „start” ar fi doar primul din bibliotecă, nu ceva început: nu-l punem în față
+  else if (state.library.continue && state.library.continue.reason !== 'start') { e = state.library.continue; mode = e.reason; }
   else { hero.hidden = true; return; }
   hero.hidden = false;
   hero.classList.toggle('live', mode === 'live' || mode === 'starting');
