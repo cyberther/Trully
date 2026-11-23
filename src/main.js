@@ -417,8 +417,16 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // torrent în descărcare: totul se citește prin serverul local, pe măsură ce sosesc bucățile
     const streaming = media.isStreaming(q.file);
     send('status', { state: 'LOADING', title: q.name, file: q.file,
-      message: preparedDolby ? tr("Trec la sunet Dolby…") : streaming ? tr("Descarc începutul filmului din torrent…") : undefined });
-    const info = await getInfo(q.file);
+      message: preparedDolby ? tr("Trec la sunet Dolby…") : streaming ? tr("Caut surse pentru torrent…") : undefined });
+    if (streaming && q.torrent) await waitForTorrentStart(q, attempt.signal);
+    let info;
+    try {
+      info = await getInfo(q.file);
+    } catch (e) {
+      if (!streaming) throw e;
+      log(tr("torrent: ") + e.message);
+      throw new Error(tr("Nu am primit destule date din torrent ca să pornesc filmul. Sursele sunt prea puține sau prea lente."));
+    }
     if (audioIndex == null) audioIndex = (info.audio.find((a) => a.default) || { index: 0 }).index;
     const choices = subtitleChoices(info, extraSubs);
 
@@ -1072,6 +1080,29 @@ function startTorrentStats() {
       }
     }
   }, 1500);
+}
+
+// Până sosesc primele bucăți: arătăm câte surse are torrentul și cât a sosit, ca să nu pară blocat.
+// Dacă în 2 minute n-a sosit nimic, spunem de ce în loc să așteptăm la nesfârșit.
+async function waitForTorrentStart(q, signal) {
+  const end = Date.now() + 120000;
+  const need = Math.min(q.torrent.length, 3 << 20);
+  for (;;) {
+    signal.throwIfAborted();
+    const st = await torrentEngine().stats(q.torrent.infoHash, q.torrent.index).catch(() => null);
+    if (!st) throw new Error(tr("Torrentul a fost oprit."));
+    if (st.done || st.downloaded >= need) return;
+    if (Date.now() > end) {
+      throw new Error(st.peers
+        ? tr("Sursele torrentului nu trimit date ({} surse găsite, dar niciuna nu trimite). Încearcă mai târziu sau alt torrent.", st.peers)
+        : tr("Nu am găsit nicio sursă pentru acest torrent. Poate nu-l mai trimite nimeni."));
+    }
+    send('status', { state: 'LOADING', title: q.name, file: q.file,
+      message: st.peers
+        ? tr("Descarc începutul filmului: {} MB din {} · {} surse · {} MB/s", (st.downloaded / 1e6).toFixed(1), (need / 1e6).toFixed(0), st.peers, (st.down / 1e6).toFixed(1))
+        : tr("Caut surse pentru torrent…") });
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
 
 async function sendTorrentList() {

@@ -9,6 +9,19 @@ const EventEmitter = require('events');
 
 const VIDEO = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|wmv|mpg|mpeg|ogv)$/i;
 
+// Trackere publice deschise, adăugate la fiecare torrent (ca orice client BitTorrent): fără ele,
+// sursele depind doar de DHT, care pe unele rețele pornește greu și nu găsește nimic.
+const PUBLIC_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'http://tracker.opentrackr.org:1337/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.openbittorrent.com:6969/announce',
+  'udp://explodie.org:6969/announce',
+];
+
 class TorrentEngine extends EventEmitter {
   constructor({ dir, log }) {
     super();
@@ -23,7 +36,8 @@ class TorrentEngine extends EventEmitter {
       this.clientPromise = (async () => {
         const entry = pathToFileURL(require.resolve('webtorrent')).href;
         const { default: WebTorrent } = await import(entry);
-        const client = new WebTorrent({ utp: false });
+        // TRULLY_NO_WEBSEEDS (doar pentru teste): numai surse BitTorrent, fără descărcare HTTP
+        const client = new WebTorrent({ utp: false, webSeeds: !process.env.TRULLY_NO_WEBSEEDS });
         client.on('error', (e) => this.log('torrent: ' + e.message));
         return client;
       })();
@@ -38,7 +52,7 @@ class TorrentEngine extends EventEmitter {
     let input = String(source).trim();
     if (!/^magnet:/i.test(input) && !/^https?:/i.test(input)) input = await fs.promises.readFile(input);
     const existing = await Promise.resolve(client.get(input)).catch(() => null);
-    const torrent = existing || client.add(input, { path: this.dir, deselect: true });
+    const torrent = existing || client.add(input, { path: this.dir, deselect: true, announce: PUBLIC_TRACKERS });
     if (!torrent.ready) {
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, timeoutMs);

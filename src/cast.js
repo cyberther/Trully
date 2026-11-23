@@ -52,12 +52,30 @@ class CastSession extends EventEmitter {
   // Închide aplicația de redare de pe televizor și o pornește din nou, cu un player curat.
   // La trecerea din stereo pe Dolby, televizorul poate rămâne cu ieșirea audio pe vechiul format.
   async relaunch() {
-    const old = this.player;
-    this.player = null;
-    if (old) await p((cb) => this.client.stop(old, cb)).catch(() => {});
-    // televizorul refuză (SYSTEM_ERROR) o lansare trimisă imediat după oprire
-    await new Promise((r) => setTimeout(r, 1500));
-    await this._launch();
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let attempt = 1; ; attempt++) {
+      const old = this.player;
+      this.player = null;
+      if (old) await p((cb) => this.client.stop(old, cb)).catch(() => {});
+      // așteptăm ca televizorul să confirme că aplicația veche s-a oprit (altfel lansarea nouă
+      // poate nimeri aplicația care tocmai se închide și se închide și ea)
+      for (let i = 0; i < 16; i++) {
+        const apps = await p((cb) => this.client.getSessions(cb)).catch(() => null);
+        if (apps && !apps.some((a) => a.appId === DefaultMediaReceiver.APP_ID)) break;
+        await sleep(500);
+      }
+      await sleep(700);
+      await this._launch();
+      // noua aplicație trebuie să rămână deschisă
+      const player = this.player;
+      let closed = false;
+      const onClose = () => { closed = true; };
+      player.once('close', onClose);
+      await sleep(1200);
+      player.off('close', onClose);
+      if (!closed && this.player === player) return;
+      if (attempt >= 3) throw new Error(tr("Aplicația de pe televizor s-a închis"));
+    }
   }
 
   _fail(err) {

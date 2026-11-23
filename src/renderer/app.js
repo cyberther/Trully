@@ -658,7 +658,11 @@ $('muteBtn').onclick = async () => {
 const remotePaired = () => { const d = currentDevice(); return !!(d && (state.remotePaired || []).includes(d.id)); };
 function renderRemote() {
   const paired = remotePaired();
-  vol.hidden = paired;
+  // cu soundbar, volumul Cast nu ajunge la el: în loc de bară arătăm direct asocierea
+  const soundbar = ['dd', 'ddp'].includes(state.settings.audioSystem);
+  const needPair = !paired && soundbar && !!currentDevice();
+  $('volPairBtn').hidden = !needPair;
+  vol.hidden = paired || needPair;
   $('volDownBtn').hidden = !paired;
   $('volUpBtn').hidden = !paired;
   $('muteBtn').title = $('muteBtn').ariaLabel = paired ? tr("Fără sunet / cu sunet") : tr("Fără sunet");
@@ -692,10 +696,12 @@ vol.addEventListener('change', () => {
   toast(tr("Nu se schimbă volumul soundbarului? Asociază televizorul din Setări → Sunet."), 'info', 9000);
 });
 
-$('sRemotePair').onclick = async () => {
+// Asocierea pornește la fel din bara de jos sau din Setări → Sunet.
+$('sRemotePair').onclick = () => beginPairing($('sRemotePair'));
+$('volPairBtn').onclick = () => beginPairing($('volPairBtn'));
+async function beginPairing(button) {
   const d = currentDevice();
   if (!d) return;
-  const button = $('sRemotePair');
   button.disabled = true;
   try {
     await api.invoke('remote:pairStart', d.id);
@@ -709,7 +715,7 @@ $('sRemotePair').onclick = async () => {
   } finally {
     button.disabled = false;
   }
-};
+}
 $('pairForm').onsubmit = async (event) => {
   if (event.submitter?.value === 'close') { api.invoke('remote:pairCancel'); return; }
   event.preventDefault();
@@ -934,6 +940,7 @@ $('settingsClose').onclick = closeSettings;
 async function saveSetting(patch, restyle) {
   state.settings = await api.invoke('settings:set', patch);
   renderSettings();
+  renderRemote();
   if (restyle) api.invoke('subtitle:style');
 }
 function renderSettings() {
