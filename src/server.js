@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Range, Content-Type',
+  'Access-Control-Allow-Headers': 'Range, Content-Type, Accept-Encoding',
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
 };
 
@@ -41,8 +41,8 @@ class MediaServer {
     if (item && item.hls) await item.hls.destroy();
   }
 
-  urlFor(deviceAddress, token, rest) {
-    return `http://${localAddressFor(deviceAddress)}:${this.port}/v/${token}/${rest}`;
+  urlFor(deviceAddress, token, rest, localAddress = localAddressFor(deviceAddress)) {
+    return `http://${localAddress}:${this.port}/v/${token}/${rest}`;
   }
 
   async handle(req, res) {
@@ -70,7 +70,7 @@ class MediaServer {
     if (sub && item.subs && item.subs.has(+sub[1])) {
       const vtt = await item.subs.get(+sub[1])();
       res.writeHead(200, { ...CORS, 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return res.end(vtt);
+      return res.end(req.method === 'HEAD' ? undefined : vtt);
     }
 
     res.writeHead(404, CORS);

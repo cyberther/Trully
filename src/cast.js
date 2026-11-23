@@ -1,6 +1,7 @@
 // Controlul Chromecast-ului prin protocolul CASTV2, folosind Default Media Receiver.
 const { Client, DefaultMediaReceiver } = require('castv2-client');
 const EventEmitter = require('events');
+const { tr } = require('./renderer/i18n');
 
 const p = (fn) => new Promise((resolve, reject) => fn((err, res) => (err ? reject(err) : resolve(res))));
 
@@ -16,9 +17,10 @@ class CastSession extends EventEmitter {
   async connect() {
     this.client = new Client();
     this.client.on('error', (err) => this._fail(err));
-    this.client.on('close', () => this._fail(new Error('Conexiunea cu televizorul s-a închis')));
+    this.client.on('close', () => this._fail(new Error(tr("Conexiunea cu televizorul s-a închis"))));
+    this.client.on('status', (status) => this.emit('volume', status?.volume));
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Televizorul nu răspunde')), 10000);
+      const timer = setTimeout(() => reject(new Error(tr("Televizorul nu răspunde"))), 10000);
       this.client.connect({ host: this.device.address, port: this.device.port }, () => {
         clearTimeout(timer);
         resolve();
@@ -36,7 +38,7 @@ class CastSession extends EventEmitter {
       }
     }
     this.player.on('status', (s) => this.emit('status', s));
-    this.player.on('close', () => this._fail(new Error('Aplicația de pe televizor s-a închis')));
+    this.player.on('close', () => this._fail(new Error(tr("Aplicația de pe televizor s-a închis"))));
   }
 
   _fail(err) {
@@ -45,8 +47,23 @@ class CastSession extends EventEmitter {
     this.emit('closed', err);
   }
 
-  load(media, opts) {
-    return p((cb) => this.player.load(media, opts, cb));
+  async load(media, opts) {
+    let timer;
+    try {
+      const status = await Promise.race([
+        p((cb) => this.player.load(media, opts, cb)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            this.close();
+            reject(new Error(tr("Televizorul nu a confirmat încărcarea fluxului.")));
+          }, 20000);
+        }),
+      ]);
+      if (status) this.player.media.currentSession = status;
+      return status;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   status() {

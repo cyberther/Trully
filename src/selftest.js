@@ -46,12 +46,26 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
       await play({ index: i, deviceId: dev.id, startAt: 0 });
       const st = await waitPlaying(120000);
       out(`fișier ${i + 1}: mod ${getCur().mode} (${getCur().audioLabel || '-'}) | pornit în ${((Date.now() - t) / 1000).toFixed(1)} s | stare ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s`);
-      if (i === 0) {
+      if (i === 0 && !cfg.monitor) {
         await sleep(6000);
         await invoke('control', { action: 'seek', value: 30 });
         await sleep(2500);
         const s2 = await waitPlaying(15000);
         out('  după derulare la 30s:', s2 && s2.playerState, s2 && s2.currentTime.toFixed(1));
+      }
+      // urmărește schimbările de mod (ex. stereo → Dolby când e gata copia)
+      if (cfg.monitor) {
+        let last = '';
+        const end = Date.now() + cfg.monitor * 1000;
+        while (Date.now() < end) {
+          const c = getCur();
+          const s3 = await status().catch(() => null);
+          const now = `mod ${c.mode} (${c.audioLabel || 'stereo'})`;
+          if (now !== last) { out(`  → ${now} | TV: ${s3 && s3.playerState} la ${s3 && (s3.currentTime || 0).toFixed(1)}s`); last = now; }
+          await sleep(1000);
+        }
+        const s4 = await status().catch(() => null);
+        out(`  la final: ${last} | TV: ${s4 && s4.playerState} la ${s4 && (s4.currentTime || 0).toFixed(1)}s`);
       }
       await sleep(cfg.watch || 10000);
     }

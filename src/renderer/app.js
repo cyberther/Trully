@@ -1,12 +1,13 @@
 const api = window.trully;
+const { tr, setLanguage, localizeMarkup, locale } = window.trullyI18n;
 const $ = (id) => document.getElementById(id);
 const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = (name, cls = '') => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'ic ' + cls); const u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
 
 const state = {
   devices: [], settings: {}, library: { series: [], movies: [], continue: null, roots: [] },
-  np: null, status: { state: 'IDLE' }, volume: null,
-  view: 'home', seriesKey: null, season: null, filter: 'all', search: '', seeking: false,
+  np: null, status: { state: 'IDLE' }, volume: null, changingAudio: false, dolbyProgress: null,
+  view: 'home', seriesKey: null, season: null, filter: 'all', search: '', seeking: false, selectedMovie: null,
 };
 
 // ---------- formatare ----------
@@ -20,8 +21,8 @@ const dur = (sec) => {
   const m = Math.round(sec / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 };
-const clock = (secFromNow) => new Date(Date.now() + secFromNow * 1000).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' });
-const epLine = (e) => (e.kind === 'episode' ? `Sezonul ${e.season}, episodul ${e.episode}` : (e.year ? String(e.year) : 'Film'));
+const clock = (secFromNow) => new Date(Date.now() + secFromNow * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+const epLine = (e) => (e.kind === 'episode' ? tr("Sezonul {}, episodul {}", e.season, e.episode) : (e.year ? String(e.year) : tr("Film")));
 const titleOf = (e) => (e.kind === 'episode' ? e.series : e.title);
 const cleanErr = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -37,14 +38,26 @@ function toast(msg, kind = 'info', ms = 6000) {
 
 // ---------- cadre din filme și lumina lor ----------
 const frames = new Map();
+const frameKey = (file, t, width) => JSON.stringify([file, t == null ? null : Math.round(t), width]);
 function frameUrl(file, t, width) {
-  const key = `${file}|${t == null ? '' : Math.round(t)}|${width}`;
-  if (!frames.has(key)) frames.set(key, api.invoke('frame', { file, t, width }).catch(() => null));
-  return frames.get(key);
+  const key = frameKey(file, t, width);
+  if (!frames.has(key)) {
+    frames.set(key, api.invoke('frame', { file, t, width }).catch(() => null).then((url) => {
+      frames.set(key, url);
+      return url;
+    }));
+  }
+  return Promise.resolve(frames.get(key));
 }
 function loadFrame(img, file, t, width = 480) {
   img.classList.remove('ready');
   img.dataset.want = `${file}|${t}`;
+  const cached = frames.get(frameKey(file, t, width));
+  if (typeof cached === 'string' && !img.isConnected) {
+    img.src = cached;
+    img.classList.add('ready');
+    return;
+  }
   frameUrl(file, t, width).then((url) => {
     if (!url || img.dataset.want !== `${file}|${t}`) return;
     img.onload = () => img.classList.add('ready');
@@ -77,13 +90,13 @@ function glowFrom(img) {
 const currentDevice = () => state.devices.find((d) => d.id === state.settings.lastDevice) || state.devices[0] || null;
 function renderDevices() {
   const d = currentDevice();
-  $('deviceName').textContent = d ? d.name : 'Caut televizoare…';
+  $('deviceName').textContent = d ? d.name : tr("Caut televizoare…");
   const live = !!state.np && ['PLAYING', 'BUFFERING'].includes(state.status.state);
   $('deviceDot').className = 'dot' + (live ? ' live' : d ? ' ready' : '');
   const list = $('deviceList');
   list.innerHTML = '';
   if (!state.devices.length) {
-    list.appendChild(h('li', 'none', 'Nu am găsit încă niciun televizor. Verifică să fie pornit și în aceeași rețea Wi-Fi, sau adaugă-l după IP.'));
+    list.appendChild(h('li', 'none', tr("Nu am găsit încă niciun televizor. Verifică să fie pornit și în aceeași rețea Wi-Fi, sau adaugă-l după IP.")));
   }
   for (const dev of state.devices) {
     const li = h('li');
@@ -92,7 +105,7 @@ function renderDevices() {
     b.setAttribute('aria-selected', String(d && d.id === dev.id));
     b.appendChild(icon(/speaker|mini|nest|audio/i.test(dev.model) ? 'speaker' : 'tv'));
     const t = h('span');
-    t.append(h('span', 'd-name', dev.name), h('span', 'd-model', dev.group ? 'Grup de boxe' : dev.model === 'manual' ? `Adăugat după IP · ${dev.address}` : dev.model));
+    t.append(h('span', 'd-name', dev.name), h('span', 'd-model', dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
     b.onclick = async () => { state.settings = await api.invoke('settings:set', { lastDevice: dev.id }); renderDevices(); renderHome(); closePops(); };
@@ -102,7 +115,7 @@ function renderDevices() {
   // pasul de la prima pornire
   const step = $('stepTv');
   step.classList.toggle('ok', !!d);
-  $('stepTvText').textContent = d ? `Am găsit ${d.name}${state.devices.length > 1 ? ` și încă ${state.devices.length - 1}` : ''}. Îl poți schimba din colțul de sus.` : 'Caut în rețea un televizor cu Google Cast…';
+  $('stepTvText').textContent = d ? tr("Am găsit {}{}. Îl poți schimba din colțul de sus.", d.name, state.devices.length > 1 ? tr(" și încă {}", state.devices.length - 1) : '') : tr("Caut în rețea un televizor cu Google Cast…");
 }
 
 // ---------- navigare ----------
@@ -125,7 +138,7 @@ function render() {
 // ---------- pornire ----------
 async function playFile(file, fromStart = false) {
   const d = currentDevice();
-  if (!d) { toast('Alege mai întâi televizorul, din colțul de sus.', 'err'); openDevicePop(); return; }
+  if (!d) { toast(tr("Alege mai întâi televizorul, din colțul de sus."), 'err'); openDevicePop(); return; }
   try { await api.invoke('play:file', { file, deviceId: d.id, fromStart }); } catch (e) { toast(cleanErr(e), 'err'); }
 }
 
@@ -163,7 +176,7 @@ function renderHero() {
   const sub = $('heroSub');
   sub.innerHTML = '';
   if (e.code) sub.appendChild(h('span', 'code', e.code));
-  sub.appendChild(h('span', null, e.kind === 'episode' ? (e.epTitle || `Episodul ${e.episode}`) : epLine(e)));
+  sub.appendChild(h('span', null, e.kind === 'episode' ? (e.epTitle || tr("Episodul {}", e.episode)) : epLine(e)));
 
   const total = (mode === 'live' ? np.duration : e.duration) || 0;
   let pos = mode === 'live' ? (st.position || 0) : (e.position || 0);
@@ -174,16 +187,16 @@ function renderHero() {
   const add = (html) => { const s = h('span'); s.innerHTML = html; meta.appendChild(s); };
   const sep = () => meta.appendChild(document.createTextNode('  ·  '));
   if (mode === 'live') {
-    const label = { PLAYING: 'În redare', PAUSED: 'Pe pauză', BUFFERING: 'Se încarcă', LOADING: 'Pornește' }[st.state] || 'Pe televizor';
-    add(`${label} pe <b>${esc(np.device || (d && d.name) || 'televizor')}</b>`); sep();
-    add(`<b>${fmt(pos)}</b> din ${fmt(total)}`);
-    if (st.state === 'PLAYING' && total) { sep(); add(`se termină la <b>${clock(left)}</b>`); }
+    const label = { PLAYING: tr("În redare"), PAUSED: tr("Pe pauză"), BUFFERING: tr("Se încarcă"), LOADING: tr("Pornește") }[st.state] || tr("Pe televizor");
+    add(tr("{} pe <b>{}</b>", label, esc(np.device || (d && d.name) || 'televizor'))); sep();
+    add(tr("<b>{}</b> din {}", fmt(pos), fmt(total)));
+    if (st.state === 'PLAYING' && total) { sep(); add(tr("se termină la <b>{}</b>", clock(left))); }
   } else if (mode === 'resume') {
-    add(`Rămas la <b>${fmt(pos)}</b> din ${dur(total) || fmt(total)}`);
-    if (total) { sep(); add(`dacă pornești acum, se termină la <b>${clock(left)}</b>`); }
+    add(tr("Rămas la <b>{}</b> din {}", fmt(pos), dur(total) || fmt(total)));
+    if (total) { sep(); add(tr("dacă pornești acum, se termină la <b>{}</b>", clock(left))); }
   } else {
-    if (total) { add(dur(total)); sep(); add(`dacă pornești acum, se termină la <b>${clock(total)}</b>`); }
-    else add(mode === 'next' ? 'Episodul următor' : 'Primul din bibliotecă');
+    if (total) { add(dur(total)); sep(); add(tr("dacă pornești acum, se termină la <b>{}</b>", clock(total))); }
+    else add(mode === 'next' ? tr("Episodul următor") : tr("Primul din bibliotecă"));
   }
 
   const prim = $('heroPrimary');
@@ -191,12 +204,12 @@ function renderHero() {
   const useEl = prim.querySelector('use');
   if (mode === 'live') {
     const playing = ['PLAYING', 'BUFFERING'].includes(st.state);
-    pl.textContent = playing ? 'Pauză' : 'Continuă';
+    pl.textContent = playing ? tr("Pauză") : tr("Continuă");
     useEl.setAttribute('href', playing ? '#i-pause' : '#i-play');
     prim.onclick = () => api.invoke('control', { action: playing ? 'pause' : 'play' });
   } else {
-    const tv = d ? ` pe ${d.name}` : '';
-    pl.textContent = (mode === 'resume' ? 'Continuă' : 'Pornește') + tv;
+    const tv = d ? tr(" pe {}", d.name) : '';
+    pl.textContent = (mode === 'resume' ? tr("Continuă") : tr("Pornește")) + tv;
     useEl.setAttribute('href', '#i-play');
     prim.onclick = () => playFile(e.file);
   }
@@ -246,26 +259,31 @@ function tileBase(file, t, menuItems) {
   if (menuItems) {
     const m = h('div', 'tile-menu');
     const mb = h('button', 'icon-btn');
-    mb.setAttribute('aria-label', 'Mai multe');
+    mb.setAttribute('aria-label', tr("Mai multe"));
     mb.appendChild(icon('more'));
     mb.onclick = (ev) => { ev.stopPropagation(); openMenu(mb, menuItems()); };
     m.appendChild(mb);
     f.appendChild(m);
   }
-  b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); b.click(); } });
+  b.addEventListener('keydown', (ev) => {
+    if (ev.target === b && (ev.key === 'Enter' || ev.key === ' ')) {
+      ev.preventDefault();
+      b.click();
+    }
+  });
   return { b, f };
 }
 
 function seriesTile(s) {
   const target = s.next || s.episodes[s.episodes.length - 1];
   const { b, f } = tileBase(target.file, target.position, () => [
-    ['Toate episoadele', () => go('series', { seriesKey: s.key })],
-    ['Marchează tot ca văzut', () => api.invoke('library:watched', { files: s.episodes.map((e) => e.file), watched: true })],
-    ['Arată în folder', () => api.invoke('library:reveal', target.file)],
-    ['Scoate din bibliotecă', () => api.invoke('library:hide', s.episodes.map((e) => e.file))],
+    [tr("Toate episoadele"), () => go('series', { seriesKey: s.key })],
+    [tr("Marchează tot ca văzut"), () => api.invoke('library:watched', { files: s.episodes.map((e) => e.file), watched: true })],
+    [tr("Arată în folder"), () => api.invoke('library:reveal', target.file)],
+    [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', s.episodes.map((e) => e.file))],
   ]);
   const done = s.watchedCount === s.episodes.length;
-  const badge = h('span', 'badge' + (done ? ' done' : ''), done ? 'Văzut tot' : s.next ? s.next.code : '');
+  const badge = h('span', 'badge' + (done ? ' done' : ''), done ? tr("Văzut tot") : s.next ? s.next.code : '');
   if (badge.textContent) f.appendChild(badge);
   const p = h('div', 'progress');
   const pi = h('i');
@@ -274,28 +292,49 @@ function seriesTile(s) {
   f.appendChild(p);
   b.append(h('div', 't-title', s.title));
   const sub = h('div', 't-sub');
-  sub.innerHTML = done ? `${s.episodes.length} episoade` : s.next && s.next.position
-    ? `Continuă <b>${s.next.code}</b> · rămas ${dur((s.next.duration || 0) - s.next.position) || ''}`
-    : `Urmează <b>${s.next ? s.next.code : ''}</b>${s.next && s.next.epTitle ? ' · ' + esc(s.next.epTitle) : ''}`;
+  sub.innerHTML = done ? tr("{} episoade", s.episodes.length) : s.next && s.next.position
+    ? tr("Continuă <b>{}</b> · rămas {}", s.next.code, dur((s.next.duration || 0) - s.next.position) || '')
+    : tr("Urmează <b>{}</b>{}", s.next ? s.next.code : '', s.next && s.next.epTitle ? ' · ' + esc(s.next.epTitle) : '');
   b.append(sub);
   b.onclick = () => go('series', { seriesKey: s.key });
   return b;
 }
 
 function movieTile(m) {
-  const { b, f } = tileBase(m.file, m.position, () => [
-    [m.watched ? 'Marchează ca nevăzut' : 'Marchează ca văzut', () => api.invoke('library:watched', { files: [m.file], watched: !m.watched })],
-    ['Arată în folder', () => api.invoke('library:reveal', m.file)],
-    ['Scoate din bibliotecă', () => api.invoke('library:hide', [m.file])],
+  const { b, f } = tileBase(m.file, null, () => [
+    [m.position ? tr("Continuă redarea") : tr("Redă filmul"), () => playFile(m.file)],
+    ...(m.position ? [[tr("Redă de la început"), () => playFile(m.file, true)]] : []),
+    [m.watched ? tr("Marchează ca nevăzut") : tr("Marchează ca văzut"), () => api.invoke('library:watched', { files: [m.file], watched: !m.watched })],
+    [tr("Arată în folder"), () => api.invoke('library:reveal', m.file)],
+    [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', [m.file])],
   ]);
-  if (m.watched) f.appendChild(h('span', 'badge done', 'Văzut'));
+  if (m.watched) f.appendChild(h('span', 'badge done', tr("Văzut")));
   if (m.position && m.duration) {
     const p = h('div', 'progress'); const pi = h('i'); pi.style.width = `${(m.position / m.duration) * 100}%`; p.appendChild(pi); f.appendChild(p);
   }
   b.append(h('div', 't-title', m.title));
-  b.append(h('div', 't-sub', [m.year, m.position ? `rămas la ${fmt(m.position)}` : dur(m.duration)].filter(Boolean).join(' · ')));
-  b.onclick = () => playFile(m.file);
+  b.append(h('div', 't-sub', [m.year, m.position ? tr("rămas la {}", fmt(m.position)) : dur(m.duration)].filter(Boolean).join(' · ')));
+  b.dataset.movie = m.file;
+  b.setAttribute('aria-label', m.title);
+  const play = h('button', 'btn primary movie-play');
+  play.append(icon('play'), document.createTextNode(m.position ? tr("Continuă") : tr("Redă")));
+  play.onclick = (event) => {
+    event.stopPropagation();
+    playFile(m.file);
+  };
+  f.appendChild(play);
+  renderMovieSelection(b);
+  b.onclick = () => {
+    state.selectedMovie = m.file;
+    document.querySelectorAll('[data-movie]').forEach(renderMovieSelection);
+  };
   return b;
+}
+
+function renderMovieSelection(tile) {
+  const selected = tile.dataset.movie === state.selectedMovie;
+  tile.setAttribute('aria-pressed', String(selected));
+  tile.querySelector('.movie-play').hidden = !selected;
 }
 
 // ---------- meniu contextual ----------
@@ -309,14 +348,22 @@ function openMenu(anchor, items) {
     it.style.cssText = 'display:block;width:100%;text-align:left;background:none;border:0;padding:9px 12px;border-radius:9px;font-weight:600;font-size:13px';
     it.onmouseenter = () => { it.style.background = 'var(--surface-2)'; };
     it.onmouseleave = () => { it.style.background = 'none'; };
-    it.onclick = () => { closePops(); fn(); };
+    it.onclick = async () => {
+      closePops();
+      try { await fn(); }
+      catch (e) { toast(cleanErr(e), 'err'); }
+    };
     pop.appendChild(it);
   });
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
-  pop.style.top = `${r.bottom + 6}px`;
-  pop.style.left = `${Math.min(window.innerWidth - 230, r.left)}px`;
+  const below = r.bottom + 6;
+  const above = (r.top ?? r.bottom) - pop.offsetHeight - 6;
+  const top = below + pop.offsetHeight <= window.innerHeight - 8 ? below : above;
+  pop.style.top = `${Math.max(8, Math.min(top, window.innerHeight - pop.offsetHeight - 8))}px`;
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, r.left))}px`;
   pop.dataset.menu = '1';
+  pop.querySelector('button')?.focus({ preventScroll: true });
 }
 
 // ---------- bibliotecă ----------
@@ -329,7 +376,7 @@ function renderLibrary() {
   if (state.filter !== 'movies') for (const s of lib.series) if (!q || s.title.toLowerCase().includes(q)) { grid.appendChild(seriesTile(s)); n++; }
   if (state.filter !== 'series') for (const m of lib.movies) if (!q || m.title.toLowerCase().includes(q)) { grid.appendChild(movieTile(m)); n++; }
   $('libNone').hidden = n > 0 || (!lib.series.length && !lib.movies.length);
-  $('libNone').textContent = q ? 'Nimic nu se potrivește căutării.' : '';
+  $('libNone').textContent = q ? tr("Nimic nu se potrivește căutării.") : '';
   const roots = $('rootList');
   roots.innerHTML = '';
   for (const r of lib.roots) {
@@ -337,14 +384,14 @@ function renderLibrary() {
     li.appendChild(icon('folder'));
     li.appendChild(h('span', null, r));
     const x = h('button', 'icon-btn sm');
-    x.title = 'Nu mai urmări acest folder';
-    x.setAttribute('aria-label', 'Nu mai urmări acest folder');
+    x.title = tr("Nu mai urmări acest folder");
+    x.setAttribute('aria-label', tr("Nu mai urmări acest folder"));
     x.appendChild(icon('close'));
     x.onclick = () => api.invoke('library:removeRoot', r);
     li.appendChild(x);
     roots.appendChild(li);
   }
-  if (!lib.roots.length) roots.appendChild(h('li', null, 'Niciun folder încă.'));
+  if (!lib.roots.length) roots.appendChild(h('li', null, tr("Niciun folder încă.")));
 }
 
 // ---------- serial ----------
@@ -365,12 +412,12 @@ function renderSeries() {
   }
   const seasons = s.seasons;
   if (state.season == null || !seasons.includes(state.season)) state.season = (s.next && s.next.season) || seasons[0];
-  $('seriesSub').textContent = `${s.episodes.length} episoade${seasons.length > 1 ? ` în ${seasons.length} sezoane` : ''} · ${s.watchedCount} văzute`;
+  $('seriesSub').textContent = tr("{} episoade{} · {} văzute", s.episodes.length, seasons.length > 1 ? tr(" în {} sezoane", seasons.length) : '', s.watchedCount);
   const tabs = $('seasonTabs');
   tabs.innerHTML = '';
   tabs.hidden = seasons.length < 2;
   for (const n of seasons) {
-    const t = h('button', 'seg-btn', `Sezonul ${n}`);
+    const t = h('button', 'seg-btn', tr("Sezonul {}", n));
     t.setAttribute('aria-selected', String(n === state.season));
     t.onclick = () => { state.season = n; renderSeries(); };
     tabs.appendChild(t);
@@ -390,24 +437,24 @@ function renderSeries() {
     th.appendChild(img);
     loadFrame(img, e.file, e.position, 320);
     const stc = h('div', 'ep-state');
-    if (playingFile === e.file) stc.textContent = 'Pe televizor acum';
-    else if (e.watched) { stc.append(icon('check', 'sm'), document.createTextNode('Văzut')); }
-    else if (e.position) { const bar = h('span', 'bar'); const bi = h('i'); bi.style.width = `${e.duration ? (e.position / e.duration) * 100 : 0}%`; bar.appendChild(bi); stc.append(document.createTextNode(`Rămas la ${fmt(e.position)}`), bar); }
-    else if (s.next && s.next.file === e.file) stc.textContent = 'Urmează';
+    if (playingFile === e.file) stc.textContent = tr("Pe televizor acum");
+    else if (e.watched) { stc.append(icon('check', 'sm'), document.createTextNode(tr("Văzut"))); }
+    else if (e.position) { const bar = h('span', 'bar'); const bi = h('i'); bi.style.width = `${e.duration ? (e.position / e.duration) * 100 : 0}%`; bar.appendChild(bi); stc.append(document.createTextNode(tr("Rămas la {}", fmt(e.position))), bar); }
+    else if (s.next && s.next.file === e.file) stc.textContent = tr("Urmează");
     const pb = h('button', 'ep-play');
-    pb.setAttribute('aria-label', `Pornește ${e.code}`);
+    pb.setAttribute('aria-label', tr("Pornește {}", e.code));
     pb.appendChild(icon('play'));
     pb.onclick = (ev) => { ev.stopPropagation(); playFile(e.file); };
-    r.append(th, h('span', 'ep-code', e.code), h('span', 'ep-name', e.epTitle || `Episodul ${e.episode}`), h('span', 'num', e.duration ? dur(e.duration) : '–'), stc, pb);
+    r.append(th, h('span', 'ep-code', e.code), h('span', 'ep-name', e.epTitle || tr("Episodul {}", e.episode)), h('span', 'num', e.duration ? dur(e.duration) : '–'), stc, pb);
     r.ondblclick = () => playFile(e.file);
     r.oncontextmenu = (ev) => {
       ev.preventDefault();
       openMenu({ getBoundingClientRect: () => ({ bottom: ev.clientY, left: ev.clientX }) }, [
-        ['Pornește', () => playFile(e.file)],
-        ...(e.position ? [['De la început', () => playFile(e.file, true)]] : []),
-        [e.watched ? 'Marchează ca nevăzut' : 'Marchează ca văzut', () => api.invoke('library:watched', { files: [e.file], watched: !e.watched })],
-        ['Caută subtitrare online', () => openSubSearch(e.file)],
-        ['Arată în folder', () => api.invoke('library:reveal', e.file)],
+        [tr("Pornește"), () => playFile(e.file)],
+        ...(e.position ? [[tr("De la început"), () => playFile(e.file, true)]] : []),
+        [e.watched ? tr("Marchează ca nevăzut") : tr("Marchează ca văzut"), () => api.invoke('library:watched', { files: [e.file], watched: !e.watched })],
+        [tr("Caută subtitrare online"), () => openSubSearch(e.file)],
+        [tr("Arată în folder"), () => api.invoke('library:reveal', e.file)],
       ]);
     };
     rows.appendChild(r);
@@ -417,14 +464,14 @@ function renderSeries() {
   const rest = s.next && s.next.season === state.season ? eps.slice(fromIdx).filter((e) => !e.watched) : [];
   const total = rest.reduce((a, e) => a + Math.max(0, (e.duration || 0) - (e.position || 0)), 0);
   $('seriesEnd').innerHTML = rest.length && total
-    ? `Dacă pornești acum ${rest.length > 1 ? `și lași să ruleze cele ${rest.length} episoade rămase` : 'ultimul episod rămas'}, sezonul se termină la <b>${clock(total)}</b> (${dur(total)}).`
+    ? tr("Dacă pornești acum {}, sezonul se termină la <b>{}</b> ({}).", rest.length > 1 ? tr("și lași să ruleze cele {} episoade rămase", rest.length) : tr("ultimul episod rămas"), clock(total), dur(total))
     : '';
   const sp = $('seriesPlay');
   sp.hidden = !s.next;
-  sp.querySelector('span').textContent = s.next ? (s.next.position ? `Continuă ${s.next.code}` : `Pornește ${s.next.code}`) : '';
+  sp.querySelector('span').textContent = s.next ? (s.next.position ? tr("Continuă {}", s.next.code) : tr("Pornește {}", s.next.code)) : '';
   sp.onclick = () => s.next && playFile(s.next.file);
   const allWatched = eps.every((e) => e.watched);
-  $('seriesMark').querySelector('span').textContent = allWatched ? 'Marchează sezonul nevăzut' : 'Marchează sezonul văzut';
+  $('seriesMark').querySelector('span').textContent = allWatched ? tr("Marchează sezonul nevăzut") : tr("Marchează sezonul văzut");
   $('seriesMark').onclick = () => api.invoke('library:watched', { files: eps.map((e) => e.file), watched: !allWatched });
 }
 
@@ -435,6 +482,7 @@ function renderPlayer() {
   const loading = st.state === 'LOADING';
   const show = !!np || loading;
   $('player').hidden = !show;
+  $('quickStereoBtn').hidden = !loading || !st.canStartStereo;
   document.body.classList.toggle('has-player', show);
   if (!show) return;
   const e = np && np.entry;
@@ -442,12 +490,12 @@ function renderPlayer() {
   const stEl = $('npState');
   const busy = loading || st.state === 'BUFFERING';
   stEl.className = busy ? 'busy' : '';
-  const MODE = { direct: 'fișierul merge direct', copy: 'video copiat', hls: 'conversie din mers', surround: np && np.audioLabel };
-  if (loading) stEl.textContent = st.message || 'Pornește pe televizor…';
+  const MODE = { direct: tr("fișierul merge direct"), copy: tr("video copiat"), hls: tr("conversie din mers"), surround: np && np.audioLabel };
+  if (loading) stEl.textContent = st.message || (state.changingAudio ? tr("Schimb pista audio…") : tr("Pornește pe televizor…"));
   else if (np) {
-    const where = np.device ? `pe ${np.device}` : '';
-    const what = { PLAYING: 'În redare', PAUSED: 'Pe pauză', BUFFERING: 'Se încarcă', IDLE: 'Oprit' }[st.state] || '';
-    stEl.textContent = [`${what} ${where}`.trim(), MODE[np.mode]].filter(Boolean).join(' · ');
+    const where = np.device ? tr("pe {}", np.device) : '';
+    const what = { PLAYING: tr("În redare"), PAUSED: tr("Pe pauză"), BUFFERING: tr("Se încarcă"), IDLE: tr("Oprit") }[st.state] || '';
+    stEl.textContent = [`${what} ${where}`.trim(), state.dolbyProgress || MODE[np.mode]].filter(Boolean).join(' · ');
   }
   const img = $('npImg');
   if (np && img.dataset.want !== `${np.file}|null`) loadFrame(img, np.file, null, 320);
@@ -455,7 +503,7 @@ function renderPlayer() {
   $('playIcon').setAttribute('href', playing ? '#i-pause' : '#i-play');
   $('prevBtn').disabled = !np || np.index <= 0;
   $('nextBtn').disabled = !np || !np.next;
-  $('nextBtn').title = np && np.next ? `Următorul: ${np.next.code || np.next.title}` : 'Episodul următor';
+  $('nextBtn').title = np && np.next ? tr("Următorul: {}", np.next.code || np.next.title) : tr("Episodul următor");
   const total = (np && np.duration) || st.duration || 0;
   if (total) { seek.max = Math.floor(total); $('tDur').textContent = fmt(total); }
   if (!state.seeking && st.position != null) { seek.value = Math.floor(st.position); $('tPos').textContent = fmt(st.position); }
@@ -471,23 +519,23 @@ function renderAv() {
   (np ? np.audio : []).forEach((t) => {
     const o = h('option');
     o.value = t.index;
-    o.textContent = [t.language && t.language.toUpperCase(), t.title, t.codec && t.codec.toUpperCase(), t.channels > 2 ? `${t.channels === 6 ? '5.1' : t.channels === 8 ? '7.1' : t.channels + ' canale'}` : 'stereo'].filter(Boolean).join(' · ');
+    o.textContent = [t.language && t.language.toUpperCase(), t.title, t.codec && t.codec.toUpperCase(), t.channels > 2 ? `${t.channels === 6 ? '5.1' : t.channels === 8 ? '7.1' : t.channels + tr(" canale")}` : 'stereo'].filter(Boolean).join(' · ');
     a.appendChild(o);
   });
   if (np) a.value = np.audioIndex;
-  a.disabled = !np || np.audio.length < 2;
+  a.disabled = state.changingAudio || !np || np.audio.length < 2;
   const MODE = {
-    direct: 'Fișierul merge pe televizor așa cum e.',
-    copy: 'Imaginea merge neschimbată; Trully convertește doar sunetul.',
-    hls: 'Trully convertește fișierul din mers pentru televizor.',
-    surround: `Sunetul ${np && np.audioLabel} merge spre soundbar.`,
+    direct: tr("Fișierul merge pe televizor așa cum e."),
+    copy: tr("Imaginea merge neschimbată; Trully convertește doar sunetul."),
+    hls: tr("Trully convertește fișierul din mers pentru televizor."),
+    surround: tr("Sunetul {} merge spre soundbar.", np && np.audioLabel),
   };
   $('avMode').textContent = np ? MODE[np.mode] || '' : '';
   const s = $('subSel');
   s.innerHTML = '';
   (np ? np.subtitles : []).forEach((t) => { const o = h('option'); o.value = t.id; o.textContent = t.label; s.appendChild(o); });
   if (np) s.value = np.subtitle;
-  $('subOffset').textContent = `${(np ? np.subOffset : 0).toFixed(1).replace('.', ',')} s`;
+  $('subOffset').textContent = `${(np ? np.subOffset : 0).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
 }
 
 // ---------- popovere ----------
@@ -504,7 +552,7 @@ document.addEventListener('mousedown', (e) => {
   if (e.target.closest('.popover') || e.target.closest('#deviceBtn') || e.target.closest('#avBtn')) return;
   closePops();
 });
-$('deviceRefresh').onclick = async () => { state.devices = await api.invoke('devices:refresh'); renderDevices(); toast('Caut televizoare în rețea…', 'info', 2500); };
+$('deviceRefresh').onclick = async () => { state.devices = await api.invoke('devices:refresh'); renderDevices(); toast(tr("Caut televizoare în rețea…"), 'info', 2500); };
 $('ipForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
@@ -519,6 +567,17 @@ $('ipForm').onsubmit = async (e) => {
 const seek = $('seek');
 $('playBtn').onclick = () => api.invoke('control', { action: ['PLAYING', 'BUFFERING'].includes(state.status.state) ? 'pause' : 'play' });
 $('stopBtn').onclick = () => api.invoke('control', { action: 'stop' });
+$('quickStereoBtn').onclick = async () => {
+  const button = $('quickStereoBtn');
+  button.disabled = true;
+  try {
+    await api.invoke('control', { action: 'quickStereo' });
+  } catch (error) {
+    toast(cleanErr(error), 'err');
+  } finally {
+    button.disabled = false;
+  }
+};
 $('backBtn').onclick = () => api.invoke('control', { action: 'skip', value: -10 });
 $('fwdBtn').onclick = () => api.invoke('control', { action: 'skip', value: 30 });
 $('nextBtn').onclick = () => api.invoke('control', { action: 'next' });
@@ -526,11 +585,66 @@ $('prevBtn').onclick = () => api.invoke('control', { action: 'prev' });
 seek.oninput = () => { state.seeking = true; $('tPos').textContent = fmt(+seek.value); paintRange(seek); };
 seek.onchange = async () => { await api.invoke('control', { action: 'seek', value: +seek.value }); setTimeout(() => { state.seeking = false; }, 1500); };
 let volTimer;
+let volumeRequest = 0;
+let volumePending = false;
 const vol = $('vol');
-vol.oninput = () => { paintRange(vol); clearTimeout(volTimer); volTimer = setTimeout(() => api.invoke('control', { action: 'volume', value: vol.value / 100 }), 120); };
-$('muteBtn').onclick = () => api.invoke('control', { action: 'mute', value: !(state.volume && state.volume.muted) });
-$('audioSel').onchange = () => api.invoke('track:audio', +$('audioSel').value);
-$('subSel').onchange = () => api.invoke('track:subtitle', $('subSel').value);
+function renderVolume(volume) {
+  if (!volume) return;
+  state.volume = volume;
+  if (!volumePending && Number.isFinite(volume.level)) {
+    vol.value = Math.round(volume.level * 100);
+    paintRange(vol);
+  }
+  $('muteIcon').setAttribute('href', volume.muted ? '#i-mute' : '#i-vol');
+}
+vol.oninput = () => {
+  paintRange(vol);
+  const value = vol.value / 100;
+  const request = ++volumeRequest;
+  volumePending = true;
+  clearTimeout(volTimer);
+  volTimer = setTimeout(async () => {
+    let volume;
+    try {
+      volume = await api.invoke('control', { action: 'volume', value });
+    } catch (e) {
+      if (request === volumeRequest) toast(tr("Nu am putut schimba volumul: ") + e.message, 'err');
+    } finally {
+      if (request === volumeRequest) {
+        volumePending = false;
+        renderVolume(volume || state.volume);
+      }
+    }
+  }, 120);
+};
+$('muteBtn').onclick = async () => {
+  try {
+    renderVolume(await api.invoke('control', { action: 'mute', value: !state.volume?.muted }));
+  } catch (e) {
+    toast(tr("Nu am putut schimba starea sunetului: ") + e.message, 'err');
+  }
+};
+$('audioSel').onchange = async (event) => {
+  const select = event.currentTarget;
+  state.changingAudio = true;
+  select.disabled = true;
+  try {
+    await api.invoke('track:audio', +select.value);
+  } catch (error) {
+    toast(cleanErr(error), 'err');
+  } finally {
+    state.changingAudio = false;
+    renderAv();
+  }
+};
+$('subSel').onchange = async () => {
+  try {
+    await api.invoke('track:subtitle', $('subSel').value);
+  } catch (e) {
+    if (state.np) $('subSel').value = state.np.subtitle;
+    toast(tr("Nu am putut activa subtitrarea: ") + e.message, 'err');
+  }
+};
 $('subFile').onclick = () => api.invoke('subtitle:pick');
 $('subOnline').onclick = () => state.np && openSubSearch(state.np.file);
 $('subMinus').onclick = () => state.np && api.invoke('subtitle:offset', state.np.subOffset - 0.5);
@@ -565,7 +679,7 @@ document.querySelectorAll('.tab').forEach((t) => { t.onclick = () => go(t.datase
 document.querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => go(b.dataset.goto); });
 document.querySelectorAll('[data-pick]').forEach((b) => { b.onclick = () => api.invoke('library:pick', { folder: b.dataset.pick === 'folder' }); });
 $('seriesBack').onclick = () => go(state.prevView || 'home');
-$('rescanBtn').onclick = async () => { await api.invoke('library:rescan'); toast('Biblioteca e la zi.', 'info', 2500); };
+$('rescanBtn').onclick = async () => { await api.invoke('library:rescan'); toast(tr("Biblioteca e la zi."), 'info', 2500); };
 $('libSearch').oninput = () => { state.search = $('libSearch').value; renderLibrary(); };
 document.querySelectorAll('[data-filter]').forEach((b) => {
   b.onclick = () => { state.filter = b.dataset.filter; document.querySelectorAll('[data-filter]').forEach((x) => x.setAttribute('aria-selected', String(x === b))); renderLibrary(); };
@@ -581,7 +695,7 @@ document.addEventListener('drop', async (e) => {
   const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
   if (!paths.length) return;
   const n = await api.invoke('library:add', paths);
-  toast(n ? 'Am adăugat în bibliotecă.' : 'Era deja în bibliotecă.', 'info', 3000);
+  toast(n ? tr("Am adăugat în bibliotecă.") : tr("Era deja în bibliotecă."), 'info', 3000);
 });
 
 // taste
@@ -596,9 +710,9 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- setări ----------
 const AUDIO_HINTS = {
-  stereo: 'Sunetul filmelor convertite e stereo. Filmele redate direct își păstrează sunetul original.',
-  dd: 'Dolby Digital merge neschimbat spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital 5.1 înainte de redare.',
-  ddp: 'Dolby Digital și Dolby Digital Plus (inclusiv Atmos din DD+) merg neschimbate spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital Plus 5.1 înainte de redare. Chromecast nu transmite DTS.',
+  stereo: "Sunetul filmelor convertite e stereo. Filmele redate direct își păstrează sunetul original.",
+  dd: "Dolby Digital merge neschimbat spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital 5.1 înainte de redare.",
+  ddp: "Dolby Digital și Dolby Digital Plus (inclusiv Atmos din DD+) merg neschimbate spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital Plus 5.1 înainte de redare. Chromecast nu transmite DTS.",
 };
 function openSettings() { closePops(); renderSettings(); $('settings').hidden = false; }
 function closeSettings() { $('settings').hidden = true; }
@@ -611,15 +725,16 @@ async function saveSetting(patch, restyle) {
 }
 function renderSettings() {
   const s = state.settings;
+  $('sLanguage').value = s.language || 'ro';
   $('sAudio').value = s.audioSystem || 'stereo';
-  $('sAudioHint').textContent = AUDIO_HINTS[$('sAudio').value];
+  $('sAudioHint').textContent = tr(AUDIO_HINTS[$('sAudio').value] || '');
   $('sMaxHeight').value = String(s.maxHeight);
   $('sTvCaps').value = s.tvCaps || 'auto';
   api.invoke('tv:caps').then((c) => {
     if (!c) { $('sTvCapsHint').textContent = ''; return; }
     $('sTvCapsHint').textContent = c.hevc
-      ? `${c.name}: filmele HEVC și HDR merg pe televizor așa cum sunt, în 4K.`
-      : `${c.name}: filmele HEVC se convertesc în H.264, iar HDR în SDR (culori corecte, fără HDR).`;
+      ? tr("{}: filmele HEVC și HDR merg pe televizor așa cum sunt, în 4K.", c.name)
+      : tr("{}: filmele HEVC se convertesc în H.264, iar HDR în SDR (culori corecte, fără HDR).", c.name);
   });
   $('sCopy').checked = s.copyVideo !== false;
   $('sForce').checked = !!s.forceTranscode;
@@ -630,6 +745,19 @@ function renderSettings() {
   $('osLangs').value = s.subLanguages || 'ro,en';
   renderOs();
 }
+$('sLanguage').onchange = async (event) => {
+  const select = event.currentTarget;
+  select.disabled = true;
+  try {
+    await api.invoke('settings:language', select.value);
+    sessionStorage.setItem('reopenSettings', 'true');
+    location.reload();
+  } catch (error) {
+    select.value = state.settings.language || 'ro';
+    select.disabled = false;
+    toast(cleanErr(error), 'err');
+  }
+};
 $('sAudio').onchange = () => saveSetting({ audioSystem: $('sAudio').value });
 $('sMaxHeight').onchange = () => saveSetting({ maxHeight: +$('sMaxHeight').value });
 $('sTvCaps').onchange = () => saveSetting({ tvCaps: $('sTvCaps').value });
@@ -644,7 +772,7 @@ async function renderOs() {
   const st = await api.invoke('os:status');
   $('osLoggedOut').hidden = !!st.user;
   $('osLoggedIn').hidden = !st.user;
-  $('osWho').textContent = st.user ? `Conectat ca ${st.user}` + (st.remaining != null ? ` · ${st.remaining} descărcări rămase` : '') : '';
+  $('osWho').textContent = st.user ? tr("Conectat ca {}", st.user) + (st.remaining != null ? tr(" · {} descărcări rămase", st.remaining) : '') : '';
 }
 $('osLogin').onclick = async () => {
   $('osLogin').disabled = true;
@@ -659,8 +787,8 @@ const osState = { file: null };
 function renderQuota(st) {
   if (!st) return;
   $('osQuota').textContent = st.user
-    ? `Conectat ca ${st.user}` + (st.remaining != null ? ` · ${st.remaining} descărcări rămase azi` : '')
-    : 'Fără cont, OpenSubtitles permite doar câteva descărcări pe zi.';
+    ? tr("Conectat ca {}", st.user) + (st.remaining != null ? tr(" · {} descărcări rămase azi", st.remaining) : '')
+    : tr("Fără cont, OpenSubtitles permite doar câteva descărcări pe zi.");
 }
 async function openSubSearch(file) {
   closePops();
@@ -668,17 +796,17 @@ async function openSubSearch(file) {
   const st = await api.invoke('os:status');
   $('osFor').textContent = file.split(/[\\/]/).pop();
   $('osQuery').value = '';
-  $('osQuery').placeholder = 'Titlu (gol = după numele fișierului)';
+  $('osQuery').placeholder = tr("Titlu (gol = după numele fișierului)");
   $('osQLangs').value = st.languages || 'ro,en';
   $('osResults').innerHTML = '';
   renderQuota(st);
   $('osDialog').showModal();
-  if (!st.hasKey) { $('osMsg').textContent = 'Adaugă mai întâi cheia API în Setări, la OpenSubtitles.'; return; }
+  if (!st.hasKey) { $('osMsg').textContent = tr("Adaugă mai întâi cheia API în Setări, la OpenSubtitles."); return; }
   runSubSearch();
 }
 async function runSubSearch() {
   const msg = $('osMsg'), list = $('osResults');
-  msg.textContent = 'Caut…';
+  msg.textContent = tr("Caut…");
   list.innerHTML = '';
   try {
     const q = $('osQuery').value.trim();
@@ -687,26 +815,26 @@ async function runSubSearch() {
     renderQuota(r.status);
     const exact = r.items.filter((i) => i.hashMatch).length;
     msg.textContent = r.items.length
-      ? `${r.items.length} rezultate` + (exact ? `, dintre care ${exact} făcute exact pentru fișierul tău (deja sincronizate)` : '') + '.'
-      : 'Nimic găsit. Încearcă alt titlu sau alte limbi.';
+      ? tr("{} rezultate", r.items.length) + (exact ? tr(", dintre care {} făcute exact pentru fișierul tău (deja sincronizate)", exact) : '') + '.'
+      : tr("Nimic găsit. Încearcă alt titlu sau alte limbi.");
     for (const it of r.items) {
       const li = h('li');
       const rel = h('span', 'rel', it.release);
       rel.title = it.release + (it.title ? '\n' + it.title : '');
-      [[it.hashMatch, 'match', 'potrivire exactă'], [it.hearingImpaired, '', 'pentru surzi'], [it.machine, 'warn', 'traducere automată'], [it.parts > 1, 'warn', `${it.parts} părți`]]
+      [[it.hashMatch, 'match', tr("potrivire exactă")], [it.hearingImpaired, '', tr("pentru surzi")], [it.machine, 'warn', tr("traducere automată")], [it.parts > 1, 'warn', tr("{} părți", it.parts)]]
         .forEach(([on, cls, text]) => { if (on) rel.appendChild(h('span', 'tag ' + cls, text)); });
-      const btn = h('button', 'btn small primary', 'Descarcă');
+      const btn = h('button', 'btn small primary', tr("Descarcă"));
       btn.type = 'button';
       btn.onclick = async () => {
-        btn.disabled = true; btn.textContent = 'Descarc…';
+        btn.disabled = true; btn.textContent = tr("Descarc…");
         try {
           const d = await api.invoke('os:download', { file: osState.file, fileId: it.fileId, language: it.language });
           renderQuota(d.status);
-          toast('Subtitrare salvată lângă film: ' + d.path.split(/[\\/]/).pop(), 'info', 4000);
+          toast(tr("Subtitrare salvată lângă film: ") + d.path.split(/[\\/]/).pop(), 'info', 4000);
           $('osDialog').close();
-        } catch (e) { btn.disabled = false; btn.textContent = 'Descarcă'; msg.textContent = cleanErr(e); }
+        } catch (e) { btn.disabled = false; btn.textContent = tr("Descarcă"); msg.textContent = cleanErr(e); }
       };
-      li.append(h('span', 'lang', it.language), rel, h('span', 'meta', it.downloads.toLocaleString('ro-RO') + ' descărcări'), btn);
+      li.append(h('span', 'lang', it.language), rel, h('span', 'meta', it.downloads.toLocaleString(locale()) + tr(" descărcări")), btn);
       list.appendChild(li);
     }
   } catch (e) { msg.textContent = cleanErr(e); }
@@ -719,37 +847,43 @@ api.on('library', (l) => { state.library = l; render(); });
 api.on('nowPlaying', (np) => { state.np = np; renderPlayer(); renderDevices(); if (!$('avPop').hidden) renderAv(); render(); });
 api.on('status', (st) => {
   const prev = state.status.state;
-  state.status = { ...state.status, message: undefined, ...st };
+  state.status = { ...state.status, message: undefined, canStartStereo: false, ...st };
   if (st.state === 'ERROR' || st.state === 'DISCONNECTED') { if (st.message) toast(st.message, 'err'); }
   if (st.state === 'IDLE' && !state.np) state.status = { state: 'IDLE' };
   renderPlayer();
   if (prev !== state.status.state) renderDevices();
   if (state.view === 'home' && state.np) renderHero();
 });
-api.on('volume', (v) => {
-  if (!v) return;
-  state.volume = v;
-  if (document.activeElement !== vol) { vol.value = Math.round((v.level || 0) * 100); paintRange(vol); }
-  $('muteIcon').setAttribute('href', v.muted ? '#i-mute' : '#i-vol');
-});
-api.on('encoder', (e) => {
-  $('sEncoder').textContent = ({ h264_nvenc: 'NVIDIA NVENC (placa video)', h264_qsv: 'Intel Quick Sync (placa video)', h264_amf: 'AMD AMF (placa video)', libx264: 'x264 (procesor)' })[e] || e;
-});
-api.on('log', (line) => { const el = $('log'); el.textContent = (el.textContent + new Date().toLocaleTimeString('ro-RO') + '  ' + line + '\n').slice(-20000); });
+api.on('volume', renderVolume);
+api.on('dolbyProgress', (message) => { state.dolbyProgress = message; renderPlayer(); });
+function renderEncoder(e) {
+  $('sEncoder').textContent = ({ h264_nvenc: tr("NVIDIA NVENC (placa video)"), h264_qsv: tr("Intel Quick Sync (placa video)"), h264_amf: tr("AMD AMF (placa video)"), libx264: tr("x264 (procesor)") })[e] || e;
+}
+api.on('encoder', renderEncoder);
+api.on('log', (line) => { const el = $('log'); el.textContent = (el.textContent + new Date().toLocaleTimeString(locale()) + '  ' + line + '\n').slice(-20000); });
 api.on('toast', (msg) => toast(msg, 'info', 7000));
 api.on('ocr', (o) => {
-  if (o.error) return toast('Recunoașterea subtitrării a eșuat: ' + o.error, 'err');
-  if (o.done) return toast('Subtitrarea e gata. O pornesc pe televizor…', 'info', 4000);
-  toast(`Citesc subtitrarea din imagini… ${o.pct}%`, 'info', 120000);
+  if (o.error) return toast(tr("Recunoașterea subtitrării a eșuat: ") + o.error, 'err');
+  if (o.done) return toast(tr("Subtitrarea e gata. O pornesc pe televizor…"), 'info', 4000);
+  toast(tr("Citesc subtitrarea din imagini… {}%", o.pct), 'info', 120000);
 });
 api.on('queue', () => {});
 
 // ---------- pornire ----------
 (async () => {
   const init = await api.invoke('init');
-  Object.assign(state, { devices: init.devices, settings: init.settings, np: init.nowPlaying, library: init.library });
+  setLanguage(init.settings.language);
+  localizeMarkup(document);
+  Object.assign(state, { devices: init.devices, settings: init.settings, np: init.nowPlaying,
+    library: init.library, dolbyProgress: init.dolbyProgress });
   if (init.status) state.status = init.status;
   $('version').textContent = `Trully ${init.version}`;
+  if (init.encoder) renderEncoder(init.encoder);
   renderDevices(); renderPlayer(); render();
   paintRange(vol);
+  if (sessionStorage.getItem('reopenSettings')) {
+    sessionStorage.removeItem('reopenSettings');
+    openSettings();
+    $('sLanguage').focus();
+  }
 })();

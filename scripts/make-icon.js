@@ -1,6 +1,5 @@
-// Iconița și ilustrația Trully, din poza Yorkie-ului (build/icon-source.webp):
-// - build/icon.png (512) și src/renderer/icon.png (256): fața în profil, colțuri rotunjite
-// - src/renderer/art/tv-scene.jpg: aceeași poză, cu acvariul înlocuit de un televizor
+// Iconița folosește portretul decupat de pe coperta cărții Trully.
+// Ilustrația de bun venit folosește fotografia originală cu acvariul.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -9,6 +8,7 @@ const zlib = require('zlib');
 const root = path.join(__dirname, '..');
 const FF = require('ffmpeg-static');
 const SRC = path.join(root, 'build', 'icon-source.webp');
+const PORTRAIT = path.join(root, 'build', 'icon-book-portrait.webp');
 
 // ---------- PNG RGBA ----------
 const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
@@ -27,10 +27,10 @@ function png(rgba, S) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
-// Fața: decupaj pătrat din poză, colțuri rotunjite (cu margini netede).
+// Portret pătrat cu colțuri rotunjite și margini netede.
 function icon(size, out) {
-  const rgba = execFileSync(FF, ['-v', 'error', '-i', SRC, '-vf',
-    `crop=420:420:905:150,scale=${size}:${size}:flags=lanczos,eq=saturation=1.08:contrast=1.04,format=rgba`,
+  const rgba = execFileSync(FF, ['-v', 'error', '-i', PORTRAIT, '-vf',
+    `scale=${size}:${size}:flags=lanczos,format=rgba`,
     '-frames:v', '1', '-f', 'rawvideo', '-'], { maxBuffer: 64 << 20 });
   const r = size * 0.22, ss = 4;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {

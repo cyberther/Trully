@@ -3,6 +3,7 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { tr } = require('./renderer/i18n');
 
 const unpacked = (p) => p.replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
 const FFMPEG = unpacked(require('ffmpeg-static'));
@@ -67,6 +68,7 @@ async function probe(file) {
     index: i, codec: s.codec_name, language: lang(s), title: title(s),
     image: IMAGE_SUB_CODECS.includes(s.codec_name),
     text: TEXT_SUB_CODECS.includes(s.codec_name),
+    default: !!(s.disposition && s.disposition.default),
     forced: !!(s.disposition && s.disposition.forced),
   }));
 
@@ -211,6 +213,7 @@ function surroundPlan(info, audioIndex, burnSubtitle, opts) {
 // Copie MKV: video copiat (sau convertit dacă trebuie), sunetul ales → AC3/E-AC3 5.1.
 function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSubtitle, maxHeight, out, onProgress, signal }) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', info.file];
     if (videoCopy) {
       args.push('-map', '0:v:0', '-c:v', 'copy');
@@ -230,7 +233,9 @@ function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSub
     args.push('-map', `0:a:${audioIndex}`, '-c:a', target, '-b:a', target === 'eac3' ? '768k' : '640k', '-ac', String(ch),
       '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-f', 'matroska', '-progress', 'pipe:1', out + '.tmp');
     const proc = spawn(FFMPEG, args, { windowsHide: true });
-    if (signal) signal.addEventListener('abort', () => proc.kill('SIGKILL'), { once: true });
+    const abort = () => proc.kill('SIGKILL');
+    signal?.addEventListener('abort', abort, { once: true });
+    proc.once('error', reject);
     let err = '';
     proc.stderr.on('data', (d) => { err = (err + d).slice(-3000); });
     proc.stdout.on('data', (d) => {
@@ -238,8 +243,9 @@ function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSub
       if (m && onProgress && info.duration) onProgress(Math.min(0.999, parseInt(m[m.length - 1].split('=')[1], 10) / 1e6 / info.duration));
     });
     proc.on('close', async (code) => {
-      if (signal && signal.aborted) { fsp.rm(out + '.tmp', { force: true }).catch(() => {}); return reject(new Error('anulat')); }
-      if (code !== 0) return reject(new Error('pregătirea sunetului a eșuat: ' + err.trim().split('\n').pop()));
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) return reject(signal.reason);
+      if (code !== 0) return reject(new Error(tr("pregătirea sunetului a eșuat: ") + err.trim().split('\n').pop()));
       try { await fsp.rename(out + '.tmp', out); resolve(out); } catch (e) { reject(e); }
     });
   });
@@ -293,16 +299,16 @@ class HlsSession {
   }
 
   async getSegment(n) {
-    if (n < 0 || n >= this.count) throw new Error('segment inexistent');
+    if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     await fsp.mkdir(this.dir, { recursive: true });
     if (!this.ready(n)) {
       const ahead = this.proc && n >= this.startSeg && n <= this.highestReady() + 3;
       if (!ahead) this.startAt(n);
       const t0 = Date.now();
       while (!this.ready(n)) {
-        if (Date.now() - t0 > 90000) throw new Error('transcodarea e prea lentă');
+        if (Date.now() - t0 > 90000) throw new Error(tr("transcodarea e prea lentă"));
         if (!this.proc && !this.ready(n)) {
-          if (this.failures > 2) throw new Error('FFmpeg a eșuat');
+          if (this.failures > 2) throw new Error(tr("FFmpeg a eșuat"));
           this.startAt(n);
         }
         await new Promise((r) => setTimeout(r, 150));
@@ -358,7 +364,7 @@ class HlsSession {
       if (code === 0) { this.done = true; return; }
       if (proc.killedByUs) return;
       this.failures++;
-      this.log('ffmpeg a eșuat: ' + err.trim());
+      this.log(tr("ffmpeg a eșuat: ") + err.trim());
       if (this.encoder !== 'libx264') {
         this.log('trec pe encoderul software libx264');
         this.encoder = 'libx264';
@@ -418,8 +424,8 @@ async function keyframeIndex(file, cacheDir) {
         if (flags && flags[0] === 'K' && t !== 'N/A') out.push(parseFloat(t));
       }
     });
-    const timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error('indexarea cadrelor cheie durează prea mult')); }, 120000);
-    proc.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error('ffprobe a eșuat')); });
+    const timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error(tr("indexarea cadrelor cheie durează prea mult"))); }, 120000);
+    proc.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error(tr("ffprobe a eșuat"))); });
   });
   times.sort((a, b) => a - b);
   if (cacheFile) {
@@ -478,7 +484,7 @@ class CopyHlsSession {
   // cel de după), așa că intrăm cu un segment mai devreme și aruncăm pachetele din afara
   // intervalului după timestamp (filtrul `noise=drop`), iar audio-ul îl tăiem cu atrim.
   async getSegment(n) {
-    if (n < 0 || n >= this.count) throw new Error('segment inexistent');
+    if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     const file = await this.make(n);
     for (const k of [n + 1, n + 2, n + 3]) if (k < this.count) this.make(k).catch(() => {});
     return file;
@@ -507,7 +513,7 @@ class CopyHlsSession {
   }
 
   async _run(n) {
-    if (this.destroyed) throw new Error('sesiune închisă');
+    if (this.destroyed) throw new Error(tr("sesiune închisă"));
     await fsp.mkdir(this.dir, { recursive: true });
     const [a, b] = this.range(n);
     const last = n === this.count - 1;
@@ -583,6 +589,38 @@ async function embeddedToVtt(file, subIndex, outPath) {
   return outPath;
 }
 
+const subtitleJobs = new Map();
+async function cachedSubtitleVtt(file, choice, cacheDir) {
+  const source = choice.kind === 'external' ? choice.path : file;
+  const stat = await fsp.stat(source);
+  const key = JSON.stringify([source, choice.kind, choice.index, stat.size, stat.mtimeMs, stat.ctimeMs]);
+  const hash = require('crypto').createHash('sha256').update(key).digest('hex');
+  const out = path.join(cacheDir, hash + '.vtt');
+  let job = subtitleJobs.get(out);
+  if (!job) {
+    job = (async () => {
+      try {
+        return await fsp.readFile(out, 'utf8');
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
+      await fsp.mkdir(cacheDir, { recursive: true });
+      const tmp = out + '.tmp';
+      try {
+        if (choice.kind === 'external') await externalToVtt(source, tmp);
+        else await embeddedToVtt(source, choice.index, tmp);
+        const text = await fsp.readFile(tmp, 'utf8');
+        await fsp.rename(tmp, out);
+        return text;
+      } finally {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+      }
+    })().finally(() => subtitleJobs.delete(out));
+    subtitleJobs.set(out, job);
+  }
+  return job;
+}
+
 // Un cadru JPEG mic la secunda `t`, pentru previzualizarea de la derulare.
 // Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată).
 let thumbActive = 0;
@@ -609,7 +647,7 @@ function thumbnailNow(file, t, width, hdr) {
     proc.on('close', (code) => {
       clearTimeout(timer);
       const buf = Buffer.concat(chunks);
-      if (code === 0 && buf.length) resolve(buf); else reject(new Error('fără cadru'));
+      if (code === 0 && buf.length) resolve(buf); else reject(new Error(tr("fără cadru")));
     });
   });
 }
@@ -634,5 +672,5 @@ module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, canDirectPlay, contentTypeFor, detectEncoder,
   HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt,
-  AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, shiftVtt, decodeText, thumbnail,
+  AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, decodeText, thumbnail,
 };

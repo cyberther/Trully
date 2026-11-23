@@ -2,6 +2,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { tr } = require('./renderer/i18n');
 
 const API = 'https://api.opensubtitles.com/api/v1';
 
@@ -57,7 +58,7 @@ class OpenSubtitles {
   }
 
   async request(method, url, body, auth = true) {
-    if (!this.apiKey) throw new Error('Lipsește cheia API OpenSubtitles (Setări → OpenSubtitles).');
+    if (!this.apiKey) throw new Error(tr("Lipsește cheia API OpenSubtitles (Setări → OpenSubtitles)."));
     const headers = { 'Api-Key': this.apiKey, 'User-Agent': this.userAgent, Accept: 'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
     const token = auth && this.token;
@@ -136,9 +137,9 @@ class OpenSubtitles {
   async download({ fileId, videoFile, language }) {
     const data = await this.request('POST', this.base + '/download', { file_id: fileId });
     if (data.remaining != null) this.store.setSettings({ osRemaining: data.remaining });
-    if (!data.link) throw new Error(data.message || 'OpenSubtitles nu a dat un link de descărcare.');
+    if (!data.link) throw new Error(data.message || tr("OpenSubtitles nu a dat un link de descărcare."));
     const res = await fetch(data.link, { headers: { 'User-Agent': this.userAgent }, signal: AbortSignal.timeout(30000) });
-    if (!res.ok) throw new Error(`Descărcarea a eșuat (${res.status})`);
+    if (!res.ok) throw new Error(tr("Descărcarea a eșuat ({})", res.status));
     const buf = Buffer.from(await res.arrayBuffer());
     const ext = (path.extname(data.file_name || '') || '.srt').toLowerCase();
     return { buffer: buf, ext, remaining: data.remaining, language };
@@ -146,10 +147,10 @@ class OpenSubtitles {
 }
 
 function friendly(status, msg) {
-  if (status === 401) return 'OpenSubtitles: autentificare respinsă (cheie API sau parolă greșită).';
-  if (status === 403) return 'OpenSubtitles: cheia API nu e validă.';
-  if (status === 406 || /download/i.test(msg) && /limit|quota|allowed/i.test(msg)) return 'OpenSubtitles: ai atins limita de descărcări pentru azi. ' + msg;
-  if (status === 429) return 'OpenSubtitles: prea multe cereri, mai încearcă peste câteva secunde.';
+  if (status === 401) return tr("OpenSubtitles: autentificare respinsă (cheie API sau parolă greșită).");
+  if (status === 403) return tr("OpenSubtitles: cheia API nu e validă.");
+  if (status === 406 || /download/i.test(msg) && /limit|quota|allowed/i.test(msg)) return tr("OpenSubtitles: ai atins limita de descărcări pentru azi. ") + msg;
+  if (status === 429) return tr("OpenSubtitles: prea multe cereri, mai încearcă peste câteva secunde.");
   return 'OpenSubtitles: ' + msg;
 }
 

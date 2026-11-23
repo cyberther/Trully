@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = {
+  language: null,
   maxHeight: 1080,
   forceTranscode: false,
   subSize: 1.0,
@@ -61,12 +62,15 @@ class Store {
   save() {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      try {
-        fs.mkdirSync(path.dirname(this.file), { recursive: true });
-        fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data, null, 1));
-        fs.renameSync(this.file + '.tmp', this.file);
-      } catch (_) {}
+      try { this.flush(); } catch (_) {}
     }, 500);
+  }
+
+  flush() {
+    clearTimeout(this.timer);
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data, null, 1));
+    fs.renameSync(this.file + '.tmp', this.file);
   }
 }
 

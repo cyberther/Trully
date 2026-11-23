@@ -99,7 +99,7 @@ E o aplicație de lucru pentru o singură sarcină: alegi episodul, apeși o dat
 
 Respinse explicit: o grilă de afișe cu bară laterală (standardul categoriei), etichete mici deasupra titlurilor, emoji în loc de pictograme, sticlă și strălucire neon.
 
-Identitatea e Yorkie-ul autorului: iconița e fața lui în profil, decupată din poza originală (`build/icon-source.webp`), cu colțuri rotunjite de 22%. Ecranul de prima pornire folosește aceeași poză, cu acvariul înlocuit de un televizor care arată acvariul. Ambele se generează din poză cu `scripts/make-icon.js`.
+Iconița folosește chipul lui Trully din ilustrația de copertă a cărții (`build/icon-book-portrait.webp`), cu colțuri rotunjite de 22%. Ecranul de prima pornire folosește fotografia lui Trully cu acvariul (`build/icon-source.webp`), încadrat într-un televizor. Ambele imagini sunt generate de `scripts/make-icon.js`.
 
 **Key Characteristics:**
 - Negru cald (#0B0B0F), suprafețe plate în trepte tonale, fără umbre decorative.
