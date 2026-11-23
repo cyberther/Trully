@@ -7,6 +7,7 @@ Trimite filmele de pe PC pe televizor prin Chromecast, cu transcodare automată 
 - Găsește singur Chromecast-urile din rețea (mDNS). Dacă unul nu apare, îl adaugi după IP.
 - Redă direct fișierele compatibile (MP4/H.264/AAC, WebM).
 - Restul (MKV, AVI, AC3/DTS, HEVC etc.) le transcodează din mers în HLS, cu encoder hardware când există (NVIDIA NVENC, Intel Quick Sync, AMD AMF), altfel x264.
+- Sistem audio la alegere (Setări → Sistem audio): boxele TV-ului (stereo) sau soundbar/receiver cu Dolby Digital 5.1 sau Dolby Digital Plus/Atmos. Sunetul Dolby merge neschimbat spre soundbar (MKV/MP4 redat direct). DTS, TrueHD și sunetul multicanal de alt tip se convertesc în Dolby înainte de redare, pentru că Chromecast nu transmite DTS.
 - Fișierele H.264 care nu merg direct (MKV, sunet AC3/DTS) nu se re-encodează: video-ul se copiază, doar sunetul se convertește. Aproape fără procesor, imagine identică.
 - Derulare oriunde în film, chiar și la transcodare, cu previzualizare (miniatură) când treci cu mouse-ul peste bară.
 - Căutare și descărcare de subtitrări de pe OpenSubtitles.com (potrivire exactă după hash-ul fișierului). Subtitrarea se salvează lângă film. Cere o cheie API gratuită (Setări → OpenSubtitles).

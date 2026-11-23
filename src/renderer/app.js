@@ -84,6 +84,7 @@ function renderNowPlaying() {
   badge.classList.toggle('hidden', !has);
   if (has) {
     const MODES = {
+      surround: [np.audioLabel || 'Surround', 'copy', 'Sunetul surround merge direct spre soundbar / receiver'],
       direct: ['Direct', '', 'Fișierul merge pe televizor așa cum e'],
       copy: ['Video copiat', 'copy', 'Imaginea merge neschimbată; Zbor convertește doar sunetul (aproape fără procesor)'],
       hls: ['Transcodare', 'hls', 'Zbor convertește fișierul din mers pentru televizor'],
@@ -152,6 +153,7 @@ api.on('volume', (v) => {
   if (document.activeElement !== $('vol')) $('vol').value = Math.round((v.level || 0) * 100);
   $('mute').textContent = v.muted ? '🔇︎' : '🔊︎';
 });
+api.on('toast', (msg) => toast(msg, 'info', 7000));
 api.on('ocr', (o) => {
   if (o.error) return toast('Recunoașterea subtitrării a eșuat: ' + o.error);
   if (o.done) return toast('Subtitrarea a fost recunoscută. O pornesc pe televizor…', 'info', 4000);
@@ -360,12 +362,20 @@ $('osLogin').onclick = async () => {
 };
 $('osLogout').onclick = async () => { await api.invoke('os:logout'); renderOs(); };
 $('sCopy').onchange = () => saveSetting({ copyVideo: $('sCopy').checked });
+$('sAudio').onchange = () => saveSetting({ audioSystem: $('sAudio').value });
+const AUDIO_HINTS = {
+  stereo: 'Sunetul filmelor convertite e stereo. Filmele redate direct își păstrează sunetul original.',
+  dd: 'Sunetul Dolby Digital (AC3) merge neschimbat spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital 5.1 înainte de redare (durează puțin la început).',
+  ddp: 'Dolby Digital și Dolby Digital Plus (inclusiv Atmos din DD+) merg neschimbate spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital Plus 5.1 înainte de redare. Chromecast nu transmite DTS.',
+};
 
 function renderSettings() {
   const s = state.settings;
   $('sMaxHeight').value = String(s.maxHeight);
   $('sForce').checked = !!s.forceTranscode;
   $('sCopy').checked = s.copyVideo !== false;
+  $('sAudio').value = s.audioSystem || 'stereo';
+  $('sAudioHint').textContent = AUDIO_HINTS[$('sAudio').value];
   $('osKey').value = s.osApiKey || '';
   $('osLangs').value = s.subLanguages || 'ro,en';
   renderOs();

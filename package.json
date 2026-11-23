@@ -1,7 +1,7 @@
 {
   "name": "zbor",
   "productName": "Zbor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Zbor",

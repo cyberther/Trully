@@ -229,9 +229,16 @@ function textTrackStyle() {
   };
 }
 
-async function play({ index, deviceId, audioIndex = 0, subtitle = 'auto', startAt = null, extraSubs = null }) {
-  if (cur.loading) return;
+async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', startAt = null, extraSubs = null, noDirect = false }) {
+  if (cur.loading) {
+    // O pregătire de sunet surround în curs se poate anula; altfel ignorăm cererea.
+    if (!cur.prepareAbort) return;
+    cur.prepareAbort.abort();
+    for (let i = 0; i < 50 && cur.loading; i++) await new Promise((r) => setTimeout(r, 100));
+    if (cur.loading) return;
+  }
   cur.loading = true;
+  let retryStereo = null;
   try {
     const q = queue[index];
     if (!q) throw new Error('Nimic de redat');
@@ -241,6 +248,7 @@ async function play({ index, deviceId, audioIndex = 0, subtitle = 'auto', startA
     cur.extraSubs = extraSubs;
     send('status', { state: 'LOADING', title: q.name });
     const info = await getInfo(q.file);
+    if (audioIndex == null) audioIndex = (info.audio.find((a) => a.default) || { index: 0 }).index;
     const choices = subtitleChoices(info, extraSubs);
 
     // Alegere automată: subtitrare externă, altfel prima pistă text în română, altfel nimic.
@@ -253,7 +261,13 @@ async function play({ index, deviceId, audioIndex = 0, subtitle = 'auto', startA
     const burn = chosen.kind === 'image' ? chosen.index : null;
 
     const settings = store.settings;
-    const direct = burn == null && media.canDirectPlay(info, audioIndex, settings);
+    // Sunet surround spre soundbar / receiver (Dolby), dacă e ales în setări.
+    const surround = noDirect ? null : media.surroundPlan(info, audioIndex, burn, settings);
+    let playFile = q.file;
+    if (surround && surround.kind === 'prepare') {
+      playFile = await prepareSurroundFile(q, info, audioIndex, burn, surround, settings);
+    }
+    const direct = !!surround || (!noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
@@ -266,12 +280,12 @@ async function play({ index, deviceId, audioIndex = 0, subtitle = 'auto', startA
         else log('cadrele cheie sunt prea rare pentru copiere; transcodez');
       } catch (e) { log('indexarea cadrelor cheie a eșuat: ' + e.message); }
     }
-    const mode = direct ? 'direct' : keyframes ? 'copy' : 'hls';
+    const mode = surround ? 'surround' : direct ? 'direct' : keyframes ? 'copy' : 'hls';
 
     // curățăm redarea anterioară (dar păstrăm conexiunea cu TV-ul)
     await releaseItem();
 
-    const item = { file: q.file, contentType: media.contentTypeFor(q.file), subs: new Map() };
+    const item = { file: playFile, contentType: media.contentTypeFor(playFile), subs: new Map() };
     const token = server.register(item);
     if (mode === 'copy') {
       item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log });
@@ -330,30 +344,81 @@ async function play({ index, deviceId, audioIndex = 0, subtitle = 'auto', startA
       startAt = saved ? saved.pos : 0;
     }
 
-    Object.assign(cur, { token, item, info, index, audioIndex, subtitle: chosen.id, mode, choices });
-    const label = { direct: 'redare directă', copy: 'video copiat, sunet convertit', hls: 'transcodare' }[mode];
+    const audioLabel = surround ? ({ ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus' }[surround.target] || surround.target) : null;
+    Object.assign(cur, { token, item, info, index, audioIndex, subtitle: chosen.id, mode, choices, audioLabel });
+    const label = {
+      surround: `${audioLabel} spre soundbar${surround && surround.kind === 'prepare' ? ' (sunet convertit)' : ''}`,
+      direct: 'redare directă', copy: 'video copiat, sunet convertit', hls: 'transcodare',
+    }[mode];
     log(`${label}: ${q.name}${startAt ? ` de la ${Math.round(startAt)}s` : ''}`);
 
-    await session.load(mediaInfo, {
-      autoplay: true, currentTime: startAt,
-      activeTrackIds: chosen.trackId ? [chosen.trackId] : [],
-    });
+    try {
+      await session.load(mediaInfo, {
+        autoplay: true, currentTime: startAt,
+        activeTrackIds: chosen.trackId ? [chosen.trackId] : [],
+      });
+    } catch (e) {
+      // Televizorul n-a acceptat fișierul direct (ex. un Chromecast fără MKV): trecem pe conversie.
+      if ((mode === 'direct' || mode === 'surround') && !noDirect) {
+        log(`televizorul a refuzat redarea directă (${e.message}); trec pe conversie`);
+        retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true };
+        return;
+      }
+      throw e;
+    }
     if (!wakeLock) wakeLock = powerSaveBlocker.start('prevent-app-suspension');
     startPolling();
     send('queue', queueView());
     send('nowPlaying', nowPlaying());
   } catch (e) {
+    if (e.message === 'anulat') return;
     log('eroare: ' + e.message);
     send('status', { state: 'ERROR', message: e.message });
   } finally {
     cur.loading = false;
+    cur.prepareAbort = null;
   }
+  if (retryStereo) {
+    send('toast', 'Televizorul nu a acceptat fișierul direct, așa că îl convertesc (sunet stereo).');
+    return play(retryStereo);
+  }
+}
+
+// Copie temporară a filmului cu sunet Dolby (păstrată cât rulează aplicația).
+const surroundCache = new Map(); // cheie -> cale
+async function prepareSurroundFile(q, info, audioIndex, burn, plan, settings) {
+  const key = `${q.file}|${audioIndex}|${plan.target}|${burn}|${plan.videoCopy ? 'copy' : settings.maxHeight}`;
+  if (surroundCache.has(key) && fs.existsSync(surroundCache.get(key))) return surroundCache.get(key);
+  const out = path.join(TMP, 'surround', require('crypto').createHash('sha1').update(key).digest('hex') + '.mkv');
+  await fs.promises.mkdir(path.dirname(out), { recursive: true });
+  const what = plan.target === 'eac3' ? 'Dolby Digital Plus' : 'Dolby Digital';
+  log(`pregătesc sunet ${what} pentru ${q.name}${plan.videoCopy ? '' : ' (și convertesc imaginea)'}`);
+  const abort = new AbortController();
+  cur.prepareAbort = abort;
+  let last = -1;
+  const t0 = Date.now();
+  await media.prepareSurround({
+    info, audioIndex, target: plan.target, videoCopy: plan.videoCopy, encoder: await media.detectEncoder(),
+    burnSubtitle: burn, maxHeight: settings.maxHeight, out, signal: abort.signal,
+    onProgress: (p) => {
+      const pct = Math.floor(p * 100);
+      if (pct === last) return;
+      last = pct;
+      const elapsed = (Date.now() - t0) / 1000;
+      const eta = p > 0.03 ? Math.round(elapsed / p - elapsed) : null;
+      send('status', { state: 'LOADING', title: q.name,
+        message: `Pregătesc sunetul ${what}… ${pct}%` + (eta != null ? ` (încă ~${eta < 60 ? eta + ' s' : Math.round(eta / 60) + ' min'})` : '') });
+    },
+  });
+  log(`sunet ${what} gata în ${Math.round((Date.now() - t0) / 1000)} s`);
+  surroundCache.set(key, out);
+  return out;
 }
 
 function nowPlaying() {
   if (!cur.info) return null;
   return {
-    index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode,
+    index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode, audioLabel: cur.audioLabel,
     audio: cur.info.audio, audioIndex: cur.audioIndex,
     subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
     subOffset: cur.subOffset, video: cur.info.video,
@@ -475,7 +540,10 @@ ipcMain.handle('play', (_e, opts) => play(opts));
 
 ipcMain.handle('control', async (_e, { action, value }) => {
   const s = cur.session;
-  if (action === 'stop') return stopPlayback(false);
+  if (action === 'stop') {
+    if (cur.prepareAbort) { cur.prepareAbort.abort(); send('status', { state: 'IDLE' }); }
+    return stopPlayback(false);
+  }
   if (!s) return;
   switch (action) {
     case 'play': return s.play();
@@ -545,7 +613,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo'];
+const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   return publicSettings(store.setSettings(clean));

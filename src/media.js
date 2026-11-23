@@ -124,9 +124,78 @@ function isAudioDirect(info) {
   return !!a && ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(a.codec) && /mp3|mp4|m4a|ogg|flac|webm/.test(info.format);
 }
 
+// ---------- Sunet surround (Dolby) prin soundbar / receiver ----------
+//
+// Testat pe Google TV (BRAVIA): MKV/MP4 redat direct trece AC3 și E-AC3 nemodificate spre
+// soundbar (passthrough). DTS se redă fără sunet, iar HLS cu segmente TS nu acceptă Dolby.
+// Deci: Dolby compatibil → redare directă; altfel pregătim o copie MKV cu sunet Dolby.
+
+const AUDIO_SYSTEMS = {
+  stereo: { passthrough: [], target: null },
+  dd: { passthrough: ['ac3'], target: 'ac3' },          // Dolby Digital 5.1
+  ddp: { passthrough: ['ac3', 'eac3'], target: 'eac3' }, // Dolby Digital Plus (și Atmos în DD+)
+};
+
+function defaultAudioIndex(info) {
+  const d = info.audio.find((a) => a.default);
+  return d ? d.index : 0;
+}
+
+// Întoarce null (sunet stereo obișnuit) sau { kind: 'direct' | 'prepare', target, videoCopy }.
+function surroundPlan(info, audioIndex, burnSubtitle, opts) {
+  const sys = AUDIO_SYSTEMS[opts.audioSystem] || AUDIO_SYSTEMS.stereo;
+  const a = info.audio[audioIndex];
+  if (!sys.target || !a || !info.video || opts.forceTranscode) return null;
+  const surroundSource = a.channels > 2 || ['ac3', 'eac3', 'dts', 'truehd', 'mlp'].includes(a.codec);
+  if (!surroundSource) return null;
+  const videoCopy = burnSubtitle == null && canCopyVideo(info, opts);
+  const containerOk = /matroska|mp4|mov/.test(info.format) && ['.mkv', '.mp4', '.m4v', '.mov'].includes(path.extname(info.file).toLowerCase());
+  // Redarea directă folosește pista audio implicită a fișierului.
+  if (videoCopy && containerOk && audioIndex === defaultAudioIndex(info) && sys.passthrough.includes(a.codec)) {
+    return { kind: 'direct', target: a.codec, videoCopy: true };
+  }
+  return { kind: 'prepare', target: sys.target, videoCopy };
+}
+
+// Copie MKV: video copiat (sau convertit dacă trebuie), sunetul ales → AC3/E-AC3 5.1.
+function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSubtitle, maxHeight, out, onProgress, signal }) {
+  return new Promise((resolve, reject) => {
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', info.file];
+    if (videoCopy) {
+      args.push('-map', '0:v:0', '-c:v', 'copy');
+    } else {
+      const scale = `scale=-2:'min(${maxHeight || 1080},ih)'`;
+      const pre = info.video.interlaced ? 'yadif=0:-1:1,' : '';
+      const fmt = encoder === 'h264_qsv' ? 'format=nv12' : 'format=yuv420p';
+      if (burnSubtitle != null) {
+        args.push('-filter_complex', `[0:v:0][0:s:${burnSubtitle}]overlay=eof_action=pass,${pre}${scale},${fmt}[v]`, '-map', '[v]');
+      } else {
+        args.push('-map', '0:v:0', '-vf', `${pre}${scale},${fmt}`);
+      }
+      args.push(...ENCODERS[encoder]);
+    }
+    const ch = Math.min(6, info.audio[audioIndex].channels || 6);
+    args.push('-map', `0:a:${audioIndex}`, '-c:a', target, '-b:a', target === 'eac3' ? '768k' : '640k', '-ac', String(ch),
+      '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-f', 'matroska', '-progress', 'pipe:1', out + '.tmp');
+    const proc = spawn(FFMPEG, args, { windowsHide: true });
+    if (signal) signal.addEventListener('abort', () => proc.kill('SIGKILL'), { once: true });
+    let err = '';
+    proc.stderr.on('data', (d) => { err = (err + d).slice(-3000); });
+    proc.stdout.on('data', (d) => {
+      const m = String(d).match(/out_time_us=(\d+)/g);
+      if (m && onProgress && info.duration) onProgress(Math.min(0.999, parseInt(m[m.length - 1].split('=')[1], 10) / 1e6 / info.duration));
+    });
+    proc.on('close', async (code) => {
+      if (signal && signal.aborted) { fsp.rm(out + '.tmp', { force: true }).catch(() => {}); return reject(new Error('anulat')); }
+      if (code !== 0) return reject(new Error('pregătirea sunetului a eșuat: ' + err.trim().split('\n').pop()));
+      try { await fsp.rename(out + '.tmp', out); resolve(out); } catch (e) { reject(e); }
+    });
+  });
+}
+
 function contentTypeFor(file) {
   const ext = path.extname(file).toLowerCase();
-  return ({ '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm',
+  return ({ '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
     '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.ogg': 'audio/ogg' })[ext] || 'video/mp4';
 }
 
@@ -499,5 +568,6 @@ function shiftVtt(text, offset) {
 module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, canDirectPlay, contentTypeFor, detectEncoder,
-  HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt, embeddedToVtt, shiftVtt, decodeText, thumbnail,
+  HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt,
+  AUDIO_SYSTEMS, surroundPlan, prepareSurround, embeddedToVtt, shiftVtt, decodeText, thumbnail,
 };

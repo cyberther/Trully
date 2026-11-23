@@ -10,6 +10,7 @@ const DEFAULTS = {
   lastDevice: null,
   volumeStep: 0.05,
   copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
+  audioSystem: 'stereo', // stereo | dd (Dolby Digital 5.1) | ddp (Dolby Digital Plus)
   subLanguages: 'ro,en', // limbi preferate pentru OpenSubtitles
   osApiKey: '',
   osToken: null,
