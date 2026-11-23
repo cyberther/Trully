@@ -27,18 +27,37 @@ class CastSession extends EventEmitter {
       });
       this.client.once('error', (e) => { clearTimeout(timer); reject(e); });
     });
+    await this._launch();
+  }
+
+  async _launch() {
     // Televizoarele Google TV refuză uneori prima lansare (CANCELLED) cât își trezesc serviciul Cast.
+    let player;
     for (let attempt = 1; ; attempt++) {
       try {
-        this.player = await p((cb) => this.client.launch(DefaultMediaReceiver, cb));
+        player = await p((cb) => this.client.launch(DefaultMediaReceiver, cb));
         break;
       } catch (e) {
-        if (attempt >= 3 || !/CANCELLED|TIMEOUT/i.test(e.message)) throw e;
+        if (attempt >= 4 || !/CANCELLED|TIMEOUT|SYSTEM_ERROR/i.test(e.message)) throw e;
         await new Promise((r) => setTimeout(r, 1500 * attempt));
       }
     }
-    this.player.on('status', (s) => this.emit('status', s));
-    this.player.on('close', () => this._fail(new Error(tr("Aplicația de pe televizor s-a închis"))));
+    player.on('status', (s) => { if (this.player === player) this.emit('status', s); });
+    player.on('close', () => {
+      if (this.player === player) this._fail(new Error(tr("Aplicația de pe televizor s-a închis")));
+    });
+    this.player = player;
+  }
+
+  // Închide aplicația de redare de pe televizor și o pornește din nou, cu un player curat.
+  // La trecerea din stereo pe Dolby, televizorul poate rămâne cu ieșirea audio pe vechiul format.
+  async relaunch() {
+    const old = this.player;
+    this.player = null;
+    if (old) await p((cb) => this.client.stop(old, cb)).catch(() => {});
+    // televizorul refuză (SYSTEM_ERROR) o lansare trimisă imediat după oprire
+    await new Promise((r) => setTimeout(r, 1500));
+    await this._launch();
   }
 
   _fail(err) {

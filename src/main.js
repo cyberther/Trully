@@ -399,6 +399,12 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (!q) throw new Error(tr("Nimic de redat"));
     const sameFile = cur.info && cur.info.file === q.file;
     const offset = sameFile ? cur.subOffset : 0;
+
+    // La trecerea pe Dolby repornim întâi aplicația de pe televizor: un player curat comută
+    // sigur ieșirea audio pe Dolby (altfel soundbarul poate rămâne fără sunet).
+    const relaunch = preparedDolby
+      ? ensureSession(deviceId).then((s) => s.relaunch()).then(() => null, (e) => e)
+      : null;
     if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
     send('status', { state: 'LOADING', title: q.name,
       message: preparedDolby ? tr("Trec la sunet Dolby…") : undefined });
@@ -467,6 +473,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       });
     }
 
+    const relaunchError = await relaunch;
+    if (relaunchError) throw relaunchError;
     const session = await ensureSession(deviceId);
     attempt.signal.throwIfAborted();
     const device = discovery.get(deviceId);
