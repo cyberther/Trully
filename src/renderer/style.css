@@ -1,4 +1,4 @@
-/* Trully: camera Ã®ntunecatÄƒ, luminatÄƒ de film */
+/* Trully: camera întunecată, luminată de film */
 :root {
   --ground: #0B0B0F;
   --raised: #131217;
@@ -14,7 +14,7 @@
   --blue: #7AA7FF;
   --ok: #7ED6A0;
   --err: #FF7A6B;
-  --glow: 242 166 90;            /* culoarea medie a cadrului curent, setatÄƒ din JS */
+  --glow: 242 166 90;            /* culoarea medie a cadrului curent, setată din JS */
   --r-lg: 22px;
   --r-md: 14px;
   --r-sm: 10px;
@@ -155,7 +155,7 @@ select option { background: var(--surface); }
 .view { animation: viewIn .35s var(--ease); max-width: 1480px; margin: 0 auto; }
 @keyframes viewIn { from { opacity: 0; transform: translateY(6px); } }
 
-/* ---------- AcasÄƒ: episodul de continuat ---------- */
+/* ---------- Acasă: episodul de continuat ---------- */
 .hero {
   position: relative; height: clamp(320px, 52vh, 540px); border-radius: var(--r-lg); overflow: hidden;
   background: var(--surface); margin-top: 6px;
@@ -202,13 +202,13 @@ select option { background: var(--surface); }
 .tile .t-sub b { color: var(--text); font-weight: 600; }
 .tile .badge { position: absolute; top: 9px; left: 9px; font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgb(11 11 15 / .75); color: var(--text); }
 .tile .badge.done { color: var(--ok); }
-/* filmul care ruleazÄƒ pe televizor */
+/* filmul care rulează pe televizor */
 .tile .badge.live { background: var(--amber); color: var(--amber-ink); display: inline-flex; align-items: center; gap: 6px; }
 .tile .badge.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: live-dot 1.6s ease-in-out infinite; }
 @keyframes live-dot { 50% { opacity: .35; } }
 .tile.playing .frame { box-shadow: 0 0 0 2px var(--amber); }
 .tile.playing .t-title { color: var(--amber); }
-/* filmul adus Ã®n faÈ›Äƒ */
+/* filmul adus în față */
 .tile[aria-pressed="true"]:not(.playing) .frame { box-shadow: 0 0 0 2px var(--text-2); }
 @media (prefers-reduced-motion: reduce) { .tile .badge.live::before { animation: none; } }
 .tile-menu { position: absolute; top: 6px; right: 6px; opacity: 0; transition: opacity .15s; }
@@ -315,7 +315,7 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .preview img:not([src]) { visibility: hidden; }
 .preview span { font-size: 12px; padding: 4px 0 5px; font-variant-numeric: tabular-nums; }
 
-/* ---------- sunet È™i subtitrare ---------- */
+/* ---------- sunet și subtitrare ---------- */
 .av-pop { width: 340px; bottom: 92px; right: 22px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .av-pop h2 { font-size: 15px; font-weight: 650; }
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -329,7 +329,7 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .stepper button:hover { background: var(--surface-2); }
 .stepper output { min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; }
 
-/* ---------- setÄƒri ---------- */
+/* ---------- setări ---------- */
 .sheet {
   position: fixed; top: 52px; right: 0; bottom: 0; width: min(460px, 92vw); z-index: 25;
   background: var(--raised); border-left: 1px solid var(--line);

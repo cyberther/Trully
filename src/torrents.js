@@ -1,7 +1,7 @@
-// Filme din torrent, redate cÃ¢t se descarcÄƒ (WebTorrent).
-// FiÈ™ierul ales se scrie pe disc ca un film obiÈ™nuit; cÃ¢t timp nu e complet, FFmpeg È™i televizorul
-// Ã®l citesc prin serverul Trully, iar fiecare citire cere cu prioritate bucÄƒÈ›ile de care are nevoie.
-// WebRTC e scos intenÈ›ionat (vezi stubs/webrtc-polyfill): folosim doar conexiuni BitTorrent obiÈ™nuite.
+// Filme din torrent, redate cât se descarcă (WebTorrent).
+// Fișierul ales se scrie pe disc ca un film obișnuit; cât timp nu e complet, FFmpeg și televizorul
+// îl citesc prin serverul Trully, iar fiecare citire cere cu prioritate bucățile de care are nevoie.
+// WebRTC e scos intenționat (vezi stubs/webrtc-polyfill): folosim doar conexiuni BitTorrent obișnuite.
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -22,22 +22,60 @@ const PUBLIC_TRACKERS = [
   'udp://explodie.org:6969/announce',
 ];
 
+// Criptarea protocolului (MSE/PE, ca în qBittorrent): 0 oprită, 1 preferată, 2 obligatorie.
+const ENCRYPTION = { off: 0, prefer: 1, require: 2 };
+
 class TorrentEngine extends EventEmitter {
-  constructor({ dir, log }) {
+  // privacy: { encryption: 'prefer' | 'require' | 'off', stealth: bool }
+  constructor({ dir, log, privacy }) {
     super();
     this.dir = dir;
     this.log = log || (() => {});
     this.clientPromise = null;
     this.selected = new Map(); // infoHash -> indexul fișierului pornit
+    this.privacy = { encryption: 'prefer', stealth: true, ...privacy };
+  }
+
+  // Setările noi se aplică imediat dacă nu rulează niciun torrent, altfel la următorul torrent nou.
+  async configure(privacy) {
+    const next = { ...this.privacy, ...privacy };
+    if (JSON.stringify(next) === JSON.stringify(this.privacy)) return;
+    this.privacy = next;
+    if (!this.clientPromise) return;
+    const client = await this.clientPromise.catch(() => null);
+    if (client && !client.torrents.length) {
+      this.clientPromise = null;
+      await new Promise((r) => client.destroy(() => r()));
+    } else this.pendingRestart = true;
   }
 
   client() {
+    if (this.pendingRestart && this.clientPromise) {
+      // setări schimbate cât rulau torrente: clientul nou pornește când nu mai e niciunul
+      const old = this.clientPromise;
+      old.then((c) => {
+        if (c.torrents.length) return;
+        this.pendingRestart = false;
+        if (this.clientPromise === old) this.clientPromise = null;
+        c.destroy();
+      }).catch(() => {});
+    }
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
         const entry = pathToFileURL(require.resolve('webtorrent')).href;
         const { default: WebTorrent } = await import(entry);
-        // TRULLY_NO_WEBSEEDS (doar pentru teste): numai surse BitTorrent, fără descărcare HTTP
-        const client = new WebTorrent({ utp: false, webSeeds: !process.env.TRULLY_NO_WEBSEEDS });
+        const stealth = !!this.privacy.stealth;
+        const client = new WebTorrent({
+          utp: false,
+          // TRULLY_NO_WEBSEEDS (doar pentru teste): numai surse BitTorrent, fără descărcare HTTP
+          webSeeds: !process.env.TRULLY_NO_WEBSEEDS,
+          secure: ENCRYPTION[this.privacy.encryption] ?? 1,
+          // nu cerem ruterului să deschidă porturi (UPnP / NAT-PMP)
+          natUpnp: false,
+          natPmp: false,
+          // mod discret: fără numele și versiunea programului, fără anunțuri în rețeaua locală
+          ...(stealth ? { peerId: require('crypto').randomBytes(20), userAgent: '', lsd: false } : {}),
+        });
         client.on('error', (e) => this.log('torrent: ' + e.message));
         return client;
       })();
@@ -46,7 +84,7 @@ class TorrentEngine extends EventEmitter {
     return this.clientPromise;
   }
 
-  // source: link magnet, adresÄƒ http(s) a unui .torrent sau cale spre un fiÈ™ier .torrent
+  // source: link magnet, adresă http(s) a unui .torrent sau cale spre un fișier .torrent
   async open(source, { timeoutMs = 60000 } = {}) {
     const client = await this.client();
     let input = String(source).trim();
@@ -66,7 +104,7 @@ class TorrentEngine extends EventEmitter {
         throw e;
       });
     }
-    // nu descÄƒrcÄƒm nimic pÃ¢nÄƒ nu alege utilizatorul fiÈ™ierul
+    // nu descărcăm nimic până nu alege utilizatorul fișierul
     torrent.files.forEach((f) => f.deselect());
     return this.describe(torrent);
   }
@@ -86,15 +124,15 @@ class TorrentEngine extends EventEmitter {
     return t;
   }
 
-  // PorneÈ™te descÄƒrcarea unui singur fiÈ™ier, Ã®n ordine, È™i Ã®ntoarce ce trebuie pentru redare.
+  // Pornește descărcarea unui singur fișier, în ordine, și întoarce ce trebuie pentru redare.
   async select(infoHash, index) {
     const t = await this.torrent(infoHash);
     const file = t.files[index];
-    if (!file) throw new Error('fiÈ™ier necunoscut');
+    if (!file) throw new Error('fișier necunoscut');
     t.files.forEach((f, i) => { if (i !== index) f.deselect(); });
     file.select();
     this.selected.set(infoHash, index);
-    // Ã®nceputul È™i finalul (aici È›in MKV È™i MP4 indexul) au prioritate
+    // începutul și finalul (aici țin MKV și MP4 indexul) au prioritate
     const piece = t.pieceLength;
     const first = Math.floor(file.offset / piece);
     const last = Math.floor((file.offset + file.length - 1) / piece);
@@ -106,7 +144,7 @@ class TorrentEngine extends EventEmitter {
       name: file.name,
       length: file.length,
       done: () => file.done || file.progress >= 1,
-      // flux de citire pentru un interval de octeÈ›i (blocheazÄƒ pÃ¢nÄƒ sosesc bucÄƒÈ›ile)
+      // flux de citire pentru un interval de octeți (blochează până sosesc bucățile)
       open: (start, end) => file.createReadStream({ start, end }),
     };
   }
@@ -137,7 +175,7 @@ class TorrentEngine extends EventEmitter {
     });
   }
 
-  // OpreÈ™te torrentul (descÄƒrcare È™i trimitere). deleteFiles: È™terge È™i ce s-a descÄƒrcat.
+  // Oprește torrentul (descărcare și trimitere). deleteFiles: șterge și ce s-a descărcat.
   async remove(infoHash, { deleteFiles = false } = {}) {
     const client = await this.client();
     const t = await client.get(infoHash);
@@ -148,10 +186,30 @@ class TorrentEngine extends EventEmitter {
     await new Promise((resolve) => client.remove(t, { destroyStore: false }, () => resolve()));
     if (deleteFiles) {
       const target = single || dir;
-      // È™tergem doar Ã®n folderul de torrente al aplicaÈ›iei
+      // ștergem doar în folderul de torrente al aplicației
       if (target && path.resolve(target).startsWith(path.resolve(this.dir) + path.sep)) {
         await fs.promises.rm(target, { recursive: true, force: true }).catch((e) => this.log(e.message));
       }
+    }
+  }
+
+  // Oprește tot traficul (conexiuni noi și cele deschise), fără să piardă ce s-a descărcat.
+  async pauseAll() {
+    if (!this.clientPromise) return;
+    const client = await this.client();
+    for (const t of client.torrents) {
+      t.pause();
+      t.wires.slice().forEach((w) => w.destroy());
+      if (t.discovery && t.discovery.tracker) t.discovery.tracker.stop?.();
+    }
+  }
+
+  async resumeAll() {
+    if (!this.clientPromise) return;
+    const client = await this.client();
+    for (const t of client.torrents) {
+      t.resume();
+      if (t.discovery && t.discovery.tracker) t.discovery.tracker.start?.();
     }
   }
 

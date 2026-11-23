@@ -244,6 +244,19 @@
         </div>
       </section>
       <section>
+        <h3>Torrente</h3>
+        <label class="field"><span>Criptare</span>
+          <select id="sTorEnc">
+            <option value="prefer">Preferă criptarea (recomandat)</option>
+            <option value="require">Doar surse criptate (mai puține surse)</option>
+            <option value="off">Fără criptare</option>
+          </select></label>
+        <label class="switch"><input type="checkbox" id="sTorStealth"><span>Mod discret: fără numele programului și fără căutare în rețeaua locală</span></label>
+        <label class="switch"><input type="checkbox" id="sTorVpn"><span>Torrente doar când e pornit un VPN</span></label>
+        <p class="hint">Criptarea ascunde de furnizorul de internet ce fel de trafic e, dar celelalte surse îți văd în continuare adresa IP. Ca s-o ascunzi, folosește un VPN.</p>
+        <p class="hint" id="sTorVpnState"></p>
+      </section>
+      <section>
         <h3>Imagine</h3>
         <label class="field"><span>Calitate maximă la conversie</span>
           <select id="sMaxHeight">

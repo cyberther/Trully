@@ -6,8 +6,19 @@ const path = require('path');
 const { tr } = require('./renderer/i18n');
 
 const unpacked = (p) => p.replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
-const FFMPEG = unpacked(require('ffmpeg-static'));
-const FFPROBE = unpacked(require('ffprobe-static').path);
+// FFmpeg actual (scripts/fetch-ffmpeg.js → vendor/ffmpeg, în aplicația instalată resources/ffmpeg);
+// dacă lipsește, cel din ffmpeg-static / ffprobe-static.
+function binary(name, fallback) {
+  const dirs = [process.resourcesPath && path.join(process.resourcesPath, 'ffmpeg'), path.join(__dirname, '..', 'vendor', 'ffmpeg')];
+  for (const dir of dirs.filter(Boolean)) {
+    const p = path.join(dir, name);
+    if (fs.existsSync(p)) return p;
+  }
+  // ffmpeg-static / ffprobe-static sunt doar pentru dezvoltare (în aplicația instalată e FFmpeg din resources)
+  try { return fallback(); } catch (_) { return name; }
+}
+const FFMPEG = binary('ffmpeg.exe', () => unpacked(require('ffmpeg-static')));
+const FFPROBE = binary('ffprobe.exe', () => unpacked(require('ffprobe-static').path));
 
 const SEGMENT = 6; // secunde per segment HLS
 const VIDEO_EXT = ['.mp4', '.m4v', '.mkv', '.avi', '.mov', '.webm', '.ts', '.m2ts', '.mts', '.wmv', '.flv', '.mpg', '.mpeg', '.vob', '.3gp', '.ogv', '.divx', '.xvid', '.rmvb'];

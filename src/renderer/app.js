@@ -975,8 +975,17 @@ function renderSettings() {
   $('sSubBg').checked = !!s.subBackground;
   $('osKey').value = s.osApiKey || '';
   $('osLangs').value = s.subLanguages || 'ro,en';
+  $('sTorEnc').value = s.torrentEncryption || 'prefer';
+  $('sTorStealth').checked = s.torrentStealth !== false;
+  $('sTorVpn').checked = !!s.torrentVpnOnly;
+  api.invoke('vpn:status').then((name) => {
+    $('sTorVpnState').textContent = name ? tr("VPN pornit acum: {}.", name) : tr("Nu văd niciun VPN pornit acum.");
+  }).catch(() => {});
   renderOs();
 }
+$('sTorEnc').onchange = () => saveSetting({ torrentEncryption: $('sTorEnc').value });
+$('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
+$('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
 $('sLanguage').onchange = async (event) => {
   const select = event.currentTarget;
   select.disabled = true;

@@ -97,7 +97,7 @@ function createWindow() {
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0B0B0F', symbolColor: '#BDB7AE', height: 52 },
     icon: path.join(__dirname, 'renderer', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.once('closed', () => { win = null; closing = true; });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -1050,15 +1050,57 @@ function torrentDir() {
   if (process.env.TRULLY_TORRENTS && !app.isPackaged) return process.env.TRULLY_TORRENTS; // doar pentru teste
   return path.join(app.getPath('videos'), 'Trully Torrents');
 }
+function torrentPrivacy() {
+  return { encryption: store.settings.torrentEncryption, stealth: store.settings.torrentStealth };
+}
 function torrentEngine() {
-  if (!torrents) torrents = new TorrentEngine({ dir: torrentDir(), log });
+  if (!torrents) torrents = new TorrentEngine({ dir: torrentDir(), log, privacy: torrentPrivacy() });
   return torrents;
 }
+
+// VPN activ: un adaptor de rețea cu nume de VPN și adresă. E o verificare după nume, nu o garanție;
+// ce trece efectiv prin VPN decide programul VPN-ului.
+const VPN_ADAPTER = /wireguard|wintun|\bwg\d*\b|\btun\d*\b|\btap\b|tap-windows|openvpn|vpn|nordlynx|proton|mullvad|surfshark|windscribe|expressvpn|private internet|\bpia\b|cloudflare warp|ivpn|hide\.me|cyberghost|tailscale|zerotier/i;
+let vpnCache = { at: 0, name: null };
+async function activeVpn() {
+  if (Date.now() - vpnCache.at < 8000) return vpnCache.name;
+  let name = null;
+  for (const [n, addrs] of Object.entries(os.networkInterfaces())) {
+    if (VPN_ADAPTER.test(n) && (addrs || []).some((a) => !a.internal)) { name = n; break; }
+  }
+  // adaptoarele cu nume generic („Local Area Connection 2”) se recunosc după descriere
+  if (!name && process.platform === 'win32') {
+    const out = await new Promise((resolve) => require('child_process').execFile('getmac', ['/v', '/fo', 'csv', '/nh'],
+      { windowsHide: true, timeout: 5000 }, (err, stdout) => resolve(err ? '' : stdout)));
+    for (const line of out.split(/\r?\n/)) {
+      const [conn, desc, , transport] = (line.match(/"([^"]*)"/g) || []).map((s) => s.slice(1, -1));
+      // conectat = are o legătură TCP/IP (\Device\Tcpip_...), indiferent de limba Windows
+      if (transport && transport.startsWith('\\Device\\') && (VPN_ADAPTER.test(desc || '') || VPN_ADAPTER.test(conn || ''))) { name = conn; break; }
+    }
+  }
+  vpnCache = { at: Date.now(), name };
+  return name;
+}
+async function requireVpn() {
+  if (store.settings.torrentVpnOnly && !(await activeVpn())) {
+    throw new Error(tr("Nu văd niciun VPN pornit, iar în setări ai ales torrente doar prin VPN. Pornește VPN-ul și încearcă din nou."));
+  }
+}
+let vpnPaused = false;
 
 function startTorrentStats() {
   if (torrentTimer) return;
   torrentTimer = setInterval(async () => {
     if (!torrentFiles.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); return; }
+    // „doar prin VPN”: dacă VPN-ul cade, oprim traficul torrentelor până revine
+    const vpnMissing = store.settings.torrentVpnOnly && !(await activeVpn());
+    if (vpnMissing !== vpnPaused) {
+      vpnPaused = vpnMissing;
+      await (vpnMissing ? torrentEngine().pauseAll() : torrentEngine().resumeAll()).catch((e) => log(e.message));
+      send('toast', vpnMissing
+        ? tr("VPN-ul s-a oprit: am pus torrentele pe pauză până pornește din nou.")
+        : tr("VPN-ul e pornit din nou: torrentele continuă."));
+    }
     for (const [file, t] of torrentFiles) {
       const st = await torrentEngine().stats(t.infoHash, t.index).catch(() => null);
       if (!st) { torrentFiles.delete(file); continue; }
@@ -1119,6 +1161,7 @@ ipcMain.handle('torrent:pick', async () => {
 
 ipcMain.handle('torrent:open', async (_e, source) => {
   if (!source || !String(source).trim()) throw new Error(tr("Lipește un link magnet sau alege un fișier .torrent."));
+  await requireVpn();
   try {
     const t = await torrentEngine().open(source);
     if (!t.files.length) throw Object.assign(new Error(tr("Torrentul nu conține niciun film.")), { shown: true });
@@ -1134,6 +1177,7 @@ ipcMain.handle('torrent:open', async (_e, source) => {
 });
 
 ipcMain.handle('torrent:play', async (_e, { infoHash, index, deviceId }) => {
+  await requireVpn();
   const sel = await torrentEngine().select(infoHash, index);
   if (!sel.done()) {
     media.setInput(sel.file, server.addStream(sel.file, { length: sel.length, open: sel.open }));
@@ -1171,15 +1215,29 @@ const remotes = new Map(); // deviceId -> TvRemote
 let pendingPairing = null; // { deviceId, pairing }
 
 function remoteFile() { return path.join(app.getPath('userData'), 'tv-remote.json'); }
+// Cheia telecomenzii se păstrează criptată cu protecția Windows (DPAPI, prin safeStorage):
+// doar contul tău de Windows o poate citi.
 function remoteStore() {
   if (!remoteData) {
-    try { remoteData = JSON.parse(fs.readFileSync(remoteFile(), 'utf8')); } catch (_) { remoteData = {}; }
-    remoteData.paired ||= {};
+    let saved = {};
+    try { saved = JSON.parse(fs.readFileSync(remoteFile(), 'utf8')); } catch (_) {}
+    remoteData = { paired: saved.paired || {}, identity: saved.identity || null };
+    if (saved.identityEnc) {
+      try { remoteData.identity = JSON.parse(safeStorage.decryptString(Buffer.from(saved.identityEnc, 'base64'))); }
+      catch (e) { log(tr("cheia telecomenzii nu se poate citi; televizorul trebuie asociat din nou")); remoteData = { paired: {}, identity: null }; }
+    }
+    if (saved.identity && safeStorage.isEncryptionAvailable()) saveRemoteStore(); // fișier vechi, necriptat
   }
   return remoteData;
 }
 function saveRemoteStore() {
-  fs.writeFileSync(remoteFile(), JSON.stringify(remoteStore()));
+  const d = remoteStore();
+  const out = { paired: d.paired };
+  if (d.identity) {
+    if (safeStorage.isEncryptionAvailable()) out.identityEnc = safeStorage.encryptString(JSON.stringify(d.identity)).toString('base64');
+    else out.identity = d.identity;
+  }
+  fs.writeFileSync(remoteFile(), JSON.stringify(out));
 }
 function remoteIdentity() {
   const d = remoteStore();
@@ -1322,14 +1380,19 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps'];
+const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps',
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
+  if ('torrentEncryption' in clean && !['prefer', 'require', 'off'].includes(clean.torrentEncryption)) delete clean.torrentEncryption;
   if (['maxHeight', 'forceTranscode', 'copyVideo', 'audioSystem', 'tvCaps'].some(
     (key) => Object.hasOwn(clean, key) && clean[key] !== store.settings[key],
   )) cancelDolbyUpgrade();
-  return publicSettings(store.setSettings(clean));
+  const saved = store.setSettings(clean);
+  if (torrents && ('torrentEncryption' in clean || 'torrentStealth' in clean)) torrents.configure(torrentPrivacy()).catch((e) => log(e.message));
+  return publicSettings(saved);
 });
+ipcMain.handle('vpn:status', () => activeVpn());
 // Tokenul nu pleacă spre interfață.
 function publicSettings(s) { const { osToken, ...rest } = s; return rest; }
 
