@@ -1,10 +1,10 @@
 {
-  "name": "zbor",
-  "productName": "Zbor",
-  "version": "0.4.0",
+  "name": "trully",
+  "productName": "Trully",
+  "version": "0.5.0",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
-  "author": "Zbor",
+  "author": "Trully",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
@@ -25,7 +25,7 @@
   },
   "build": {
     "appId": "app.zbor.desktop",
-    "productName": "Zbor",
+    "productName": "Trully",
     "directories": {
       "output": "dist"
     },
@@ -53,12 +53,12 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": false,
       "createStartMenuShortcut": true,
-      "shortcutName": "Zbor",
+      "shortcutName": "Trully",
       "include": "build/installer.nsh",
       "installerLanguages": ["ro_RO"],
       "language": "1048",
       "multiLanguageInstaller": false,
-      "artifactName": "Zbor-Setup-${version}.${ext}"
+      "artifactName": "Trully-Setup-${version}.${ext}"
     }
   },
   "allowScripts": {

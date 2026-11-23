@@ -11,6 +11,7 @@ const DEFAULTS = {
   volumeStep: 0.05,
   copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
   audioSystem: 'stereo', // stereo | dd (Dolby Digital 5.1) | ddp (Dolby Digital Plus)
+  tvCaps: 'auto',        // auto | yes | no: televizorul știe HEVC, HDR și MKV
   subLanguages: 'ro,en', // limbi preferate pentru OpenSubtitles
   osApiKey: '',
   osToken: null,
@@ -21,7 +22,7 @@ const DEFAULTS = {
 
 class Store {
   constructor(dir) {
-    this.file = path.join(dir, 'zbor.json');
+    this.file = path.join(dir, 'trully.json');
     this.data = { settings: { ...DEFAULTS }, positions: {} };
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));

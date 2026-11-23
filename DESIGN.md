@@ -1,5 +1,5 @@
 ---
-name: Zbor
+name: Trully
 description: Filmele de pe PC pe televizor, luminate de propriile cadre.
 colors:
   ground: "#0B0B0F"
@@ -87,17 +87,19 @@ components:
     rounded: "{rounded.lg}"
 ---
 
-# Design System: Zbor
+# Design System: Trully
 
 ## Overview
 
 **Creative North Star: "Camera luminată de televizor"**
 
-Zbor e o cameră întunecată în care singura sursă de lumină e filmul. Fundalul e un negru cald, textul e ivoriu, iar culoarea medie a cadrului care urmează se revarsă discret în jurul cartonului principal și al barei de redare. Interfața nu are imagini decorative: singurele imagini sunt cadre din fișierele utilizatorului.
+Trully e o cameră întunecată în care singura sursă de lumină e filmul. Fundalul e un negru cald, textul e ivoriu, iar culoarea medie a cadrului care urmează se revarsă discret în jurul cartonului principal și al barei de redare. Interfața nu are imagini decorative: singurele imagini sunt cadre din fișierele utilizatorului.
 
 E o aplicație de lucru pentru o singură sarcină: alegi episodul, apeși o dată, pleci la televizor. Ecranul principal arată mare un singur lucru de continuat; restul e în rafturi și tabele cu coloane fixe. Chihlimbarul e lumina unei lămpi: îl primesc doar acțiunea principală și progresul.
 
 Respinse explicit: o grilă de afișe cu bară laterală (standardul categoriei), etichete mici deasupra titlurilor, emoji în loc de pictograme, sticlă și strălucire neon.
+
+Identitatea e Yorkie-ul autorului: iconița e fața lui în profil, decupată din poza originală (`build/icon-source.webp`), cu colțuri rotunjite de 22%. Ecranul de prima pornire folosește aceeași poză, cu acvariul înlocuit de un televizor care arată acvariul. Ambele se generează din poză cu `scripts/make-icon.js`.
 
 **Key Characteristics:**
 - Negru cald (#0B0B0F), suprafețe plate în trepte tonale, fără umbre decorative.

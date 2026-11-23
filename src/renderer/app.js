@@ -1,4 +1,4 @@
-const api = window.zbor;
+const api = window.trully;
 const $ = (id) => document.getElementById(id);
 const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = (name, cls = '') => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'ic ' + cls); const u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
@@ -215,7 +215,7 @@ function renderHero() {
     api.invoke('media:summary', e.file).then((list) => {
       if (!list || chips.dataset.file !== e.file + '|' + (state.settings.audioSystem || '')) return;
       chips.innerHTML = '';
-      list.forEach((txt, i) => { const c = h('span', 'chip'); c.append(icon(i === 0 ? 'sound' : 'cc'), document.createTextNode(txt)); chips.appendChild(c); });
+      list.forEach((it) => { const c = h('span', 'chip'); c.append(icon(it.icon), document.createTextNode(it.text)); chips.appendChild(c); });
     });
   }
 
@@ -478,8 +478,8 @@ function renderAv() {
   a.disabled = !np || np.audio.length < 2;
   const MODE = {
     direct: 'Fișierul merge pe televizor așa cum e.',
-    copy: 'Imaginea merge neschimbată; Zbor convertește doar sunetul.',
-    hls: 'Zbor convertește fișierul din mers pentru televizor.',
+    copy: 'Imaginea merge neschimbată; Trully convertește doar sunetul.',
+    hls: 'Trully convertește fișierul din mers pentru televizor.',
     surround: `Sunetul ${np && np.audioLabel} merge spre soundbar.`,
   };
   $('avMode').textContent = np ? MODE[np.mode] || '' : '';
@@ -614,6 +614,13 @@ function renderSettings() {
   $('sAudio').value = s.audioSystem || 'stereo';
   $('sAudioHint').textContent = AUDIO_HINTS[$('sAudio').value];
   $('sMaxHeight').value = String(s.maxHeight);
+  $('sTvCaps').value = s.tvCaps || 'auto';
+  api.invoke('tv:caps').then((c) => {
+    if (!c) { $('sTvCapsHint').textContent = ''; return; }
+    $('sTvCapsHint').textContent = c.hevc
+      ? `${c.name}: filmele HEVC și HDR merg pe televizor așa cum sunt, în 4K.`
+      : `${c.name}: filmele HEVC se convertesc în H.264, iar HDR în SDR (culori corecte, fără HDR).`;
+  });
   $('sCopy').checked = s.copyVideo !== false;
   $('sForce').checked = !!s.forceTranscode;
   $('sSubSize').value = s.subSize; paintRange($('sSubSize'));
@@ -625,6 +632,7 @@ function renderSettings() {
 }
 $('sAudio').onchange = () => saveSetting({ audioSystem: $('sAudio').value });
 $('sMaxHeight').onchange = () => saveSetting({ maxHeight: +$('sMaxHeight').value });
+$('sTvCaps').onchange = () => saveSetting({ tvCaps: $('sTvCaps').value });
 $('sCopy').onchange = () => saveSetting({ copyVideo: $('sCopy').checked });
 $('sForce').onchange = () => saveSetting({ forceTranscode: $('sForce').checked });
 $('sSubSize').oninput = () => { paintRange($('sSubSize')); $('sSubSizeVal').textContent = Math.round($('sSubSize').value * 100) + '%'; };
@@ -741,7 +749,7 @@ api.on('queue', () => {});
   const init = await api.invoke('init');
   Object.assign(state, { devices: init.devices, settings: init.settings, np: init.nowPlaying, library: init.library });
   if (init.status) state.status = init.status;
-  $('version').textContent = `Zbor ${init.version}`;
+  $('version').textContent = `Trully ${init.version}`;
   renderDevices(); renderPlayer(); render();
   paintRange(vol);
 })();

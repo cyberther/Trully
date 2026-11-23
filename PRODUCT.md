@@ -13,7 +13,7 @@ web
 
 ## Product Purpose
 
-Zbor sends films and series from a Windows PC to a TV with Google Cast (Chromecast, Google TV, Android TV), so they play on the TV with the right picture, sound and subtitles, without the user thinking about formats. Success: pick an episode, press play once, walk to the TV, and it is already playing with the correct subtitles and sound; the next episode follows by itself.
+Trully sends films and series from a Windows PC to a TV with Google Cast (Chromecast, Google TV, Android TV), so they play on the TV with the right picture, sound and subtitles, without the user thinking about formats. Success: pick an episode, press play once, walk to the TV, and it is already playing with the correct subtitles and sound; the next episode follows by itself.
 
 ## Positioning
 
@@ -40,7 +40,7 @@ A local, private replacement for an abandoned commercial caster (Airflow): it ha
 
 ## Brand Commitments
 
-- Name: Zbor (Romanian for "flight"). Icon: white paper plane on a blue gradient rounded square (`build/icon.png`).
+- Name: Trully (formerly Zbor), after the author's Yorkshire terrier. Icon: the Yorkie's face in profile, from the author's own photo (`build/icon-source.webp`); the same photo, with the aquarium replaced by a TV, is the first-run illustration.
 
 ## Evidence on Hand
 

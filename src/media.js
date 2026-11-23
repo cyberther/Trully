@@ -80,11 +80,24 @@ async function probe(file) {
       codec: video.codec_name, width: video.width, height: video.height,
       pixFmt: video.pix_fmt, profile: video.profile || '', level: video.level || 0,
       interlaced: video.field_order && !['progressive', 'unknown'].includes(video.field_order),
+      ...hdrInfo(video),
     } : null,
     audio,
     subtitles,
     external: await findExternalSubs(file),
   };
+}
+
+// HDR10 / HDR10+ / HLG / Dolby Vision, din metadatele fluxului video.
+function hdrInfo(v) {
+  const side = v.side_data_list || [];
+  const dovi = side.find((s) => /DOVI/i.test(s.side_data_type || ''));
+  const plus = side.some((s) => /HDR10\+|dynamic metadata/i.test(s.side_data_type || ''));
+  let hdr = null;
+  if (v.color_transfer === 'smpte2084') hdr = plus ? 'HDR10+' : 'HDR10';
+  else if (v.color_transfer === 'arib-std-b67') hdr = 'HLG';
+  if (dovi) hdr = 'Dolby Vision';
+  return { hdr, dvProfile: dovi ? dovi.dv_profile : null, transfer: v.color_transfer || null };
 }
 
 async function findExternalSubs(file) {
@@ -101,22 +114,60 @@ async function findExternalSubs(file) {
     });
 }
 
+// ---------- Ce știe televizorul ----------
+//
+// Cast nu spune direct ce codecuri acceptă, așa că ghicim după model. Testat pe BRAVIA (Google TV):
+// HEVC 10-bit HDR10 merge în MKV direct, MP4 direct și în HLS cu segmente TS copiate.
+// setting: 'auto' | 'yes' | 'no' (Setări → „Televizorul știe HEVC, HDR și MKV”).
+function deviceCaps(device, setting = 'auto') {
+  if (setting === 'yes') return { hevc: true, hdr: true, mkv: true, uhd: true };
+  if (setting === 'no') return { hevc: false, hdr: false, mkv: false, uhd: false };
+  const m = `${(device && device.model) || ''} ${(device && device.name) || ''}`;
+  const androidTv = /bravia|google tv|android|shield|philips|tcl|hisense|sharp|xiaomi|mi box|toshiba|skyworth|onn|streamer|nokia|motorola|kiwi|thomson|grundig|jvc/i.test(m);
+  const ultra = /chromecast ultra/i.test(m);
+  return { hevc: androidTv || ultra, hdr: androidTv || ultra, mkv: androidTv, uhd: androidTv || ultra };
+}
+
+// Poate televizorul afișa imaginea așa cum e (fără conversie)?
+function videoPassable(v, opts) {
+  if (!v || v.interlaced) return false;
+  const maxH = opts.uhd ? 2160 : 1080;
+  if (v.height > maxH + 16) return false;
+  if (v.codec === 'h264') {
+    return ['yuv420p', 'yuvj420p'].includes(v.pixFmt) && !/High 10|4:2:2|4:4:4/.test(v.profile) && (!v.level || v.level <= 52);
+  }
+  if (v.codec === 'hevc') {
+    if (!opts.hevc) return false;
+    if (!['yuv420p', 'yuvj420p', 'yuv420p10le'].includes(v.pixFmt)) return false;
+    if (v.hdr && !opts.hdr) return false;
+    // Dolby Vision profil 5 nu are strat HDR10 de rezervă: îl trimitem doar unui televizor cu HDR
+    return true;
+  }
+  return false;
+}
+
 // Poate Chromecast-ul să redea fișierul așa cum e?
 function canDirectPlay(info, audioIndex, opts) {
   if (opts.forceTranscode || !info.video) return info.video ? false : isAudioDirect(info, audioIndex);
   const fmt = info.format; // ex: „mov,mp4,m4a,3gp,3g2,mj2” sau „matroska,webm”
   const ext = path.extname(info.file).toLowerCase();
-  const containerOk = /mp4|mov/.test(fmt) || (ext === '.webm' && fmt.includes('webm'));
-  const extOk = ['.mp4', '.m4v', '.mov', '.webm'].includes(ext);
+  const mp4 = /mp4|mov/.test(fmt) && ['.mp4', '.m4v', '.mov'].includes(ext);
+  const webm = ext === '.webm' && fmt.includes('webm');
+  const mkv = opts.mkv && ext === '.mkv' && fmt.includes('matroska');
   const v = info.video;
-  const videoOk =
-    (v.codec === 'h264' && (v.pixFmt === 'yuv420p' || v.pixFmt === 'yuvj420p') && !/High 10|4:2:2|4:4:4/.test(v.profile)) ||
-    (ext === '.webm' && (v.codec === 'vp8' || v.codec === 'vp9'));
-  const sizeOk = !opts.maxHeight || v.height <= opts.maxHeight;
-  // Redarea directă nu poate alege pista audio: doar prima merge.
-  const a = info.audio[audioIndex] || info.audio[0];
-  const audioOk = !a || ((audioIndex || 0) === 0 && ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(a.codec));
-  return containerOk && extOk && videoOk && sizeOk && audioOk && !v.interlaced;
+  const videoOk = webm ? ['vp8', 'vp9'].includes(v.codec) : videoPassable(v, opts);
+  // Redarea directă folosește pista audio implicită a fișierului.
+  const a = info.audio[audioIndex];
+  const defIdx = (info.audio.find((x) => x.default) || { index: 0 }).index;
+  const okCodecs = ['aac', 'mp3', 'opus', 'vorbis', 'flac', ...(opts.mkv ? ['ac3', 'eac3'] : [])];
+  const audioOk = !a || (audioIndex === defIdx && okCodecs.includes(a.codec));
+  return (mp4 || webm || mkv) && videoOk && audioOk;
+}
+
+// HDR (PQ / HLG) → SDR, ca imaginea convertită să nu iasă spălată.
+function hdrToSdr(fmtOut = 'yuv420p') {
+  return 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,' +
+    `zscale=t=bt709:m=bt709:r=tv,format=${fmtOut}`;
 }
 
 function isAudioDirect(info) {
@@ -166,7 +217,8 @@ function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSub
     } else {
       const scale = `scale=-2:'min(${maxHeight || 1080},ih)'`;
       const pre = info.video.interlaced ? 'yadif=0:-1:1,' : '';
-      const fmt = encoder === 'h264_qsv' ? 'format=nv12' : 'format=yuv420p';
+      const outFmt = encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
+      const fmt = info.video.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`;
       if (burnSubtitle != null) {
         args.push('-filter_complex', `[0:v:0][0:s:${burnSubtitle}]overlay=eof_action=pass,${pre}${scale},${fmt}[v]`, '-map', '[v]');
       } else {
@@ -269,7 +321,9 @@ class HlsSession {
     const scale = `scale=-2:'min(${this.maxHeight},ih)':flags=bicubic`;
     const pre = [];
     if (v && v.interlaced) pre.push('yadif=0:-1:1');
-    const vf = [...pre, scale, this.encoder === 'h264_qsv' ? 'format=nv12' : 'format=yuv420p'].join(',');
+    const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
+    // HDR convertit în H.264 SDR: fără tone mapping, imaginea iese spălată
+    const vf = [...pre, scale, v && v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`].join(',');
 
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y'];
     if (start > 0) args.push('-ss', String(start));
@@ -337,9 +391,8 @@ class HlsSession {
 function canCopyVideo(info, opts) {
   const v = info.video;
   if (!v || opts.copyVideo === false || opts.forceTranscode) return false;
-  return v.codec === 'h264' && ['yuv420p', 'yuvj420p'].includes(v.pixFmt) &&
-    !/High 10|4:2:2|4:4:4/.test(v.profile) && !v.interlaced &&
-    v.height <= (opts.maxHeight || 1080) && (!v.level || v.level <= 52);
+  // H.264, sau HEVC (și HDR) când televizorul le știe; HLS cu segmente TS le duce pe amândouă.
+  return videoPassable(v, opts);
 }
 
 const kfCache = new Map();
@@ -534,17 +587,19 @@ async function embeddedToVtt(file, subIndex, outPath) {
 // Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată).
 let thumbActive = 0;
 const thumbWaiting = [];
-function thumbnail(file, t, width = 320) {
+function thumbnail(file, t, width = 320, hdr = false) {
   return new Promise((resolve, reject) => {
-    const go = () => { thumbActive++; thumbnailNow(file, t, width).then(resolve, reject).finally(() => { thumbActive--; const n = thumbWaiting.shift(); if (n) n(); }); };
+    const go = () => { thumbActive++; thumbnailNow(file, t, width, hdr).then(resolve, reject).finally(() => { thumbActive--; const n = thumbWaiting.shift(); if (n) n(); }); };
     if (thumbActive < 3) go(); else thumbWaiting.push(go);
   });
 }
 
-function thumbnailNow(file, t, width) {
+function thumbnailNow(file, t, width, hdr) {
   return new Promise((resolve, reject) => {
+    // cadrele din filmele HDR trec prin tone mapping, altfel ies spălate
+    const vf = `scale=${width}:-2:flags=bicubic,` + (hdr ? hdrToSdr('yuvj420p') : 'format=yuvj420p');
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-ss', String(Math.max(0, t)), '-i', file,
-      '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${width}:-2:flags=bicubic,format=yuvj420p`, '-q:v', width > 400 ? '4' : '6',
+      '-map', '0:v:0', '-frames:v', '1', '-vf', vf, '-q:v', width > 400 ? '4' : '6',
       '-f', 'image2pipe', '-c:v', 'mjpeg', '-'];
     const proc = spawn(FFMPEG, args, { windowsHide: true });
     const chunks = [];
@@ -579,5 +634,5 @@ module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, canDirectPlay, contentTypeFor, detectEncoder,
   HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt,
-  AUDIO_SYSTEMS, surroundPlan, prepareSurround, embeddedToVtt, shiftVtt, decodeText, thumbnail,
+  AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, shiftVtt, decodeText, thumbnail,
 };

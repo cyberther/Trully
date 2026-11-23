@@ -1,4 +1,4 @@
-// Procesul principal Zbor: leagă descoperirea, serverul media, transcodarea și controlul Cast.
+// Procesul principal Trully: leagă descoperirea, serverul media, transcodarea și controlul Cast.
 const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -13,7 +13,7 @@ const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library } = require('./library');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
-if (process.env.ZBOR_USERDATA && !app.isPackaged) app.setPath('userData', process.env.ZBOR_USERDATA);
+if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', process.env.TRULLY_USERDATA);
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
@@ -24,7 +24,7 @@ const secret = {
   encrypt: (s) => (safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(s).toString('base64') : 'raw:' + s),
   decrypt: (s) => (s.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(s.slice(4), 'base64')) : s.slice(4)),
 };
-const TMP = path.join(os.tmpdir(), 'zbor');
+const TMP = path.join(os.tmpdir(), 'trully');
 const queue = []; // { file, name }
 const infoCache = new Map();
 
@@ -48,14 +48,14 @@ const cur = {
 let wakeLock = null;
 
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
-const log = (msg) => { console.log('[zbor]', msg); send('log', String(msg)); };
+const log = (msg) => { console.log('[trully]', msg); send('log', String(msg)); };
 
 // ---------- Fereastra ----------
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 940, minHeight: 620,
-    backgroundColor: '#0B0B0F', title: 'Zbor', autoHideMenuBar: true,
+    backgroundColor: '#0B0B0F', title: 'Trully', autoHideMenuBar: true,
     // bară de titlu proprie; butoanele de fereastră rămân cele native ale Windows
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0B0B0F', symbolColor: '#BDB7AE', height: 52 },
@@ -63,15 +63,15 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  // Doar pentru dezvoltare: ZBOR_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
-  // ZBOR_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
-  if (process.env.ZBOR_SNAPSHOTS && !app.isPackaged) {
+  // Doar pentru dezvoltare: TRULLY_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
+  // TRULLY_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
+  if (process.env.TRULLY_SNAPSHOTS && !app.isPackaged) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
-      for (const s of JSON.parse(process.env.ZBOR_SNAPSHOTS)) {
+      for (const s of JSON.parse(process.env.TRULLY_SNAPSHOTS)) {
         if (s.size) win.setContentSize(s.size[0], s.size[1]);
         if (s.js) {
-          const v = await win.webContents.executeJavaScript(s.js).catch((e) => console.log('[zbor] js:', e.message));
-          if (v != null) console.log('[zbor] js =>', typeof v === 'string' ? v : JSON.stringify(v));
+          const v = await win.webContents.executeJavaScript(s.js).catch((e) => console.log('[trully] js:', e.message));
+          if (v != null) console.log('[trully] js =>', typeof v === 'string' ? v : JSON.stringify(v));
         }
         await new Promise((r) => setTimeout(r, s.wait || 1500));
         fs.writeFileSync(s.file, (await win.webContents.capturePage()).toPNG());
@@ -79,12 +79,12 @@ function createWindow() {
       app.exit(0);
     }, 4000));
   }
-  if (process.env.ZBOR_SNAPSHOT && !app.isPackaged) {
+  if (process.env.TRULLY_SNAPSHOT && !app.isPackaged) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
-      if (process.env.ZBOR_SNAPSHOT_JS) { await win.webContents.executeJavaScript(process.env.ZBOR_SNAPSHOT_JS); await new Promise((r) => setTimeout(r, 1500)); }
+      if (process.env.TRULLY_SNAPSHOT_JS) { await win.webContents.executeJavaScript(process.env.TRULLY_SNAPSHOT_JS); await new Promise((r) => setTimeout(r, 1500)); }
       const img = await win.webContents.capturePage();
-      fs.writeFileSync(process.env.ZBOR_SNAPSHOT, img.toPNG());
-      console.log('[zbor] televizoare găsite:', JSON.stringify(discovery.list()));
+      fs.writeFileSync(process.env.TRULLY_SNAPSHOT, img.toPNG());
+      console.log('[trully] televizoare găsite:', JSON.stringify(discovery.list()));
       app.exit(0);
     }, 6000));
   }
@@ -97,6 +97,7 @@ app.on('second-instance', (_e, argv) => {
 });
 
 app.whenReady().then(async () => {
+  migrateFromZbor();
   store = new Store(app.getPath('userData'));
   library = new Library(store);
   fillDurations();
@@ -109,11 +110,26 @@ app.whenReady().then(async () => {
   discovery.start();
   media.detectEncoder().then((e) => { log('encoder video: ' + e); send('encoder', e); });
   createWindow();
-  if (process.env.ZBOR_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
-  // fișiere deschise cu „Deschide cu Zbor”
+  if (process.env.TRULLY_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
+  // fișiere deschise cu „Deschide cu Trully”
   const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => fs.existsSync(a));
   if (args.length) win.webContents.once('did-finish-load', () => addToLibrary(args));
 });
+
+// Aplicația se numea „Zbor”: la prima pornire ca Trully preluăm setările, biblioteca și OCR-ul vechi.
+function migrateFromZbor() {
+  const dst = app.getPath('userData');
+  const src = path.join(app.getPath('appData'), 'Zbor');
+  try {
+    if (fs.existsSync(path.join(dst, 'trully.json')) || !fs.existsSync(path.join(src, 'zbor.json'))) return;
+    fs.mkdirSync(dst, { recursive: true });
+    fs.copyFileSync(path.join(src, 'zbor.json'), path.join(dst, 'trully.json'));
+    for (const d of ['ocr', 'keyframes', 'subtitles']) {
+      if (fs.existsSync(path.join(src, d))) fs.cpSync(path.join(src, d), path.join(dst, d), { recursive: true });
+    }
+    console.log('[trully] am preluat datele din Zbor');
+  } catch (e) { console.log('[trully] preluarea datelor din Zbor a eșuat:', e.message); }
+}
 
 app.on('window-all-closed', async () => {
   await stopPlayback(true).catch(() => {});
@@ -325,7 +341,12 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const chosen = choices.find((c) => c.id === subtitle) || choices[0];
     const burn = chosen.kind === 'image' ? chosen.index : null;
 
-    const settings = store.settings;
+    // setările plus ce știe televizorul ales (HEVC, HDR, MKV, 4K)
+    const settings = { ...store.settings, ...media.deviceCaps(discovery.get(deviceId), store.settings.tvCaps) };
+    if (info.video && info.video.hdr) {
+      log(`imagine ${info.video.hdr} (${info.video.codec}, ${info.video.width}x${info.video.height}): ` +
+        (media.videoPassable(info.video, settings) ? 'merge direct pe televizor' : 'se convertește în SDR'));
+    }
     // Sunet surround spre soundbar / receiver (Dolby), dacă e ales în setări.
     const surround = noDirect ? null : media.surroundPlan(info, audioIndex, burn, settings);
     let playFile = q.file;
@@ -398,7 +419,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       contentType: direct ? item.contentType : 'application/x-mpegurl',
       streamType: 'BUFFERED',
       duration: info.duration || undefined,
-      metadata: { type: 0, metadataType: 0, title: path.basename(q.file, path.extname(q.file)), subtitle: 'Zbor' },
+      metadata: { type: 0, metadataType: 0, title: path.basename(q.file, path.extname(q.file)), subtitle: 'Trully' },
       tracks,
       textTrackStyle: textTrackStyle(),
     };
@@ -594,6 +615,10 @@ ipcMain.handle('library:watched', (_e, { files, watched }) => {
 });
 ipcMain.handle('library:reveal', (_e, file) => shell.showItemInFolder(file));
 ipcMain.handle('play:file', (_e, opts) => playFile(opts));
+ipcMain.handle('tv:caps', () => {
+  const d = discovery.get(store.settings.lastDevice) || discovery.list()[0];
+  return d ? { name: d.name, ...media.deviceCaps(d, store.settings.tvCaps) } : null;
+});
 
 // Ce sunet și ce subtitrare va avea un fișier, spus pe înțeles (pentru cartonul de pe Acasă).
 const LANG_RO = { rum: 'română', ron: 'română', ro: 'română', eng: 'engleză', en: 'engleză', fre: 'franceză', fra: 'franceză', ger: 'germană', deu: 'germană', spa: 'spaniolă', ita: 'italiană', hun: 'maghiară' };
@@ -602,21 +627,29 @@ ipcMain.handle('media:summary', async (_e, file) => {
   let info;
   try { info = await getInfo(file); } catch (_) { return null; }
   const out = [];
+  const opts = { ...store.settings, ...media.deviceCaps(discovery.get(store.settings.lastDevice), store.settings.tvCaps) };
+  // imaginea: rezoluție și HDR, și dacă HDR-ul ajunge pe televizor
+  const v = info.video;
+  if (v) {
+    const res = v.height >= 1700 ? '4K' : v.height >= 1000 ? '1080p' : v.height >= 700 ? '720p' : `${v.height}p`;
+    if (v.hdr) out.push({ icon: 'hdr', text: media.videoPassable(v, opts) ? `${res} ${v.hdr}` : `${res} ${v.hdr} → SDR` });
+    else if (v.height >= 1700) out.push({ icon: 'hdr', text: res });
+  }
   const aud = (info.audio.find((a) => a.default) || info.audio[0]);
   if (aud) {
     const ch = aud.channels >= 8 ? '7.1' : aud.channels >= 6 ? '5.1' : aud.channels === 1 ? 'mono' : 'stereo';
-    const plan = media.surroundPlan(info, aud.index, null, store.settings);
+    const plan = media.surroundPlan(info, aud.index, null, opts);
     const name = CODEC[aud.codec] || aud.codec.toUpperCase();
-    if (plan && plan.kind === 'direct') out.push(`${name} ${ch} spre soundbar`);
-    else if (plan) out.push(`${name} ${ch} → ${plan.target === 'eac3' ? 'Dolby Digital Plus' : 'Dolby Digital'}`);
-    else out.push(aud.channels > 2 ? `${name} ${ch}, redat stereo` : `Sunet ${ch}`);
+    let text;
+    if (plan && plan.kind === 'direct') text = `${name} ${ch} spre soundbar`;
+    else if (plan) text = `${name} ${ch} → ${plan.target === 'eac3' ? 'Dolby Digital Plus' : 'Dolby Digital'}`;
+    else text = aud.channels > 2 ? `${name} ${ch}, redat stereo` : `Sunet ${ch}`;
+    out.push({ icon: 'sound', text });
   }
   const ext = info.external.map((s) => LANG_RO[(s.language || '').toLowerCase()] || null);
   const emb = info.subtitles.filter((s) => s.text || s.image).map((s) => LANG_RO[(s.language || '').toLowerCase()] || null);
   const langs = [...new Set([...ext, ...emb].filter(Boolean))];
-  if (langs.length) out.push(`Subtitrare ${langs.slice(0, 2).join(', ')}`);
-  else if (ext.length || emb.length) out.push('Are subtitrare');
-  else out.push('Fără subtitrare');
+  out.push({ icon: 'cc', text: langs.length ? `Subtitrare ${langs.slice(0, 2).join(', ')}` : ext.length || emb.length ? 'Are subtitrare' : 'Fără subtitrare' });
   return out;
 });
 
@@ -632,10 +665,12 @@ ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
   if (!fs.existsSync(out)) {
     if (!frameJobs.has(out)) {
       // dacă poziția cerută e după sfârșitul fișierului (durată estimată greșit), luăm un cadru din interior
-      const grab = () => media.thumbnail(file, at, width).catch(async () => {
-        const real = (await getInfo(file)).duration || 0;
-        return media.thumbnail(file, Math.min(at, real * 0.4), width);
-      });
+      const grab = async () => {
+        const inf = await getInfo(file).catch(() => null);
+        const hdr = !!(inf && inf.video && inf.video.hdr);
+        return media.thumbnail(file, at, width, hdr).catch(() =>
+          media.thumbnail(file, Math.min(at, ((inf && inf.duration) || 0) * 0.4), width, hdr));
+      };
       frameJobs.set(out, grab().then(async (jpg) => {
         await fs.promises.mkdir(path.dirname(out), { recursive: true });
         await fs.promises.writeFile(out, jpg);
@@ -758,7 +793,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem'];
+const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   return publicSettings(store.setSettings(clean));
@@ -773,7 +808,7 @@ ipcMain.handle('thumb', async (_e, t) => {
   if (!cur.info || !cur.info.video) return null;
   const key = cur.info.file + '|' + t;
   if (!thumbCache.has(key)) {
-    const jpg = await media.thumbnail(cur.info.file, t);
+    const jpg = await media.thumbnail(cur.info.file, t, 320, !!(cur.info.video && cur.info.video.hdr));
     thumbCache.set(key, 'data:image/jpeg;base64,' + jpg.toString('base64'));
     if (thumbCache.size > 400) thumbCache.delete(thumbCache.keys().next().value);
   }

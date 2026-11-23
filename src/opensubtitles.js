@@ -41,7 +41,7 @@ class OpenSubtitles {
   constructor(store, secret, version) {
     this.store = store;
     this.secret = secret;
-    this.userAgent = `Zbor v${version}`;
+    this.userAgent = `Trully v${version}`;
   }
 
   get apiKey() { return (this.store.settings.osApiKey || '').trim(); }
@@ -153,7 +153,7 @@ function friendly(status, msg) {
   return 'OpenSubtitles: ' + msg;
 }
 
-// Salvează lângă film (ca Zbor să o găsească singur data viitoare); dacă nu se poate, în folderul aplicației.
+// Salvează lângă film (ca Trully să o găsească singur data viitoare); dacă nu se poate, în folderul aplicației.
 async function saveNextToVideo(videoFile, language, ext, buffer, fallbackDir) {
   const base = path.basename(videoFile, path.extname(videoFile));
   const tryDirs = [path.dirname(videoFile), fallbackDir];

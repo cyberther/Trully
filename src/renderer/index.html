@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'">
-  <title>Zbor</title>
+  <title>Trully</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -36,12 +36,13 @@
       <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="18" cy="12" r="1.6" fill="currentColor"/></symbol>
       <symbol id="i-restart" viewBox="0 0 24 24"><path d="M5 5v5h5M5.6 9.5A7.5 7.5 0 1 1 6 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
       <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h11M9 12h11M9 17h11" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="5" cy="7" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="17" r="1.2" fill="currentColor"/></symbol>
+      <symbol id="i-hdr" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
     </defs>
   </svg>
 
   <header class="titlebar">
-    <div class="brand"><img src="icon.png" alt=""><span>Zbor</span></div>
+    <div class="brand"><img src="icon.png" alt=""><span>Trully</span></div>
     <nav class="tabs" role="tablist" aria-label="Secțiuni">
       <button role="tab" class="tab" data-view="home" aria-selected="true">Acasă</button>
       <button role="tab" class="tab" data-view="library" aria-selected="false">Bibliotecă</button>
@@ -71,16 +72,16 @@
     <!-- ACASĂ -->
     <section id="view-home" class="view">
       <div id="homeEmpty" class="empty" hidden>
-        <div class="empty-art"><img src="icon.png" alt=""></div>
+        <img class="empty-scene" src="art/tv-scene.jpg" alt="Un Yorkie stă pe canapea și se uită la televizor">
         <h1>Filmele tale, pe televizor</h1>
-        <p>Adaugă folderul cu filme sau seriale. Zbor le recunoaște singur, ține minte unde ai rămas și pornește episodul următor fără să mai vii la calculator.</p>
+        <p>Adaugă folderul cu filme sau seriale. Trully le recunoaște singur, ține minte unde ai rămas și pornește episodul următor fără să mai vii la calculator.</p>
         <div class="row-actions">
           <button class="btn primary" data-pick="folder"><svg class="ic"><use href="#i-folder"/></svg>Alege un folder</button>
           <button class="btn" data-pick="files"><svg class="ic"><use href="#i-file"/></svg>Alege fișiere</button>
         </div>
         <ol class="first-steps">
           <li id="stepTv"><span class="step-dot"></span><span><b>Televizorul.</b> <span id="stepTvText">Caut în rețea un televizor cu Google Cast…</span></span></li>
-          <li><span class="step-dot"></span><span><b>Prima redare.</b> Windows te întreabă dacă Zbor poate folosi rețeaua: alege <i>Rețele private</i>, altfel televizorul nu poate citi filmul.</span></li>
+          <li><span class="step-dot"></span><span><b>Prima redare.</b> Windows te întreabă dacă Trully poate folosi rețeaua: alege <i>Rețele private</i>, altfel televizorul nu poate citi filmul.</span></li>
         </ol>
       </div>
 
@@ -219,12 +220,19 @@
       </section>
       <section>
         <h3>Imagine</h3>
-        <label class="field"><span>Calitate maximă</span>
+        <label class="field"><span>Calitate maximă la conversie</span>
           <select id="sMaxHeight">
             <option value="2160">4K (Chromecast Ultra, Google TV)</option>
             <option value="1080">1080p</option>
             <option value="720">720p, pentru Wi-Fi slab</option>
           </select></label>
+        <label class="field"><span>Televizorul știe HEVC, HDR și MKV</span>
+          <select id="sTvCaps">
+            <option value="auto">Automat, după model</option>
+            <option value="yes">Da (Google TV, Android TV, Chromecast Ultra)</option>
+            <option value="no">Nu (Chromecast mai vechi)</option>
+          </select></label>
+        <p class="hint" id="sTvCapsHint"></p>
         <label class="switch"><input type="checkbox" id="sCopy"><span>Nu re-encoda imaginea H.264 când nu e nevoie</span></label>
         <label class="switch"><input type="checkbox" id="sForce"><span>Convertește mereu (dacă un fișier nu pornește)</span></label>
         <p class="hint">Encoder video: <b id="sEncoder">se verifică…</b></p>
@@ -237,7 +245,7 @@
       </section>
       <section>
         <h3>OpenSubtitles</h3>
-        <p class="hint">Pentru căutarea subtitrărilor ai nevoie de o cheie gratuită: îți faci cont pe opensubtitles.com, apoi <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Zbor” și copiezi cheia.</p>
+        <p class="hint">Pentru căutarea subtitrărilor ai nevoie de o cheie gratuită: îți faci cont pe opensubtitles.com, apoi <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Trully” și copiezi cheia.</p>
         <label class="field"><span>Cheie API</span><input id="osKey" type="password" autocomplete="off" spellcheck="false" placeholder="Lipește cheia aici"></label>
         <label class="field"><span>Limbi preferate</span><input id="osLangs" spellcheck="false" placeholder="ro,en"></label>
         <div id="osLoggedOut">

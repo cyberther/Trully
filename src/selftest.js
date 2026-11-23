@@ -1,8 +1,8 @@
-// Doar pentru dezvoltare (ZBOR_SELFTEST=<json>, aplicație nepachetată): rulează un scenariu
+// Doar pentru dezvoltare (TRULLY_SELFTEST=<json>, aplicație nepachetată): rulează un scenariu
 // pe un televizor real, prin aceleași funcții ca interfața, și scrie ce se întâmplă.
 // cfg: { device, files: [...], scenario: 'basic' | 'surround', watch }
 module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMain, app }) {
-  const cfg = JSON.parse(process.env.ZBOR_SELFTEST);
+  const cfg = JSON.parse(process.env.TRULLY_SELFTEST);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const invoke = (ch, arg) => ipcMain._invokeHandlers.get(ch)({ sender: null }, arg);
   const t0 = Date.now();
