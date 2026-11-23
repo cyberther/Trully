@@ -167,11 +167,17 @@ function renderHero() {
   const st = state.status;
   const d = currentDevice();
   let e, mode;
-  if (np && np.entry) { e = np.entry; mode = 'live'; }
+  // filmul abia ales, cât se pregătește (înainte să ajungă pe televizor)
+  const starting = st.state === 'LOADING' && st.file && (!np || np.file !== st.file) ? entryFor(st.file) : null;
+  // filmul ales din listă rămâne în față până alegi altul (cel care rulează se vede jos și pe card)
+  const picked = state.heroFile && !(np && np.file === state.heroFile) ? entryFor(state.heroFile) : null;
+  if (starting) { e = starting; mode = 'starting'; }
+  else if (picked) { e = picked; mode = picked.position ? 'resume' : 'pick'; }
+  else if (np && np.entry) { e = np.entry; mode = 'live'; }
   else if (state.library.continue) { e = state.library.continue; mode = e.reason; }
   else { hero.hidden = true; return; }
   hero.hidden = false;
-  hero.classList.toggle('live', mode === 'live');
+  hero.classList.toggle('live', mode === 'live' || mode === 'starting');
 
   $('heroTitle').textContent = titleOf(e);
   const sub = $('heroSub');
@@ -187,7 +193,10 @@ function renderHero() {
   meta.innerHTML = '';
   const add = (html) => { const s = h('span'); s.innerHTML = html; meta.appendChild(s); };
   const sep = () => meta.appendChild(document.createTextNode('  ·  '));
-  if (mode === 'live') {
+  if (mode === 'starting') {
+    add(tr("Pornește pe <b>{}</b>", esc((d && d.name) || tr("televizor"))));
+    if (st.message) { sep(); add(esc(st.message)); }
+  } else if (mode === 'live') {
     const label = { PLAYING: tr("În redare"), PAUSED: tr("Pe pauză"), BUFFERING: tr("Se încarcă"), LOADING: tr("Pornește") }[st.state] || tr("Pe televizor");
     add(tr("{} pe <b>{}</b>", label, esc(np.device || (d && d.name) || 'televizor'))); sep();
     add(tr("<b>{}</b> din {}", fmt(pos), fmt(total)));
@@ -197,13 +206,22 @@ function renderHero() {
     if (total) { sep(); add(tr("dacă pornești acum, se termină la <b>{}</b>", clock(left))); }
   } else {
     if (total) { add(dur(total)); sep(); add(tr("dacă pornești acum, se termină la <b>{}</b>", clock(total))); }
-    else add(mode === 'next' ? tr("Episodul următor") : tr("Primul din bibliotecă"));
+    else if (mode !== 'pick') add(mode === 'next' ? tr("Episodul următor") : tr("Primul din bibliotecă"));
+  }
+  if (picked && np && np.entry && mode !== 'starting') {
+    if (meta.childNodes.length) sep();
+    add(tr("pe televizor rulează <b>{}</b>", esc(titleOf(np.entry))));
   }
 
   const prim = $('heroPrimary');
   const pl = prim.querySelector('span');
   const useEl = prim.querySelector('use');
-  if (mode === 'live') {
+  prim.disabled = mode === 'starting';
+  if (mode === 'starting') {
+    pl.textContent = tr("Pornește pe televizor…");
+    useEl.setAttribute('href', '#i-play');
+    prim.onclick = null;
+  } else if (mode === 'live') {
     const playing = ['PLAYING', 'BUFFERING'].includes(st.state);
     pl.textContent = playing ? tr("Pauză") : tr("Continuă");
     useEl.setAttribute('href', playing ? '#i-pause' : '#i-play');
@@ -241,6 +259,8 @@ function renderHero() {
     img.addEventListener('load', () => glowFrom(img), { once: true });
   }
 }
+const entryFor = (file) => (state.library.movies || []).find((m) => m.file === file)
+  || (state.library.series || []).flatMap((s) => s.episodes).find((ep) => ep.file === file) || null;
 const seriesKeyOf = (e) => {
   const s = state.library.series.find((x) => x.episodes.some((ep) => ep.file === e.file));
   return s ? s.key : null;
@@ -284,7 +304,10 @@ function seriesTile(s) {
     [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', s.episodes.map((e) => e.file))],
   ]);
   const done = s.watchedCount === s.episodes.length;
-  const badge = h('span', 'badge' + (done ? ' done' : ''), done ? tr("Văzut tot") : s.next ? s.next.code : '');
+  const live = state.np && s.episodes.find((ep) => ep.file === state.np.file);
+  b.classList.toggle('playing', !!live);
+  const badge = live ? h('span', 'badge live', tr("Rulează pe TV · {}", live.code))
+    : h('span', 'badge' + (done ? ' done' : ''), done ? tr("Văzut tot") : s.next ? s.next.code : '');
   if (badge.textContent) f.appendChild(badge);
   const p = h('div', 'progress');
   const pi = h('i');
@@ -309,7 +332,10 @@ function movieTile(m) {
     [tr("Arată în folder"), () => api.invoke('library:reveal', m.file)],
     [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', [m.file])],
   ]);
-  if (m.watched) f.appendChild(h('span', 'badge done', tr("Văzut")));
+  const playing = !!(state.np && state.np.file === m.file);
+  if (playing) f.appendChild(h('span', 'badge live', tr("Rulează pe TV")));
+  else if (m.watched) f.appendChild(h('span', 'badge done', tr("Văzut")));
+  b.classList.toggle('playing', playing);
   if (m.position && m.duration) {
     const p = h('div', 'progress'); const pi = h('i'); pi.style.width = `${(m.position / m.duration) * 100}%`; p.appendChild(pi); f.appendChild(p);
   }
@@ -317,12 +343,21 @@ function movieTile(m) {
   b.append(h('div', 't-sub', [m.year, m.position ? tr("rămas la {}", fmt(m.position)) : dur(m.duration)].filter(Boolean).join(' · ')));
   b.dataset.movie = m.file;
   b.setAttribute('aria-label', m.title);
-  // Clic pe film îl pornește (de unde a rămas); filmul care rulează deja nu se reîncarcă.
-  b.onclick = () => {
-    if (state.np && state.np.file === m.file) return;
-    playFile(m.file);
-  };
+  // Clic: filmul vine în față (sus), de unde îl pornești. Dublu-clic: pornește direct.
+  b.setAttribute('aria-pressed', String(heroShows(m.file)));
+  b.onclick = () => pickMovie(m.file);
+  b.ondblclick = () => { if (!playing) playFile(m.file); };
   return b;
+}
+
+// Ce film arată partea de sus: cel ales din listă, altfel cel care rulează.
+const heroShows = (file) => (state.heroFile || (state.np && state.np.file)) === file;
+
+function pickMovie(file) {
+  state.heroFile = state.np && state.np.file === file ? null : file;
+  if (state.view !== 'home') go('home');
+  else renderHome();
+  $('views').scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
 // ---------- meniu contextual ----------
@@ -473,7 +508,9 @@ function renderPlayer() {
   $('quickStereoBtn').hidden = !loading || !st.canStartStereo;
   document.body.classList.toggle('has-player', show);
   if (!show) return;
-  const e = np && np.entry;
+  // cât se pregătește alt film, bara arată deja filmul nou
+  const startingFile = loading && st.file && (!np || np.file !== st.file) ? st.file : null;
+  const e = startingFile ? entryFor(startingFile) : np && np.entry;
   $('npTitle').textContent = e ? (e.kind === 'episode' ? `${e.series} · ${e.code}` : e.title) : (st.title || '');
   const stEl = $('npState');
   const busy = loading || st.state === 'BUFFERING';
@@ -483,10 +520,13 @@ function renderPlayer() {
   else if (np) {
     const where = np.device ? tr("pe {}", np.device) : '';
     const what = { PLAYING: tr("În redare"), PAUSED: tr("Pe pauză"), BUFFERING: tr("Se încarcă"), IDLE: tr("Oprit") }[st.state] || '';
-    stEl.textContent = [`${what} ${where}`.trim(), state.dolbyProgress || MODE[np.mode]].filter(Boolean).join(' · ');
+    const tor = state.torrent && state.torrent.name === np.name && !state.torrent.done
+      ? tr("torrent {}% · ↓ {} MB/s · {} surse", Math.floor(state.torrent.progress * 100), mb(state.torrent.down), state.torrent.peers) : null;
+    stEl.textContent = [`${what} ${where}`.trim(), tor || state.dolbyProgress || MODE[np.mode]].filter(Boolean).join(' · ');
   }
   const img = $('npImg');
-  if (np && img.dataset.want !== `${np.file}|null`) loadFrame(img, np.file, null, 320);
+  const imgFile = startingFile || (np && np.file);
+  if (imgFile && img.dataset.want !== `${imgFile}|null`) loadFrame(img, imgFile, null, 320);
   const playing = ['PLAYING', 'BUFFERING'].includes(st.state);
   $('playIcon').setAttribute('href', playing ? '#i-pause' : '#i-play');
   $('prevBtn').disabled = !np || np.index <= 0;
@@ -756,10 +796,119 @@ document.addEventListener('dragleave', (e) => { e.preventDefault(); if (--dragDe
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', async (e) => {
   e.preventDefault(); dragDepth = 0; $('dropOverlay').hidden = true;
-  const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+  let paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+  const torrentFile = paths.find((p) => /\.torrent$/i.test(p));
+  if (torrentFile) openTorrentDialog(torrentFile);
+  paths = paths.filter((p) => !/\.torrent$/i.test(p));
   if (!paths.length) return;
   const n = await api.invoke('library:add', paths);
   toast(n ? tr("Am adăugat în bibliotecă.") : tr("Era deja în bibliotecă."), 'info', 3000);
+});
+
+// ---------- torrent ----------
+const mb = (n) => (n / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 });
+const size = (n) => (n >= 1e9 ? tr("{} GB", (n / 1e9).toLocaleString(undefined, { maximumFractionDigits: 1 })) : tr("{} MB", Math.round(n / 1e6)));
+let tOpened = null; // { infoHash, name, files }
+
+function openTorrentDialog(source) {
+  closePops();
+  $('tErr').textContent = '';
+  if (source) $('tSource').value = source;
+  if (!$('tDialog').open) $('tDialog').showModal();
+  api.invoke('torrent:list').then(renderTorrentList).catch(() => {});
+  if (source) openTorrentSource();
+  else $('tSource').focus();
+}
+
+async function openTorrentSource() {
+  const source = $('tSource').value.trim();
+  if (!source) { $('tErr').textContent = tr("Lipește un link magnet sau alege un fișier .torrent."); return; }
+  const button = $('tOpen');
+  button.disabled = true;
+  button.textContent = tr("Caut surse…");
+  $('tErr').textContent = '';
+  $('tFound').hidden = true;
+  try {
+    tOpened = await api.invoke('torrent:open', source);
+    $('tName').textContent = tOpened.name;
+    const sel = $('tFileSel');
+    sel.innerHTML = '';
+    for (const f of tOpened.files) {
+      const o = document.createElement('option');
+      o.value = f.index;
+      o.textContent = `${f.name} · ${size(f.length)}`;
+      sel.appendChild(o);
+    }
+    $('tFileField').hidden = tOpened.files.length < 2;
+    const d = currentDevice();
+    $('tPlayLabel').textContent = d ? tr("Pornește pe {}", d.name) : tr("Pornește pe televizor");
+    $('tFound').hidden = false;
+    $('tPlay').focus();
+  } catch (e) {
+    $('tErr').textContent = cleanErr(e);
+  } finally {
+    button.disabled = false;
+    button.textContent = tr("Deschide");
+  }
+}
+
+$('torrentBtn').onclick = () => openTorrentDialog();
+$('tFile').onclick = async () => {
+  const p = await api.invoke('torrent:pick');
+  if (p) { $('tSource').value = p; openTorrentSource(); }
+};
+$('tForm').onsubmit = async (event) => {
+  const action = event.submitter?.value;
+  if (action === 'close') return;
+  event.preventDefault();
+  if (action === 'play') {
+    const d = currentDevice();
+    if (!d) { $('tErr').textContent = tr("Alege mai întâi televizorul, din colțul de sus."); return; }
+    if (!tOpened) return;
+    $('tDialog').close();
+    api.invoke('torrent:play', { infoHash: tOpened.infoHash, index: +$('tFileSel').value, deviceId: d.id })
+      .catch((e) => toast(cleanErr(e), 'err'));
+    return;
+  }
+  openTorrentSource();
+};
+
+function renderTorrentList(list) {
+  state.torrents = list || [];
+  const ul = $('tList');
+  ul.innerHTML = '';
+  const active = state.torrents.filter((t) => t.selected >= 0);
+  $('tListWrap').hidden = !active.length;
+  for (const t of active) {
+    const li = h('li');
+    li.append(h('span', 't-title', t.name));
+    const pct = Math.floor(t.progress * 100);
+    li.append(h('span', 't-meta', tr("{}% · ↓ {} MB/s · {} surse", pct, mb(t.down), t.peers)));
+    const actions = h('div', 'row-actions tight');
+    const stop = h('button', 'btn small', tr("Oprește"));
+    stop.type = 'button';
+    stop.title = tr("Oprește descărcarea; ce s-a descărcat rămâne pe disc");
+    stop.onclick = () => api.invoke('torrent:remove', { infoHash: t.infoHash, deleteFiles: false });
+    const del = h('button', 'btn small', tr("Șterge"));
+    del.type = 'button';
+    del.onclick = () => {
+      if (confirm(tr("Ștergi „{}” de pe disc? Nu se poate anula.", t.name))) api.invoke('torrent:remove', { infoHash: t.infoHash, deleteFiles: true });
+    };
+    actions.append(stop, del);
+    li.append(actions);
+    const bar = h('div', 't-bar'); const bi = h('i'); bi.style.width = pct + '%'; bar.appendChild(bi);
+    li.append(bar);
+    ul.appendChild(li);
+  }
+}
+api.on('torrents', renderTorrentList);
+api.on('torrent', (st) => { state.torrent = st; renderPlayer(); if (st && $('tDialog').open) api.invoke('torrent:list').then(renderTorrentList).catch(() => {}); });
+
+// magnet lipit oriunde (în afara câmpurilor de text)
+document.addEventListener('paste', (e) => {
+  if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
+  if (/^\s*magnet:\?/i.test(text)) { e.preventDefault(); openTorrentDialog(text.trim()); }
 });
 
 // taste
@@ -916,7 +1065,7 @@ api.on('status', (st) => {
   if (st.state === 'IDLE' && !state.np) state.status = { state: 'IDLE' };
   renderPlayer();
   if (prev !== state.status.state) renderDevices();
-  if (state.view === 'home' && state.np) renderHero();
+  if (state.view === 'home' && (state.np || st.state === 'LOADING' || prev === 'LOADING')) renderHero();
 });
 api.on('volume', renderVolume);
 api.on('dolbyProgress', (message) => { state.dolbyProgress = message; renderPlayer(); });

@@ -9,6 +9,7 @@ const { tr, setLanguage } = require('./renderer/i18n');
 const { Discovery } = require('./discovery');
 const { CastSession } = require('./cast');
 const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
+const { TorrentEngine } = require('./torrents');
 const { MediaServer } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
@@ -189,6 +190,7 @@ app.on('window-all-closed', async () => {
   cur.loadAbort?.abort();
   await stopPlayback(true).catch(() => {});
   discovery && discovery.stop();
+  await torrents?.destroy().catch(() => {});
   server && server.stop();
   try {
     fs.rmSync(TMP, { recursive: true, force: true });
@@ -382,12 +384,17 @@ function textTrackStyle() {
 async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', startAt = null, extraSubs = null,
   noDirect = false, quickStereo = false, preparedDolby = null, autoplay = true }) {
   if (cur.loading) {
-    // O pregătire de sunet surround în curs se poate anula; altfel ignorăm cererea.
-    if (!cur.prepareAbort) return;
-    cur.prepareAbort.abort();
-    for (let i = 0; i < 50 && cur.loading; i++) await new Promise((r) => setTimeout(r, 100));
-    if (cur.loading) return;
+    // Alt film se încarcă: îl anulăm și pornim cererea nouă (ultimul clic câștigă).
+    const ticket = cur.playTicket = (cur.playTicket || 0) + 1;
+    (cur.prepareAbort || cur.loadAbort)?.abort();
+    for (let i = 0; i < 250 && cur.loading; i++) await new Promise((r) => setTimeout(r, 100));
+    if (ticket !== cur.playTicket) return; // a venit între timp un clic mai nou
+    if (cur.loading) {
+      send('toast', tr("Televizorul încă încarcă filmul anterior. Încearcă din nou peste câteva secunde."));
+      return;
+    }
   }
+  cur.playTicket = (cur.playTicket || 0) + 1;
   cancelDolbyUpgrade();
   cur.loading = true;
   const attempt = new AbortController();
@@ -407,15 +414,18 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       ? ensureSession(deviceId).then((s) => s.relaunch()).then(() => null, (e) => e)
       : null;
     if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
-    send('status', { state: 'LOADING', title: q.name,
-      message: preparedDolby ? tr("Trec la sunet Dolby…") : undefined });
+    // torrent în descărcare: totul se citește prin serverul local, pe măsură ce sosesc bucățile
+    const streaming = media.isStreaming(q.file);
+    send('status', { state: 'LOADING', title: q.name, file: q.file,
+      message: preparedDolby ? tr("Trec la sunet Dolby…") : streaming ? tr("Descarc începutul filmului din torrent…") : undefined });
     const info = await getInfo(q.file);
     if (audioIndex == null) audioIndex = (info.audio.find((a) => a.default) || { index: 0 }).index;
     const choices = subtitleChoices(info, extraSubs);
 
     // Alegere automată: subtitrare externă, altfel prima pistă text în română, altfel nimic.
     if (subtitle === 'auto') {
-      const embedded = choices.filter((c) => c.kind === 'embedded' || c.kind === 'image' || c.cached);
+      // din torrent nu alegem singuri subtitrări din fișier: extragerea lor ar aștepta tot filmul
+      const embedded = choices.filter((c) => (!streaming && (c.kind === 'embedded' || c.kind === 'image')) || c.cached);
       const romanian = embedded.find((c) => /^(ro|rum|ron)$/i.test(info.subtitles[c.index].language));
       const preferred = embedded.find((c) => info.subtitles[c.index].default || info.subtitles[c.index].forced);
       subtitle = (choices.find((c) => c.kind === 'external') || romanian || preferred || embedded[0] || choices[0]).id;
@@ -443,15 +453,15 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       } else {
         playFile = result.file;
       }
-      send('status', { state: 'LOADING', title: q.name });
+      send('status', { state: 'LOADING', title: q.name, file: q.file });
     }
     const direct = !!surround || (!noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
     let keyframes = null;
-    if (!direct && !quickStereo && burn == null && media.canCopyVideo(info, settings)) {
-      send('status', { state: 'LOADING', title: q.name, message: tr("Pregătesc fișierul…") });
+    if (!direct && !quickStereo && !streaming && burn == null && media.canCopyVideo(info, settings)) {
+      send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc fișierul…") });
       try {
         const kf = await media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
         if (media.CopyHlsSession.usable(kf, info)) keyframes = kf;
@@ -511,7 +521,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
 
     let initialTrack = chosen.trackId;
     if (initialTrack) {
-      send('status', { state: 'LOADING', title: q.name, message: tr("Pregătesc subtitrarea…") });
+      send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc subtitrarea…") });
       let cancellation;
       try {
         const interrupted = new Promise((_, reject) => {
@@ -662,10 +672,11 @@ async function prepareDolbyForPlayback(q, info, audioIndex, burn, plan, settings
     if (job.controller.signal.aborted) return;
     if (cur.dolbyUpgrade === job) send('dolbyProgress', message);
     else if (cur.prepareAbort === attempt && !stereoRequested) {
-      if (percent >= DOLBY_STEREO_START_PERCENT) startStereo();
+      // din torrent, copia Dolby așteaptă tot filmul: pornim imediat în stereo
+      if (percent >= DOLBY_STEREO_START_PERCENT || media.isStreaming(q.file)) startStereo();
       else {
         cur.stereoRequest = startStereo;
-        send('status', { state: 'LOADING', title: q.name, message, canStartStereo: true });
+        send('status', { state: 'LOADING', title: q.name, file: q.file, message, canStartStereo: true });
       }
     }
   };
@@ -706,7 +717,9 @@ function upgradeToDolbyWhenReady(job, token) {
 
 async function prepareSurroundFile(q, info, audioIndex, burn, plan, settings, signal, report) {
   signal.throwIfAborted();
-  const source = await fs.promises.stat(q.file);
+  // un torrent în descărcare se schimbă pe disc: îl identificăm după torrent, nu după dată
+  const source = q.torrent ? { size: q.torrent.length, mtimeMs: q.torrent.infoHash, ctimeMs: q.torrent.index }
+    : await fs.promises.stat(q.file);
   const key = JSON.stringify([1, q.file, source.size, source.mtimeMs, source.ctimeMs,
     audioIndex, plan.target, burn, plan.videoCopy, plan.videoCopy ? null : settings.maxHeight]);
   const dir = surroundCacheFolder();
@@ -1015,6 +1028,107 @@ ipcMain.handle('control', async (_e, { action, value }) => {
     case 'next': if (cur.index + 1 < queue.length) return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 }); return;
     case 'prev': if (cur.index > 0) return play({ index: cur.index - 1, deviceId: cur.deviceId, startAt: 0 }); return;
   }
+});
+
+// ---------- Torrente: redare cât se descarcă ----------
+// Fișierul se salvează în Video\Trully Torrents. Cât nu e complet, FFmpeg și televizorul îl citesc
+// prin serverul local; când e gata, intră în bibliotecă ca orice film.
+
+let torrents = null;
+const torrentFiles = new Map(); // cale fișier -> { infoHash, index, name, length }
+let torrentTimer = null;
+
+function torrentDir() {
+  if (process.env.TRULLY_TORRENTS && !app.isPackaged) return process.env.TRULLY_TORRENTS; // doar pentru teste
+  return path.join(app.getPath('videos'), 'Trully Torrents');
+}
+function torrentEngine() {
+  if (!torrents) torrents = new TorrentEngine({ dir: torrentDir(), log });
+  return torrents;
+}
+
+function startTorrentStats() {
+  if (torrentTimer) return;
+  torrentTimer = setInterval(async () => {
+    if (!torrentFiles.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); return; }
+    for (const [file, t] of torrentFiles) {
+      const st = await torrentEngine().stats(t.infoHash, t.index).catch(() => null);
+      if (!st) { torrentFiles.delete(file); continue; }
+      const current = cur.info && cur.info.file === file;
+      if (current) send('torrent', st);
+      if (st.done && !t.completed) {
+        t.completed = true;
+        log(tr("torrent descărcat complet: {}", t.name));
+        // de acum se citește de pe disc, ca orice fișier
+        media.setInput(file, null);
+        server.removeStream(file);
+        addToLibrary([file]);
+      }
+      // după ce s-a terminat și nu mai rulează, nu mai trimitem bucăți altora
+      if (t.completed && !current) {
+        torrentFiles.delete(file);
+        torrentEngine().remove(t.infoHash).catch((e) => log(e.message));
+        sendTorrentList();
+      }
+    }
+  }, 1500);
+}
+
+async function sendTorrentList() {
+  send('torrents', await torrentEngine().list().catch(() => []));
+}
+
+ipcMain.handle('torrent:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: tr("Alege un fișier .torrent"), properties: ['openFile'],
+    filters: [{ name: 'Torrent', extensions: ['torrent'] }],
+  });
+  return r.canceled ? null : r.filePaths[0];
+});
+
+ipcMain.handle('torrent:open', async (_e, source) => {
+  if (!source || !String(source).trim()) throw new Error(tr("Lipește un link magnet sau alege un fișier .torrent."));
+  try {
+    const t = await torrentEngine().open(source);
+    if (!t.files.length) throw Object.assign(new Error(tr("Torrentul nu conține niciun film.")), { shown: true });
+    sendTorrentList();
+    return t;
+  } catch (e) {
+    if (e.shown) throw e;
+    log(tr("torrent: ") + e.message);
+    throw new Error(e.message === 'timeout'
+      ? tr("Nu am găsit nicio sursă pentru acest torrent într-un minut. Poate nu-l mai trimite nimeni.")
+      : tr("Nu am putut deschide torrentul: ") + e.message);
+  }
+});
+
+ipcMain.handle('torrent:play', async (_e, { infoHash, index, deviceId }) => {
+  const sel = await torrentEngine().select(infoHash, index);
+  if (!sel.done()) {
+    media.setInput(sel.file, server.addStream(sel.file, { length: sel.length, open: sel.open }));
+  }
+  infoCache.delete(sel.file);
+  torrentFiles.set(sel.file, { infoHash, index, name: sel.name, length: sel.length, completed: sel.done() });
+  startTorrentStats();
+  sendTorrentList();
+  queue.length = 0;
+  queue.push({ file: sel.file, name: sel.name, torrent: { infoHash, index, length: sel.length } });
+  return play({ index: 0, deviceId, startAt: null });
+});
+
+ipcMain.handle('torrent:list', () => torrentEngine().list());
+
+ipcMain.handle('torrent:remove', async (_e, { infoHash, deleteFiles }) => {
+  for (const [file, t] of torrentFiles) {
+    if (t.infoHash !== infoHash) continue;
+    if (cur.info && cur.info.file === file) await stopPlayback(false);
+    media.setInput(file, null);
+    server.removeStream(file);
+    torrentFiles.delete(file);
+  }
+  await torrentEngine().remove(infoHash, { deleteFiles });
+  if (deleteFiles) { library.scan(); sendLibrary(true); }
+  sendTorrentList();
 });
 
 // ---------- Telecomanda televizorului (volumul soundbarului) ----------

@@ -88,6 +88,48 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     out(`după „Următorul”: redă ${require('path').basename(getCur().info.file)} | stare ${st && st.playerState}`);
   }
 
+  // Clicuri pe filme ca din bibliotecă: A, apoi B cât rulează A, apoi C și imediat D (C încă se încarcă).
+  async function switching(dev) {
+    const name = () => require('path').basename((getCur().info && getCur().info.file) || '-');
+    const click = (file) => invoke('play:file', { file, deviceId: dev.id });
+    const [a, b, c, d] = cfg.files;
+    await click(a);
+    let st = await waitPlaying(60000);
+    out(`A: redă ${name()} | mod ${getCur().mode} | ${st && st.playerState}`);
+    await sleep(4000);
+    await click(b);
+    st = await waitPlaying(60000);
+    out(`B (clic cât rula A): redă ${name()} | mod ${getCur().mode} | ${st && st.playerState}`);
+    await sleep(4000);
+    const pc = click(c);
+    await sleep(1500);
+    const pd = click(d);
+    await Promise.all([pc, pd]);
+    st = await waitPlaying(60000);
+    out(`D (clic cât se încărca C): redă ${name()} | mod ${getCur().mode} | ${st && st.playerState}`);
+    await sleep(4000);
+  }
+
+  // Torrent: deschide, alege fișierul (cfg.pick = regex) și pornește cât se descarcă, apoi derulează.
+  async function torrent(dev) {
+    const t = await invoke('torrent:open', cfg.source);
+    out(`torrent „${t.name}”: ${t.files.map((f) => `${f.name} (${Math.round(f.length / 1e6)} MB)`).join(', ')}`);
+    const file = t.files.find((f) => cfg.pick && new RegExp(cfg.pick, 'i').test(f.name)) || t.files[0];
+    const t0 = Date.now();
+    invoke('torrent:play', { infoHash: t.infoHash, index: file.index, deviceId: dev.id }).catch((e) => out('EȘEC play', e.message));
+    let st = await waitPlaying(180000);
+    out(`${file.name}: mod ${getCur().mode} | pornit în ${((Date.now() - t0) / 1000).toFixed(1)} s | ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s`);
+    await sleep(8000);
+    await invoke('control', { action: 'seek', value: cfg.seek || 300 });
+    const ts = Date.now();
+    await sleep(2000);
+    st = await waitPlaying(120000);
+    out(`după derulare la ${cfg.seek || 300}s: ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s (în ${((Date.now() - ts) / 1000).toFixed(1)} s)`);
+    await sleep(cfg.watch || 10000);
+    const list = await invoke('torrent:list');
+    out('descărcare:', list.map((x) => `${x.name} ${(x.progress * 100).toFixed(1)}% ${(x.down / 1e6).toFixed(1)} MB/s ${x.peers} surse`).join('; '));
+  }
+
   (async () => {
     let dev;
     for (let i = 0; i < 40 && !(dev = discovery.list().find((d) => d.name === cfg.device)); i++) await sleep(250);
@@ -96,7 +138,7 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     if (cfg.settings) await invoke('settings:set', cfg.settings);
     if (cfg.files) addToQueue(cfg.files);
     try {
-      await ({ surround, library: libraryFlow }[cfg.scenario] || basic)(dev);
+      await ({ surround, library: libraryFlow, switching, torrent }[cfg.scenario] || basic)(dev);
     } finally {
       // setările utilizatorului rămân cum erau
       if (cfg.settings) await invoke('settings:set', Object.fromEntries(Object.keys(cfg.settings).map((k) => [k, before[k]])));

@@ -13,8 +13,19 @@ const CORS = {
 class MediaServer {
   constructor(log) {
     this.items = new Map(); // token -> item
+    this.streams = new Map(); // cale fișier în descărcare -> { token, length, open(start, end) }
     this.log = log || (() => {});
   }
+
+  // Un fișier care încă se descarcă (torrent): îl citim prin open(), nu de pe disc.
+  // Întoarce adresa locală pentru FFmpeg / ffprobe.
+  addStream(file, source) {
+    const token = crypto.randomBytes(12).toString('hex');
+    this.streams.set(file, { ...source, token });
+    return `http://127.0.0.1:${this.port}/t/${token}/${encodeURIComponent(require('path').basename(file))}`;
+  }
+
+  removeStream(file) { this.streams.delete(file); }
 
   start() {
     this.server = http.createServer((req, res) => this.handle(req, res).catch((e) => {
@@ -47,6 +58,14 @@ class MediaServer {
 
   async handle(req, res) {
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
+    // flux torrent pentru FFmpeg (doar de pe acest calculator)
+    const t = req.url.match(/^\/t\/([0-9a-f]+)\//);
+    if (t) {
+      const local = /^(::ffff:)?127\.0\.0\.1$|^::1$/.test(req.socket.remoteAddress || '');
+      const entry = local && [...this.streams.entries()].find(([, s]) => s.token === t[1]);
+      if (!entry) { res.writeHead(404, CORS); return res.end(); }
+      return this.sendFile(req, res, entry[0], 'application/octet-stream');
+    }
     const m = req.url.split('?')[0].match(/^\/v\/([0-9a-f]+)\/(.+)$/);
     const item = m && this.items.get(m[1]);
     if (!item) { res.writeHead(404, CORS); return res.end(); }
@@ -78,8 +97,8 @@ class MediaServer {
   }
 
   async sendFile(req, res, file, type) {
-    const stat = await fs.promises.stat(file);
-    const size = stat.size;
+    const live = this.streams.get(file);
+    const size = live ? live.length : (await fs.promises.stat(file)).size;
     const headers = { ...CORS, 'Content-Type': type, 'Accept-Ranges': 'bytes' };
     const range = req.headers.range && req.headers.range.match(/bytes=(\d*)-(\d*)/);
     let start = 0, end = size - 1, status = 200;
@@ -96,7 +115,8 @@ class MediaServer {
     headers['Content-Length'] = end - start + 1;
     res.writeHead(status, headers);
     if (req.method === 'HEAD') return res.end();
-    const stream = fs.createReadStream(file, { start, end });
+    const stream = live ? live.open(start, end) : fs.createReadStream(file, { start, end });
+    stream.on('error', () => res.destroy());
     stream.pipe(res);
     res.on('close', () => stream.destroy());
   }

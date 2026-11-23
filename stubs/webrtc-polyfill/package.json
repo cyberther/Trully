@@ -1,0 +1,8 @@
+{
+  "name": "webrtc-polyfill",
+  "version": "1.2.2-trully",
+  "description": "Fără WebRTC: Trully folosește doar conexiuni BitTorrent obișnuite, deci nu are nevoie de modulul nativ node-datachannel.",
+  "type": "module",
+  "exports": { "default": "./index.js" },
+  "license": "MIT"
+}

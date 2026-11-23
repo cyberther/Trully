@@ -200,6 +200,15 @@ select option { background: var(--surface); }
 .tile .t-sub b { color: var(--text); font-weight: 600; }
 .tile .badge { position: absolute; top: 9px; left: 9px; font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgb(11 11 15 / .75); color: var(--text); }
 .tile .badge.done { color: var(--ok); }
+/* filmul care rulează pe televizor */
+.tile .badge.live { background: var(--amber); color: var(--amber-ink); display: inline-flex; align-items: center; gap: 6px; }
+.tile .badge.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: live-dot 1.6s ease-in-out infinite; }
+@keyframes live-dot { 50% { opacity: .35; } }
+.tile.playing .frame { box-shadow: 0 0 0 2px var(--amber); }
+.tile.playing .t-title { color: var(--amber); }
+/* filmul adus în față */
+.tile[aria-pressed="true"]:not(.playing) .frame { box-shadow: 0 0 0 2px var(--text-2); }
+@media (prefers-reduced-motion: reduce) { .tile .badge.live::before { animation: none; } }
 .tile-menu { position: absolute; top: 6px; right: 6px; opacity: 0; transition: opacity .15s; }
 .tile:hover .tile-menu, .tile:focus-within .tile-menu { opacity: 1; }
 .tile-menu .icon-btn { background: rgb(11 11 15 / .7); color: var(--text); width: 32px; height: 32px; border-radius: 9px; }
@@ -352,6 +361,25 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .dialog::backdrop { background: rgb(5 5 8 / .65); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; }
 .dialog-head h2 { font-size: 19px; font-weight: 650; }
+/* torrent */
+#torrentBtn { background: transparent; border-color: transparent; color: var(--text-2); }
+#torrentBtn:hover { background: var(--surface); color: var(--text); }
+.t-dialog { width: min(640px, 94vw); }
+.t-dialog p.muted { margin: 6px 0 14px; }
+.t-source { display: flex; gap: 8px; }
+.t-source input { flex: 1; min-width: 0; }
+.t-found { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); }
+.t-found > b { font-size: 15px; overflow-wrap: anywhere; }
+.t-found .row-actions { justify-content: flex-end; }
+.t-list-wrap { margin-top: 18px; }
+.t-list-wrap h3 { font-size: 13px; font-weight: 650; margin-bottom: 8px; }
+.t-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.t-list li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; padding: 10px 12px; border-radius: var(--r-sm); background: var(--raised); }
+.t-list .t-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-list .t-meta { grid-column: 1; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.t-list .t-bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.t-list .t-bar i { display: block; height: 100%; background: var(--amber); }
+.t-list .row-actions { grid-row: 1 / span 2; grid-column: 2; }
 .pair-dialog { width: min(420px, 94vw); }
 .pair-dialog .row-actions { justify-content: flex-end; }
 .pair-code { width: 100%; margin-top: 14px; height: 56px; text-align: center; font: 600 28px/1 var(--font-display); letter-spacing: .4em; text-transform: uppercase; }

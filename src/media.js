@@ -24,6 +24,12 @@ function run(cmd, args, opts = {}) {
   });
 }
 
+// Fișiere care încă se descarcă (torrent): FFmpeg le citește prin serverul local, nu de pe disc.
+const inputs = new Map();
+function setInput(file, url) { if (url) inputs.set(file, url); else inputs.delete(file); }
+const input = (file) => inputs.get(file) || file;
+const isStreaming = (file) => inputs.has(file);
+
 // ---------- Encodere hardware ----------
 
 const ENCODERS = {
@@ -53,7 +59,7 @@ function detectEncoder() {
 // ---------- Analiza fișierului ----------
 
 async function probe(file) {
-  const { stdout } = await run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 60000 });
+  const { stdout } = await run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', input(file)], { timeout: 180000 });
   const data = JSON.parse(stdout);
   const streams = data.streams || [];
   const lang = (s) => (s.tags && (s.tags.language || s.tags.LANGUAGE)) || '';
@@ -214,7 +220,7 @@ function surroundPlan(info, audioIndex, burnSubtitle, opts) {
 function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSubtitle, maxHeight, out, onProgress, signal }) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', info.file];
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', input(info.file)];
     if (videoCopy) {
       args.push('-map', '0:v:0', '-c:v', 'copy');
     } else {
@@ -333,7 +339,7 @@ class HlsSession {
 
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y'];
     if (start > 0) args.push('-ss', String(start));
-    args.push('-i', info.file);
+    args.push('-i', input(info.file));
 
     if (v) {
       if (this.burnSubtitle != null) {
@@ -413,7 +419,7 @@ async function keyframeIndex(file, cacheDir) {
   }
   const times = await new Promise((resolve, reject) => {
     const proc = spawn(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags',
-      '-of', 'csv=p=0', file], { windowsHide: true });
+      '-of', 'csv=p=0', input(file)], { windowsHide: true });
     const out = [];
     let rest = '';
     proc.stdout.on('data', (d) => {
@@ -525,7 +531,7 @@ class CopyHlsSession {
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-copyts', '-start_at_zero'];
     if (pre > 0) args.push('-ss', pre.toFixed(6));
     if (!last) args.push('-to', (b + 3).toFixed(6));
-    args.push('-i', this.info.file, '-map', '0:v:0', '-c:v', 'copy');
+    args.push('-i', input(this.info.file), '-map', '0:v:0', '-c:v', 'copy');
     if (drop) args.push('-bsf:v', `noise=drop='${drop}'`);
     if (this.info.audio.length) {
       const trim = `atrim=start=${a.toFixed(6)}` + (last ? '' : `:end=${b.toFixed(6)}`);
@@ -585,7 +591,7 @@ async function externalToVtt(srcPath, outPath) {
 }
 
 async function embeddedToVtt(file, subIndex, outPath) {
-  await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-i', file, '-map', `0:s:${subIndex}`, '-f', 'webvtt', outPath], { timeout: 300000 });
+  await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-i', input(file), '-map', `0:s:${subIndex}`, '-f', 'webvtt', outPath], { timeout: 300000 });
   return outPath;
 }
 
@@ -636,7 +642,7 @@ function thumbnailNow(file, t, width, hdr) {
   return new Promise((resolve, reject) => {
     // cadrele din filmele HDR trec prin tone mapping, altfel ies spălate
     const vf = `scale=${width}:-2:flags=bicubic,` + (hdr ? hdrToSdr('yuvj420p') : 'format=yuvj420p');
-    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-ss', String(Math.max(0, t)), '-i', file,
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-ss', String(Math.max(0, t)), '-i', input(file),
       '-map', '0:v:0', '-frames:v', '1', '-vf', vf, '-q:v', width > 400 ? '4' : '6',
       '-f', 'image2pipe', '-c:v', 'mjpeg', '-'];
     const proc = spawn(FFMPEG, args, { windowsHide: true });
@@ -672,5 +678,5 @@ module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, canDirectPlay, contentTypeFor, detectEncoder,
   HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt,
-  AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, decodeText, thumbnail,
+  setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, decodeText, thumbnail,
 };
