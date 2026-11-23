@@ -363,8 +363,12 @@ const heroShows = (file) => (state.heroFile || (state.np && state.np.file)) === 
 
 function pickMovie(file) {
   state.heroFile = state.np && state.np.file === file ? null : file;
-  if (state.view !== 'home') go('home');
-  else renderHome();
+  // în Bibliotecă filmul doar se selectează (îl pornești din meniul „⋯” sau cu dublu-clic)
+  if (state.view !== 'home') {
+    document.querySelectorAll('[data-movie]').forEach((t) => t.setAttribute('aria-pressed', String(heroShows(t.dataset.movie))));
+    return;
+  }
+  renderHome();
   $('views').scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
