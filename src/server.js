@@ -54,10 +54,13 @@ class MediaServer {
     const got = Buffer.from(token);
     const headers = {
       'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     };
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) { res.writeHead(404, headers); return res.end(); }
+    // fără „/” la final, adresele relative (stil, script, manifest) n-ar merge
+    if (rest === '') { res.writeHead(301, { ...headers, Location: `/r/${token}/` }); return res.end(); }
     if (rest === '/state' && req.method === 'GET') {
+      if (this.remote.seen) this.remote.seen(req.socket.remoteAddress);
       res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(await this.remote.state()));
     }
@@ -101,7 +104,7 @@ class MediaServer {
 
   async handle(req, res) {
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
-    const r = this.remote && req.url.match(/^\/r\/([0-9a-f]{32})(\/[a-z.]*)?(?:\?.*)?$/);
+    const r = this.remote && req.url.match(/^\/r\/([0-9a-f]{32})(\/[a-z0-9.-]*)?(?:\?.*)?$/);
     if (r) return this.handleRemote(req, res, r[1], r[2] || '');
     // flux torrent pentru FFmpeg (doar de pe acest calculator)
     const t = req.url.match(/^\/t\/([0-9a-f]+)\//);

@@ -989,6 +989,14 @@ async function openPhoneDialog() {
   if (!$('phoneDialog').open) $('phoneDialog').showModal();
 }
 $('phoneBtn').onclick = () => openPhoneDialog().catch((e) => toast(cleanErr(e), 'err'));
+// cât e deschisă fereastra, Trully așteaptă primul semn de la telefon și o închide singur
+const phoneDialogWatch = new MutationObserver(() => api.invoke('phone:waiting', $('phoneDialog').open));
+phoneDialogWatch.observe($('phoneDialog'), { attributes: true, attributeFilter: ['open'] });
+api.on('phone:connected', () => {
+  if (!$('phoneDialog').open) return;
+  $('phoneDialog').close();
+  toast(tr("Telefonul s-a conectat. Îl poți pune pe ecranul de start ca aplicație."), 'info', 5000);
+});
 $('phoneReset').onclick = async () => {
   await api.invoke('phone:reset');
   await openPhoneDialog();

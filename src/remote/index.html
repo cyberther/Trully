@@ -6,6 +6,13 @@
   <meta name="theme-color" content="#0B0B0F">
   <meta name="color-scheme" content="dark">
   <title>Trully</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Trully">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="remote.css">
 </head>
 <body>
@@ -65,6 +72,10 @@
     </section>
   </main>
 
+  <div id="install" class="install" hidden>
+    <p><b>Pune telecomanda pe ecranul de start</b><br><span id="installHow" data-ios="Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.">Din meniul browserului alege „Adaugă pe ecranul de start”.</span></p>
+    <button id="installClose" aria-label="Închide">✕</button>
+  </div>
   <p id="err" class="err" hidden>Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.</p>
   <script src="remote.js"></script>
 </body>

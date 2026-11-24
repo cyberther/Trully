@@ -114,5 +114,18 @@
   $('seek').oninput = () => { seeking = true; $('pos').textContent = fmt($('seek').value); paint($('seek')); };
   $('seek').onchange = async () => { await cmd('seek', +$('seek').value); setTimeout(() => { seeking = false; }, 1500); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+  // sfatul „pune pe ecranul de start”, o singură dată, doar în browser (nu în aplicația deja adăugată)
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let dismissed = false;
+  try { dismissed = localStorage.getItem('trully-install-tip') === '1'; } catch (_) {}
+  if (!standalone && !dismissed) {
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent)) $('installHow').textContent = $('installHow').dataset.ios || $('installHow').textContent;
+    $('install').hidden = false;
+  }
+  $('installClose').onclick = () => {
+    $('install').hidden = true;
+    try { localStorage.setItem('trully-install-tip', '1'); } catch (_) {}
+  };
   poll();
 })();

@@ -1520,12 +1520,17 @@ function publicSettings(s) { const { osToken, remoteToken, ...rest } = s; return
 // O pagină servită de Trully în rețeaua locală, la http://<IP>:47821/r/<cod secret>/.
 // Codul (128 de biți) se păstrează între porniri; „Schimbă linkul” îl înlocuiește.
 const PHONE_PORT = 47821;
-const PHONE_PAGES = { 'index.html': 'text/html; charset=utf-8', 'remote.css': 'text/css; charset=utf-8', 'remote.js': 'text/javascript; charset=utf-8' };
+const PHONE_PAGES = {
+  'index.html': 'text/html; charset=utf-8', 'remote.css': 'text/css; charset=utf-8', 'remote.js': 'text/javascript; charset=utf-8',
+  'manifest.webmanifest': 'application/manifest+json; charset=utf-8', 'icon-192.png': 'image/png', 'icon-512.png': 'image/png',
+};
 // textele paginii, traduse la servire
 const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde', 'Redă sau pauză', 'Înainte 30 de secunde', 'Episodul următor',
   'Mai încet', 'Mai tare', 'Fără sunet', 'Mut', 'Subtitrare', 'Oprește', 'Nu rulează nimic acum.', 'Continuă', 'Poziție',
   'Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.',
-  'Oprire automată', 'Oprită', 'Peste 15 min', 'Peste 30 min', 'Peste 60 min', 'Peste 90 min', 'La final'];
+  'Oprire automată', 'Oprită', 'Peste 15 min', 'Peste 30 min', 'Peste 60 min', 'Peste 90 min', 'La final',
+  'Pune telecomanda pe ecranul de start', 'Din meniul browserului alege „Adaugă pe ecranul de start”.',
+  'Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.', 'Închide', 'Telecomanda Trully'];
 
 function phoneToken() {
   if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
@@ -1629,7 +1634,9 @@ function phoneRemote() {
     token: phoneToken,
     page: (name) => {
       if (!PHONE_PAGES[name]) return null;
+      if (name.endsWith('.png')) return { body: fs.readFileSync(path.join(__dirname, 'remote', name)), type: PHONE_PAGES[name] };
       let body = fs.readFileSync(path.join(__dirname, 'remote', name), 'utf8');
+      if (name === 'manifest.webmanifest') body = body.split('Telecomanda Trully').join(tr('Telecomanda Trully'));
       if (name === 'index.html') {
         for (const text of PHONE_TEXT) body = body.split(text).join(tr(text));
         body = body.replace('<html lang="ro">', `<html lang="${store.settings.language || 'ro'}">`);
@@ -1639,8 +1646,19 @@ function phoneRemote() {
     state: phoneState,
     command: phoneCommand,
     art: phoneArt,
+    seen: phoneSeen,
   };
 }
+
+// Primul semn de la un telefon (după ce s-a deschis fereastra cu codul): îi spunem interfeței.
+let phoneWaiting = false;
+function phoneSeen(address) {
+  if (!phoneWaiting) return;
+  phoneWaiting = false;
+  log(tr("telefon conectat: {}", String(address || '').replace(/^::ffff:/, '')));
+  send('phone:connected');
+}
+ipcMain.handle('phone:waiting', (_e, on) => { phoneWaiting = !!on; });
 
 ipcMain.handle('phone:info', () => {
   const url = phoneUrl();
