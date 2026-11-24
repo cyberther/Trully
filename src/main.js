@@ -1530,7 +1530,8 @@ const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde
   'Nu mă pot conecta la Trully. Verifică să fie pornit și pe aceeași rețea Wi-Fi.',
   'Oprire automată', 'Oprită', 'Peste 15 min', 'Peste 30 min', 'Peste 60 min', 'Peste 90 min', 'La final',
   'Pune telecomanda pe ecranul de start', 'Din meniul browserului alege „Adaugă pe ecranul de start”.',
-  'Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.', 'Închide', 'Telecomanda Trully'];
+  'Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.', 'Închide', 'Telecomanda Trully',
+  'Acum', 'Bibliotecă', 'Caută', 'Seriale', 'Filme', 'Înapoi', 'Nimic nu se potrivește.', 'Sezonul'];
 
 function phoneToken() {
   if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
@@ -1617,6 +1618,39 @@ async function phoneCommand({ action, value } = {}) {
   return phoneState();
 }
 
+// Biblioteca pentru telefon: seriale (cu sezoane și episoade) și filme, fără date inutile.
+function phoneLibrary() {
+  const v = libraryView();
+  const playing = cur.info && cur.info.file;
+  const ep = (e) => ({
+    file: e.file, code: e.code, title: e.epTitle || '', watched: !!e.watched,
+    progress: e.position && e.duration ? Math.min(1, e.position / e.duration) : 0, playing: e.file === playing,
+  });
+  const series = v.series.map((sr) => {
+    const seasons = [];
+    for (const e of sr.episodes) {
+      let g = seasons.find((x) => x.season === e.season);
+      if (!g) { g = { season: e.season, episodes: [] }; seasons.push(g); }
+      g.episodes.push(ep(e));
+    }
+    return {
+      key: sr.key, title: (sr.meta && sr.meta.title) || sr.title, image: (sr.meta && sr.meta.image) || null,
+      watched: sr.watchedCount, total: sr.episodes.length, started: !!sr.lastActivity,
+      next: sr.next ? { ...ep(sr.next), resume: !!sr.next.position } : null, seasons,
+    };
+  });
+  const movies = v.movies.map((m) => ({
+    file: m.file, title: (m.meta && m.meta.title) || m.title, year: m.year || '', image: (m.meta && m.meta.image) || null,
+    watched: !!m.watched, progress: m.position && m.duration ? Math.min(1, m.position / m.duration) : 0,
+    resume: !!m.position, playing: m.file === playing,
+  }));
+  return { series, movies };
+}
+async function phoneImage(id) {
+  const p = tmdb && tmdb.imagePath(id);
+  return p ? fs.promises.readFile(p) : null;
+}
+
 const phoneArtCache = new Map();
 async function phoneArt() {
   if (!cur.info || !cur.info.video) return null;
@@ -1647,6 +1681,8 @@ function phoneRemote() {
     command: phoneCommand,
     art: phoneArt,
     seen: phoneSeen,
+    library: phoneLibrary,
+    image: phoneImage,
   };
 }
 

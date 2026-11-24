@@ -73,6 +73,17 @@ class MediaServer {
       res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(out));
     }
+    if (rest === '/library' && req.method === 'GET' && this.remote.library) {
+      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify(await this.remote.library()));
+    }
+    const img = rest.match(/^\/img-([0-9a-f]{16})\.jpg$/);
+    if (img && req.method === 'GET' && this.remote.image) {
+      const jpg = await this.remote.image(img[1]).catch(() => null);
+      if (!jpg) { res.writeHead(404, headers); return res.end(); }
+      res.writeHead(200, { ...headers, 'Cache-Control': 'private, max-age=86400', 'Content-Type': 'image/jpeg', 'Content-Length': jpg.length });
+      return res.end(jpg);
+    }
     if (rest === '/art' && req.method === 'GET') {
       const jpg = await this.remote.art().catch(() => null);
       if (!jpg) { res.writeHead(204, headers); return res.end(); }

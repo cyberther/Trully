@@ -21,7 +21,7 @@
     <span id="device" class="device"></span>
   </header>
 
-  <main>
+  <main id="nowView">
     <section id="now" class="now" hidden>
       <div class="art"><img id="art" alt=""></div>
       <h1 id="title"></h1>
@@ -71,6 +71,33 @@
       <ul id="contList"></ul>
     </section>
   </main>
+
+  <main id="libView" class="lib" hidden>
+    <div id="libTop">
+      <input id="libSearch" type="search" placeholder="Caută" aria-label="Caută" autocomplete="off" spellcheck="false">
+      <div class="seg" role="tablist">
+        <button class="seg-btn on" data-kind="series" role="tab">Seriale</button>
+        <button class="seg-btn" data-kind="movies" role="tab">Filme</button>
+      </div>
+      <ul id="libList" class="lib-list"></ul>
+      <p id="libNone" class="muted center" hidden>Nimic nu se potrivește.</p>
+    </div>
+    <div id="seriesView" hidden>
+      <button class="back" id="seriesBack">‹ Înapoi</button>
+      <div class="series-head">
+        <img id="seriesImg" alt="" hidden>
+        <h1 id="seriesTitle"></h1>
+        <p id="seriesSub" class="sub"></p>
+        <button id="seriesNext" class="intro" hidden></button>
+      </div>
+      <div id="seasons" data-season="Sezonul"></div>
+    </div>
+  </main>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab on" data-tab="now" role="tab">Acum</button>
+    <button class="tab" data-tab="lib" role="tab">Bibliotecă</button>
+  </nav>
 
   <div id="install" class="install" hidden>
     <p><b>Pune telecomanda pe ecranul de start</b><br><span id="installHow" data-ios="Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.">Din meniul browserului alege „Adaugă pe ecranul de start”.</span></p>
