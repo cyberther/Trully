@@ -1303,9 +1303,11 @@ function torrentSourceOf(e) {
   try { return fs.readFileSync(torrentMetaFile(e.infoHash)); } catch (_) { return e.magnet || null; }
 }
 
-const torrentOpenError = (e) => new Error(e.message === 'timeout'
-  ? tr("Nu am găsit nicio sursă pentru acest torrent într-un minut. Poate nu-l mai trimite nimeni.")
-  : tr("Nu am putut deschide torrentul: ") + e.message);
+const torrentOpenError = (e) => new Error(e.code === 'PRIVATE'
+  ? tr("E un torrent privat (de pe un tracker cu cont). Trackerele private acceptă doar programele aprobate de ele, cum e qBittorrent, iar Trully nu e printre ele. Descarcă-l cu qBittorrent într-un folder din Bibliotecă și pornește-l de acolo.")
+  : e.message === 'timeout'
+    ? tr("Nu am găsit nicio sursă pentru acest torrent într-un minut. Poate nu-l mai trimite nimeni.")
+    : tr("Nu am putut deschide torrentul: ") + e.message);
 
 // Deschide torrentul din lista ținută minte, dacă nu e deja deschis.
 async function ensureTorrentOpen(infoHash) {

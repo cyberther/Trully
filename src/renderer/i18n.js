@@ -119,6 +119,7 @@
     "Fără cont, OpenSubtitles permite doar câteva descărcări pe zi.": "Without an account, OpenSubtitles allows only a few downloads per day.",
     "Fără subtitrare": "No subtitles",
     "Fără sunet": "Mute",
+    "E un torrent privat (de pe un tracker cu cont). Trackerele private acceptă doar programele aprobate de ele, cum e qBittorrent, iar Trully nu e printre ele. Descarcă-l cu qBittorrent într-un folder din Bibliotecă și pornește-l de acolo.": "This is a private torrent (from a tracker with an account). Private trackers accept only the programs they approve, such as qBittorrent, and Trully is not one of them. Download it with qBittorrent into a Library folder and play it from there.",
     "Lipește un link magnet (magnet:?xt=urn:btih:…)": "Paste a magnet link (magnet:?xt=urn:btih:…)",
     "Se descarcă doar ce pornești, cât te uiți. Filmele rămân salvate în Video → Trully Torrents și trec singure în Bibliotecă după ce s-au descărcat.": "Only what you start is downloaded, while you watch. Movies stay saved in Videos → Trully Torrents and move to the Library on their own once downloaded.",
     "Niciun torrent încă. Lipește un link magnet mai sus sau trage în fereastră un fișier .torrent.": "No torrents yet. Paste a magnet link above or drop a .torrent file on the window.",

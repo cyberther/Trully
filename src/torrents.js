@@ -98,6 +98,9 @@ class TorrentEngine extends EventEmitter {
     const client = await this.client();
     let input = Buffer.isBuffer(source) ? source : String(source).trim();
     if (!Buffer.isBuffer(input) && !/^magnet:/i.test(input) && !/^https?:/i.test(input)) input = await fs.promises.readFile(input);
+    // Torrentele private (de pe trackere cu cont) nu le deschidem: trackerul acceptă doar clienții
+    // aprobați de el, iar trackerele publice și DHT-ul pe care le folosim ar anunța torrentul în afara lui.
+    if (Buffer.isBuffer(input) && /:privatei1e/.test(input.toString('latin1'))) throw Object.assign(new Error('private'), { code: 'PRIVATE' });
     const existing = await Promise.resolve(client.get(input)).catch(() => null);
     if (client.destroyed) return this.open(source, { timeoutMs });
     const torrent = existing || client.add(input, { path: this.dir, deselect: true, announce: PUBLIC_TRACKERS });
@@ -108,13 +111,20 @@ class TorrentEngine extends EventEmitter {
         const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, timeoutMs);
         const ok = () => { cleanup(); resolve(); };
         const fail = (e) => { cleanup(); reject(e); };
-        const cleanup = () => { clearTimeout(timer); torrent.off('ready', ok); torrent.off('error', fail); };
+        const cleanup = () => { clearTimeout(timer); torrent.off('ready', ok); torrent.off('error', fail); torrent.off('metadata', meta); };
+        // un magnet poate duce tot la un torrent privat: îl închidem imediat ce aflăm
+        const meta = () => { if (torrent.private) { cleanup(); reject(Object.assign(new Error('private'), { code: 'PRIVATE' })); } };
+        torrent.once('metadata', meta);
         torrent.once('ready', ok);
         torrent.once('error', fail);
       }).catch((e) => {
         if (!existing) torrent.destroy();
         throw e;
       });
+    }
+    if (torrent.private) {
+      if (!existing) torrent.destroy();
+      throw Object.assign(new Error('private'), { code: 'PRIVATE' });
     }
     // nu descărcăm nimic până nu alege utilizatorul fișierul
     torrent.files.forEach((f) => f.deselect());
