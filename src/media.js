@@ -78,7 +78,7 @@ async function probe(file) {
 
   const video = streams.find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
   const audio = streams.filter((s) => s.codec_type === 'audio').map((s, i) => ({
-    index: i, codec: s.codec_name, channels: s.channels || 2, language: lang(s), title: title(s),
+    index: i, codec: s.codec_name, profile: s.profile || null, channels: s.channels || 2, language: lang(s), title: title(s),
     default: !!(s.disposition && s.disposition.default),
   }));
   const subtitles = streams.filter((s) => s.codec_type === 'subtitle').map((s, i) => ({

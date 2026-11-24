@@ -111,7 +111,7 @@ function renderDevices() {
   const d = currentDevice();
   if (state.remotePaired) renderRemote();
   $('deviceName').textContent = d ? d.name : tr("Caut televizoare…");
-  $('deviceBtn').querySelector('svg:not(.sm) use').setAttribute('href', d && d.local ? '#i-pc' : '#i-tv');
+  $('deviceBtn').querySelector('svg:not(.sm) use').setAttribute('href', d && (d.local || d.native) ? '#i-pc' : '#i-tv');
   const live = !!state.np && ['PLAYING', 'BUFFERING'].includes(state.status.state);
   $('deviceDot').className = 'dot' + (live ? ' live' : d ? ' ready' : '');
   const list = $('deviceList');
@@ -124,11 +124,11 @@ function renderDevices() {
     const b = h('button');
     b.setAttribute('role', 'option');
     b.setAttribute('aria-selected', String(d && d.id === dev.id));
-    b.appendChild(icon(dev.local ? 'pc' : /speaker|mini|nest|audio/i.test(dev.model) ? 'speaker' : 'tv'));
+    b.appendChild(icon(dev.local || dev.native ? 'pc' : /speaker|mini|nest|audio/i.test(dev.model) ? 'speaker' : 'tv'));
     const t = h('span');
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
-    const model = dev.local ? tr("Redă în fereastra Trully") : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
+    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
@@ -568,7 +568,7 @@ function renderPlayer() {
   const stEl = $('npState');
   const busy = loading || st.state === 'BUFFERING';
   stEl.className = busy ? 'busy' : '';
-  const MODE = { direct: tr("fișierul merge direct"), copy: tr("video copiat"), hls: tr("conversie din mers"), surround: np && np.audioLabel };
+  const MODE = { direct: tr("fișierul merge direct"), copy: tr("video copiat"), hls: tr("conversie din mers"), surround: np && np.audioLabel, native: np && np.audioLabel };
   if (loading) stEl.textContent = st.message || (state.changingAudio ? tr("Schimb pista audio…") : tr("Pornește pe televizor…"));
   else if (np) {
     const where = np.device ? tr("pe {}", np.device) : '';
@@ -722,7 +722,7 @@ function renderRemote() {
   // cu soundbar, volumul Cast nu ajunge la el: în loc de bară arătăm direct asocierea
   const soundbar = ['dd', 'ddp'].includes(state.settings.audioSystem);
   const dev = currentDevice();
-  const needPair = !paired && soundbar && !!dev && !dev.local; // pe calculator sunetul iese din PC
+  const needPair = !paired && soundbar && !!dev && !dev.local && !dev.native; // pe calculator sunetul iese din PC
   $('volPairBtn').hidden = !needPair;
   vol.hidden = paired || needPair;
   $('volDownBtn').hidden = !paired;
@@ -1265,7 +1265,7 @@ const AUDIO_HINTS = {
   dd: "Dolby Digital merge neschimbat spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital 5.1 înainte de redare.",
   ddp: "Dolby Digital și Dolby Digital Plus (inclusiv Atmos din DD+) merg neschimbate spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital Plus 5.1 înainte de redare. Chromecast nu transmite DTS.",
 };
-function openSettings() { closePops(); renderSettings(); $('settings').hidden = false; }
+function openSettings() { closePops(); renderSettings(); renderNativeSettings(); $('settings').hidden = false; }
 function closeSettings() { $('settings').hidden = true; }
 $('settingsBtn').onclick = () => ($('settings').hidden ? openSettings() : closeSettings());
 $('settingsClose').onclick = closeSettings;
@@ -1319,6 +1319,25 @@ $('tmdbKey').onchange = async () => {
   state.settings = await api.invoke('settings:set', { tmdbKey: $('tmdbKey').value.trim() });
   renderTmdbState(true);
 };
+// sunet direct: ieșirile audio și ecranele, cerute când se deschid setările
+async function renderNativeSettings() {
+  const o = await api.invoke('native:options').catch(() => null);
+  $('sNative').hidden = !o;
+  if (!o) return;
+  const sa = $('sNativeAudio');
+  sa.innerHTML = '';
+  const autoName = o.auto && (o.devices.find((d) => d.name === o.auto) || {}).description;
+  sa.appendChild(new Option(autoName ? tr("Automat ({})", autoName) : tr("Automat (ieșirea implicită din Windows)"), ''));
+  for (const d of o.devices) sa.appendChild(new Option(d.description, d.name));
+  sa.value = state.settings.nativeAudioDevice || '';
+  const ss = $('sNativeScreen');
+  ss.innerHTML = '';
+  ss.appendChild(new Option(o.screens.length > 1 ? tr("Automat (ecranul secundar cel mai mare)") : tr("Automat"), ''));
+  for (const s of o.screens) ss.appendChild(new Option(s.label, s.id));
+  ss.value = state.settings.nativeScreen || '';
+}
+$('sNativeAudio').onchange = () => saveSetting({ nativeAudioDevice: $('sNativeAudio').value });
+$('sNativeScreen').onchange = () => saveSetting({ nativeScreen: $('sNativeScreen').value });
 $('sTorEnc').onchange =() => saveSetting({ torrentEncryption: $('sTorEnc').value });
 $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });

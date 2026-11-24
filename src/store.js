@@ -17,6 +17,8 @@ const DEFAULTS = {
   torrentEncryption: 'prefer', // prefer | require | off (criptarea protocolului BitTorrent, MSE/PE)
   torrentStealth: true,  // mod discret: fără numele programului, fără căutare în rețeaua locală
   torrentVpnOnly: false, // torrentele pornesc doar cu un VPN activ
+  nativeAudioDevice: '', // sunet direct (mpv): ieșirea audio; gol = aleasă singur (HDMI / receiver)
+  nativeScreen: '', // sunet direct: ecranul; gol = cel mai mare ecran secundar
   subLanguages: 'ro,en', // limbi preferate pentru OpenSubtitles
   osApiKey: '',
   tmdbKey: '',           // cheie TMDB (v3) sau token de citire (v4), pentru imagini și descrieri

@@ -16,6 +16,7 @@ const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library, parse: parseName, code: epCode } = require('./library');
+const { MpvSession, mpvBinary, audioDevices } = require('./mpv-session');
 const { Tmdb } = require('./tmdb');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
@@ -421,13 +422,50 @@ function runOcr(info, subIndex) {
 function localDevice() {
   return { id: 'local', name: tr("Acest calculator"), model: 'local', address: '127.0.0.1', localAddress: '127.0.0.1', local: true };
 }
-function getDevice(id) { return id === 'local' ? localDevice() : discovery.get(id); }
-function deviceList() { return [localDevice(), ...discovery.list()]; }
+// „Acest calculator · sunet direct”: mpv pe tot ecranul, sunetul neschimbat spre receiverul de pe HDMI.
+function nativeDevice() {
+  if (process.platform !== 'win32' || !mpvBinary()) return null;
+  return { id: 'native', name: tr("Acest calculator · sunet direct"), model: 'native', address: '127.0.0.1', localAddress: '127.0.0.1', native: true };
+}
+function getDevice(id) { return id === 'local' ? localDevice() : id === 'native' ? nativeDevice() : discovery.get(id); }
+function deviceList() { return [localDevice(), nativeDevice(), ...discovery.list()].filter(Boolean); }
+
+// Ieșirea audio pentru sunetul direct: cea aleasă în setări, altfel una HDMI / de receiver, altfel cea implicită.
+async function nativeAudioDevice() {
+  const chosen = store.settings.nativeAudioDevice;
+  if (chosen) return chosen;
+  const list = await audioDevices().catch(() => []);
+  // doar receivere recunoscute după nume; ieșirea HDMI a unui monitor nu e un receiver
+  const avr = list.find((d) => /denon|marantz|yamaha|onkyo|pioneer|integra|arcam|anthem|avr|receiver/i.test(d.description));
+  return avr ? avr.name : null;
+}
+// Ecranul pe care pornește mpv: cel ales, altfel cel mai mare ecran secundar (de obicei televizorul), altfel cel principal.
+function nativeGeometry() {
+  const { screen } = require('electron');
+  const all = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay();
+  const d = all.find((x) => String(x.id) === String(store.settings.nativeScreen))
+    || all.filter((x) => x.id !== primary.id).sort((a, b) => b.size.width * b.size.height - a.size.width * a.size.height)[0]
+    || primary;
+  const sf = d.scaleFactor || 1;
+  return `640x360+${Math.round((d.bounds.x + 40) * sf)}+${Math.round((d.bounds.y + 40) * sf)}`;
+}
+function nativeAudioName(a) {
+  if (!a) return tr("sunet");
+  const c = String(a.codec || '').toLowerCase();
+  const prof = String(a.profile || '');
+  if (c === 'truehd') return /atmos/i.test(a.title || '') ? 'Dolby TrueHD Atmos' : 'Dolby TrueHD';
+  if (c === 'eac3') return 'Dolby Digital Plus';
+  if (c === 'ac3') return 'Dolby Digital';
+  if (c === 'dts') return /ma/i.test(prof) ? 'DTS-HD MA' : /hra|hi/i.test(prof) ? 'DTS-HD HRA' : /x/i.test(prof) ? 'DTS:X' : 'DTS';
+  return c.toUpperCase();
+}
 // Ce poate reda dispozitivul. Pe calculator: H.264 + AAC/MP3/Opus în MP4/WebM direct, restul convertit;
 // sunetul iese în stereo din calculator, deci fără Dolby spre soundbar.
 function deviceSettings(id) {
   const d = getDevice(id);
   if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
+  if (d && d.native) return { ...store.settings, hevc: true, hdr: true, mkv: true, uhd: true, native: true };
   return { ...store.settings, ...media.deviceCaps(d, store.settings.tvCaps) };
 }
 
@@ -436,8 +474,11 @@ async function ensureSession(deviceId) {
   if (cur.session) cur.session.close();
   const device = getDevice(deviceId);
   if (!device) throw new Error(tr("Televizorul nu mai e în rețea"));
-  if (!device.local) log(tr("mă conectez la {} ({})", device.name, device.address));
-  const s = device.local ? new LocalSession(send) : new CastSession(device);
+  if (!device.local && !device.native) log(tr("mă conectez la {} ({})", device.name, device.address));
+  const s = device.local ? new LocalSession(send)
+    : device.native ? new MpvSession({ audioDevice: await nativeAudioDevice(), geometry: nativeGeometry(), log,
+      extraArgs: process.env.TRULLY_MPV_ARGS && !app.isPackaged ? JSON.parse(process.env.TRULLY_MPV_ARGS) : undefined })
+      : new CastSession(device);
   await s.connect();
   s.on('status', (st) => {
     if (!cur.loading && cur.session === s) onStatus(st);
@@ -529,7 +570,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       subtitle = (choices.find((c) => c.kind === 'external') || romanian || preferred || embedded[0] || choices[0]).id;
     }
     const chosen = choices.find((c) => c.id === subtitle) || choices[0];
-    const burn = chosen.kind === 'image' ? chosen.index : null;
+    // cu mpv nimic nu se convertește: fișierul, sunetul și subtitrările imagine merg așa cum sunt
+    const nativeTarget = !!(getDevice(deviceId) || {}).native;
+    const burn = chosen.kind === 'image' && !nativeTarget ? chosen.index : null;
 
     // setările plus ce știe televizorul ales (HEVC, HDR, MKV, 4K)
     const settings = deviceSettings(deviceId);
@@ -538,7 +581,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         (media.videoPassable(info.video, settings) ? tr("merge direct pe televizor") : tr("se convertește în SDR")));
     }
     // Sunet surround spre soundbar / receiver (Dolby), dacă e ales în setări.
-    let surround = preparedDolby?.plan ?? (noDirect ? null : media.surroundPlan(info, audioIndex, burn, settings));
+    let surround = nativeTarget ? null : preparedDolby?.plan ?? (noDirect ? null : media.surroundPlan(info, audioIndex, burn, settings));
     let playFile = preparedDolby?.file || q.file;
     if (!preparedDolby && surround?.kind === 'prepare') {
       const result = await prepareDolbyForPlayback(q, info, audioIndex, burn, surround, settings, attempt);
@@ -553,7 +596,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       }
       send('status', { state: 'LOADING', title: q.name, file: q.file });
     }
-    const direct = !!surround || (!noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
+    const direct = nativeTarget || !!surround || (!noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
@@ -566,7 +609,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         else log(tr("cadrele cheie sunt prea rare pentru copiere; transcodez"));
       } catch (e) { log(tr("indexarea cadrelor cheie a eșuat: ") + e.message); }
     }
-    const mode = surround ? 'surround' : direct ? 'direct' : keyframes ? 'copy' : 'hls';
+    const mode = nativeTarget ? 'native' : surround ? 'surround' : direct ? 'direct' : keyframes ? 'copy' : 'hls';
 
     attempt.signal.throwIfAborted();
     // Fluxul vechi rămâne disponibil până când televizorul confirmă noua încărcare.
@@ -647,16 +690,26 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       textTrackStyle: textTrackStyle(),
     };
     if (!direct) { mediaInfo.hlsSegmentFormat = 'ts'; mediaInfo.hlsVideoSegmentFormat = 'mpeg2_ts'; }
+    if (nativeTarget) {
+      // fișierul de pe disc; un torrent încă în descărcare se citește prin serverul Trully
+      mediaInfo.native = {
+        file: streaming ? null : playFile, aid: audioIndex + 1,
+        sid: chosen.kind === 'image' ? chosen.index + 1 : null, audioDelay: audioDelayFor(deviceId) / 1000,
+      };
+    }
 
     if (startAt == null) {
       const saved = store.getPosition(q.file);
       startAt = saved ? saved.pos : 0;
     }
 
-    const audioLabel = surround ? ({ ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus' }[surround.target] || surround.target) : null;
+    const nativeAudio = info.audio[audioIndex];
+    const passthrough = nativeAudio && /^(truehd|eac3|ac3|dts)$/i.test(nativeAudio.codec || '');
+    const audioLabel = nativeTarget ? (passthrough ? tr("{} neschimbat spre receiver", nativeAudioName(nativeAudio)) : tr("{} decodat de calculator", nativeAudioName(nativeAudio)))
+      : surround ? ({ ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus' }[surround.target] || surround.target) : null;
     const label = {
       surround: tr("{} spre soundbar{}", audioLabel, surround && surround.kind === 'prepare' ? tr(" (sunet convertit)") : ''),
-      direct: tr("redare directă"), copy: tr("video copiat, sunet convertit"), hls: tr("transcodare"),
+      direct: tr("redare directă"), copy: tr("video copiat, sunet convertit"), hls: tr("transcodare"), native: audioLabel,
     }[mode];
     log(`${label}: ${q.name}${startAt ? tr(" de la {}s", Math.round(startAt)) : ''}`);
 
@@ -1031,7 +1084,9 @@ ipcMain.handle('media:summary', async (_e, file) => {
     const plan = media.surroundPlan(info, aud.index, null, opts);
     const name = CODEC[aud.codec] || aud.codec.toUpperCase();
     let text;
-    if (plan && plan.kind === 'direct') text = tr("{} {} spre soundbar", name, ch);
+    if (opts.native) text = /^(truehd|eac3|ac3|dts)$/i.test(aud.codec || '')
+      ? tr("{} neschimbat spre receiver", `${nativeAudioName(aud)} ${ch}`) : tr("{} decodat de calculator", `${name} ${ch}`);
+    else if (plan && plan.kind === 'direct') text = tr("{} {} spre soundbar", name, ch);
     else if (plan) text = `${name} ${ch} → ${plan.target === 'eac3' ? 'Dolby Digital Plus' : 'Dolby Digital'}`;
     else text = aud.channels > 2 ? tr("{} {}, redat stereo", name, ch) : tr("Sunet {}", ch);
     out.push({ icon: 'sound', text });
@@ -1600,6 +1655,21 @@ ipcMain.handle('track:audio', (_e, audioIndex) => {
 });
 
 ipcMain.handle('track:subtitle', (_e, id) => setSubtitle(id));
+
+// Setările sunetului direct: ieșirile audio văzute de mpv și ecranele.
+ipcMain.handle('native:options', async () => {
+  if (!nativeDevice()) return null;
+  const { screen } = require('electron');
+  const primary = screen.getPrimaryDisplay();
+  return {
+    devices: await audioDevices().catch(() => []),
+    auto: await nativeAudioDevice().then((d) => (store.settings.nativeAudioDevice ? null : d)).catch(() => null),
+    screens: screen.getAllDisplays().map((d, i) => ({
+      id: String(d.id), primary: d.id === primary.id,
+      label: tr("Ecranul {} · {}×{}", i + 1, Math.round(d.size.width * (d.scaleFactor || 1)), Math.round(d.size.height * (d.scaleFactor || 1))) + (d.id === primary.id ? tr(" (principal)") : ''),
+    })),
+  };
+});
 async function setSubtitle(id) {
   if (!cur.info || !cur.session || cur.loading) return;
   const prev = (cur.choices || []).find((c) => c.id === cur.subtitle) || {};
@@ -1655,7 +1725,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
+const SAFE_SETTINGS = ['nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
   'torrentEncryption', 'torrentStealth', 'torrentVpnOnly'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
