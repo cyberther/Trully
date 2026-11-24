@@ -107,6 +107,8 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.once('closed', () => { win = null; closing = true; });
+  win.on('enter-full-screen', () => send('fullscreen', true));
+  win.on('leave-full-screen', () => send('fullscreen', false));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Doar pentru dezvoltare: TRULLY_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
   // TRULLY_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
@@ -1677,6 +1679,23 @@ ipcMain.handle('track:audio', (_e, audioIndex) => {
 });
 
 ipcMain.handle('track:subtitle', (_e, id) => setSubtitle(id));
+
+// Ecran complet pentru toată fereastra (nu doar pentru film), ca bara de comenzi să rămână la îndemână.
+// La ieșire, fereastra revine maximizată dacă era maximizată înainte.
+let wasMaximized = false;
+ipcMain.handle('window:fullscreen', (_e, on) => {
+  if (!win || win.isDestroyed()) return false;
+  const want = typeof on === 'boolean' ? on : !win.isFullScreen();
+  if (want === win.isFullScreen()) return want;
+  if (want) {
+    wasMaximized = win.isMaximized();
+    win.setFullScreen(true);
+  } else {
+    win.setFullScreen(false);
+    if (wasMaximized) setTimeout(() => { if (win && !win.isDestroyed() && !win.isFullScreen()) win.maximize(); }, 80);
+  }
+  return want;
+});
 
 // ---------- Aplicația Trully de pe televizor ----------
 function tvAppStore() {

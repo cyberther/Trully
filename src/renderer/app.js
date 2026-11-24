@@ -1169,10 +1169,25 @@ function pvStyle(style) {
   pv.style.setProperty('--cue-scale', style.fontScale || 1);
   pv.classList.toggle('cue-bg', /^#000000(?!00)/i.test(style.backgroundColor || '') && !/00$/i.test(style.backgroundColor || ''));
 }
-async function toggleFullscreen() {
-  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-  else await $('pvStage').requestFullscreen().catch(() => {});
+// Ecranul complet e al ferestrei: bara de redare apare peste film când miști mouse-ul.
+const exitFullscreen = () => api.invoke('window:fullscreen', false).catch(() => {});
+async function toggleFullscreen() { await api.invoke('window:fullscreen').catch(() => {}); }
+function fsActivity() {
+  if (!document.body.classList.contains('fs')) return;
+  document.body.classList.add('fs-ui');
+  clearTimeout(fsActivity.t);
+  fsActivity.t = setTimeout(function hide() {
+    // cât timp mouse-ul e pe bară sau un meniu e deschis, bara rămâne
+    if ($('player').matches(':hover') || document.querySelector('.popover:not([hidden])')) { fsActivity.t = setTimeout(hide, 1500); return; }
+    document.body.classList.remove('fs-ui');
+  }, 2500);
 }
+api.on('fullscreen', (on) => { document.body.classList.toggle('fs', !!on); if (on) fsActivity(); else document.body.classList.remove('fs-ui'); });
+document.addEventListener('mousemove', fsActivity);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('fs')) { e.preventDefault(); exitFullscreen(); }
+  else if (document.body.classList.contains('fs')) fsActivity();
+});
 
 api.on('local:load', ({ seq, media, opts }) => {
   pvSeq = seq;
@@ -1231,7 +1246,7 @@ api.on('local:cmd', ({ seq, cmd, value }) => {
   else if (cmd === 'volume') { pv.volume = value.level; pv.muted = !!value.muted; }
   else if (cmd === 'stop') {
     pvReset();
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    exitFullscreen();
     if (state.view === 'player') go('home');
   }
 });
@@ -1272,7 +1287,7 @@ $('sleepBtn').onclick = () => {
   ]);
 };
 $('pvSkipIntro').onclick = (e) => { e.stopPropagation(); api.invoke('intro:skip'); };
-$('pvBack').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); go('home'); };
+$('pvBack').onclick = () => { exitFullscreen(); go('home'); };
 // din bara de jos, înapoi la film când rulează pe calculator
 $('npTitle').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
 $('npImg').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
