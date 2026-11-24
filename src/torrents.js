@@ -33,6 +33,7 @@ class TorrentEngine extends EventEmitter {
     this.log = log || (() => {});
     this.clientPromise = null;
     this.selected = new Map(); // infoHash -> indexul fișierului pornit
+    this.errors = new Map(); // infoHash -> ultima eroare a torrentului
     this.privacy = { encryption: 'prefer', stealth: true, ...privacy };
   }
 
@@ -45,20 +46,20 @@ class TorrentEngine extends EventEmitter {
     const client = await this.clientPromise.catch(() => null);
     if (client && !client.torrents.length) {
       this.clientPromise = null;
+      this.current = null;
       await new Promise((r) => client.destroy(() => r()));
     } else this.pendingRestart = true;
   }
 
   client() {
-    if (this.pendingRestart && this.clientPromise) {
-      // setări schimbate cât rulau torrente: clientul nou pornește când nu mai e niciunul
-      const old = this.clientPromise;
-      old.then((c) => {
-        if (c.torrents.length) return;
-        this.pendingRestart = false;
-        if (this.clientPromise === old) this.clientPromise = null;
-        c.destroy();
-      }).catch(() => {});
+    // setări schimbate cât rulau torrente: clientul nou pornește când nu mai e niciunul.
+    // Verificarea e sincronă, ca să nu închidem clientul chiar când cineva adaugă un torrent în el.
+    if (this.pendingRestart && this.current && !this.current.torrents.length) {
+      const old = this.current;
+      this.pendingRestart = false;
+      this.current = null;
+      this.clientPromise = null;
+      old.destroy();
     }
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
@@ -77,6 +78,7 @@ class TorrentEngine extends EventEmitter {
           ...(stealth ? { peerId: require('crypto').randomBytes(20), userAgent: '', lsd: false } : {}),
         });
         client.on('error', (e) => this.log('torrent: ' + e.message));
+        this.current = client;
         return client;
       })();
       this.clientPromise.catch(() => { this.clientPromise = null; });
@@ -84,13 +86,23 @@ class TorrentEngine extends EventEmitter {
     return this.clientPromise;
   }
 
-  // source: link magnet, adresă http(s) a unui .torrent sau cale spre un fișier .torrent
+  // Torrentul e deschis acum (are conexiuni)?
+  async isOpen(infoHash) {
+    if (!this.current) return false;
+    const t = await Promise.resolve(this.current.get(infoHash)).catch(() => null);
+    return !!(t && !t.destroyed);
+  }
+
+  // source: link magnet, adresă http(s) a unui .torrent, cale spre un fișier .torrent sau conținutul lui
   async open(source, { timeoutMs = 60000 } = {}) {
     const client = await this.client();
-    let input = String(source).trim();
-    if (!/^magnet:/i.test(input) && !/^https?:/i.test(input)) input = await fs.promises.readFile(input);
+    let input = Buffer.isBuffer(source) ? source : String(source).trim();
+    if (!Buffer.isBuffer(input) && !/^magnet:/i.test(input) && !/^https?:/i.test(input)) input = await fs.promises.readFile(input);
     const existing = await Promise.resolve(client.get(input)).catch(() => null);
+    if (client.destroyed) return this.open(source, { timeoutMs });
     const torrent = existing || client.add(input, { path: this.dir, deselect: true, announce: PUBLIC_TRACKERS });
+    // un torrent care cade după ce s-a deschis dispare din client: păstrăm motivul ca să-l putem spune
+    if (!existing) torrent.on('error', (e) => { if (torrent.infoHash) this.errors.set(torrent.infoHash, e.message); this.log('torrent: ' + e.message); });
     if (!torrent.ready) {
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, timeoutMs);
@@ -106,7 +118,9 @@ class TorrentEngine extends EventEmitter {
     }
     // nu descărcăm nimic până nu alege utilizatorul fișierul
     torrent.files.forEach((f) => f.deselect());
-    return this.describe(torrent);
+    // fișierul .torrent (cu lista de fișiere): îl păstrăm ca să-l redeschidem fără să căutăm din nou
+    const meta = torrent.torrentFile ? Buffer.from(torrent.torrentFile) : null;
+    return { ...this.describe(torrent), torrentFile: meta };
   }
 
   describe(torrent) {
@@ -114,13 +128,16 @@ class TorrentEngine extends EventEmitter {
       .map((f, index) => ({ index, name: f.name, path: f.path, length: f.length, video: VIDEO.test(f.name) }))
       .filter((f) => f.video)
       .sort((a, b) => b.length - a.length);
-    return { infoHash: torrent.infoHash, name: torrent.name, length: torrent.length, files };
+    return { infoHash: torrent.infoHash, name: torrent.name, length: torrent.length, single: torrent.files.length === 1, files };
   }
 
   async torrent(infoHash) {
     const client = await this.client();
-    const t = await Promise.resolve(client.get(infoHash));
-    if (!t) throw new Error('torrent necunoscut');
+    const t = await Promise.resolve(client.get(infoHash)).catch(() => null);
+    if (!t || t.destroyed) {
+      const why = this.errors.get(infoHash);
+      throw Object.assign(new Error(why || 'torrent necunoscut'), { code: 'GONE' });
+    }
     return t;
   }
 

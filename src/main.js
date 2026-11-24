@@ -15,7 +15,7 @@ const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
-const { Library } = require('./library');
+const { Library, parse: parseName, code: epCode } = require('./library');
 const { Tmdb } = require('./tmdb');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
@@ -501,6 +501,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       ? ensureSession(deviceId).then((s) => s.relaunch()).then(() => null, (e) => e)
       : null;
     if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
+    // fișier din torrent: îl alegem pentru descărcare (și redeschidem torrentul, dacă trebuie)
+    if (q.torrent) await prepareTorrent(q);
     // torrent în descărcare: totul se citește prin serverul local, pe măsură ce sosesc bucățile
     const streaming = media.isStreaming(q.file);
     send('status', { state: 'LOADING', title: q.name, file: q.file,
@@ -1210,7 +1212,7 @@ let vpnPaused = false;
 function startTorrentStats() {
   if (torrentTimer) return;
   torrentTimer = setInterval(async () => {
-    if (!torrentFiles.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); return; }
+    if (!torrentFiles.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); sendTorrents(); return; }
     // „doar prin VPN”: dacă VPN-ul cade, oprim traficul torrentelor până revine
     const vpnMissing = store.settings.torrentVpnOnly && !(await activeVpn());
     if (vpnMissing !== vpnPaused) {
@@ -1223,6 +1225,8 @@ function startTorrentStats() {
     for (const [file, t] of torrentFiles) {
       const st = await torrentEngine().stats(t.infoHash, t.index).catch(() => null);
       if (!st) { torrentFiles.delete(file); continue; }
+      const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
+      if (saved) { saved.progress = saved.progress || {}; saved.progress[t.index] = st.progress; store.save(); }
       const current = cur.info && cur.info.file === file;
       if (current) send('torrent', st);
       if (st.done && !t.completed) {
@@ -1234,12 +1238,13 @@ function startTorrentStats() {
         addToLibrary([file]);
       }
       // după ce s-a terminat și nu mai rulează, nu mai trimitem bucăți altora
-      if (t.completed && !current) {
+      // (doar dacă torrentul nu descarcă între timp alt episod)
+      if (t.completed && !current && Date.now() - (t.added || 0) > 60000) {
         torrentFiles.delete(file);
-        torrentEngine().remove(t.infoHash).catch((e) => log(e.message));
-        sendTorrentList();
+        if (torrentEngine().selected.get(t.infoHash) === t.index) torrentEngine().remove(t.infoHash).catch((e) => log(e.message));
       }
     }
+    sendTorrents();
   }, 1500);
 }
 
@@ -1266,8 +1271,132 @@ async function waitForTorrentStart(q, signal) {
   }
 }
 
-async function sendTorrentList() {
-  send('torrents', await torrentEngine().list().catch(() => []));
+// ---------- Torrentele ținute minte (fila Torrente) ----------
+// Lista rămâne între porniri. Un torrent se redeschide (conexiuni, descărcare) abia când pornești ceva din el.
+function savedTorrents() {
+  if (!Array.isArray(store.data.torrents)) store.data.torrents = [];
+  return store.data.torrents;
+}
+const torrentMetaDir = () => path.join(app.getPath('userData'), 'torrent-files');
+const torrentMetaFile = (infoHash) => path.join(torrentMetaDir(), String(infoHash).replace(/[^0-9a-f]/gi, '') + '.torrent');
+
+function rememberTorrent(t, source) {
+  const list = savedTorrents();
+  let e = list.find((x) => x.infoHash === t.infoHash);
+  if (!e) { e = { infoHash: t.infoHash, addedAt: Date.now(), progress: {} }; list.unshift(e); }
+  e.name = t.name;
+  e.length = t.length;
+  e.single = !!t.single;
+  e.files = t.files.map(({ index, name, path: p, length }) => ({ index, name, path: p, length }));
+  if (typeof source === 'string' && /^magnet:/i.test(source.trim())) e.magnet = source.trim();
+  if (t.torrentFile) {
+    try {
+      fs.mkdirSync(torrentMetaDir(), { recursive: true });
+      fs.writeFileSync(torrentMetaFile(t.infoHash), t.torrentFile);
+    } catch (err) { log(err.message); }
+  }
+  store.save();
+  return e;
+}
+
+function torrentSourceOf(e) {
+  try { return fs.readFileSync(torrentMetaFile(e.infoHash)); } catch (_) { return e.magnet || null; }
+}
+
+const torrentOpenError = (e) => new Error(e.message === 'timeout'
+  ? tr("Nu am găsit nicio sursă pentru acest torrent într-un minut. Poate nu-l mai trimite nimeni.")
+  : tr("Nu am putut deschide torrentul: ") + e.message);
+
+// Deschide torrentul din lista ținută minte, dacă nu e deja deschis.
+async function ensureTorrentOpen(infoHash) {
+  const eng = torrentEngine();
+  if (await eng.isOpen(infoHash)) return;
+  const e = savedTorrents().find((x) => x.infoHash === infoHash);
+  const src = e && torrentSourceOf(e);
+  if (!src) throw new Error(tr("Torrentul nu mai e deschis. Apasă din nou pe Deschide."));
+  try {
+    rememberTorrent(await eng.open(src), null);
+  } catch (err) { throw torrentOpenError(err); }
+}
+
+// Înainte de redarea unui fișier din torrent: îl alegem pentru descărcare și îl servim cât sosește.
+async function prepareTorrent(q) {
+  const { infoHash, index } = q.torrent;
+  const saved = savedTorrents().find((x) => x.infoHash === infoHash);
+  const complete = saved && saved.progress && saved.progress[index] >= 1 && fs.existsSync(q.file);
+  if (complete) { media.setInput(q.file, null); server.removeStream(q.file); return; }
+  await requireVpn();
+  send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Caut surse pentru torrent…") });
+  await ensureTorrentOpen(infoHash);
+  let sel;
+  try {
+    sel = await torrentEngine().select(infoHash, index);
+  } catch (e) {
+    if (e.code !== 'GONE') throw e;
+    // s-a închis chiar acum: încă o încercare
+    await ensureTorrentOpen(infoHash);
+    sel = await torrentEngine().select(infoHash, index);
+  }
+  if (sel.done()) { media.setInput(sel.file, null); server.removeStream(sel.file); }
+  else { media.setInput(sel.file, server.addStream(sel.file, { length: sel.length, open: sel.open })); infoCache.delete(sel.file); }
+  torrentFiles.set(sel.file, { infoHash, index, name: sel.name, length: sel.length, completed: sel.done(), added: Date.now() });
+  startTorrentStats();
+}
+
+// Ce arată fila Torrente: fiecare torrent cu episoadele (sau filmul) lui, ce s-a descărcat și ce ai văzut.
+async function torrentsView() {
+  const active = torrents ? await torrents.list().catch(() => []) : [];
+  const playing = cur.info && cur.info.file;
+  const loadingFile = cur.loading && queue[cur.index] ? queue[cur.index].file : null;
+  return savedTorrents().map((e) => {
+    const a = active.find((x) => x.infoHash === e.infoHash);
+    const items = (e.files || []).map((f) => {
+      const file = path.join(torrentDir(), f.path);
+      const p = parseName(f.name);
+      const pos = store.getPosition(file);
+      const downloaded = a && a.selected === f.index ? a.progress : ((e.progress || {})[f.index] || 0);
+      return {
+        index: f.index, file, name: f.name, length: f.length, kind: p.kind,
+        season: p.season || null, episode: p.episode || null, code: p.kind === 'episode' ? epCode(p.season, p.episode) : null,
+        title: p.kind === 'episode' ? p.epTitle : p.title, series: p.series || null, year: p.year || null,
+        downloaded, downloading: !!(a && a.selected === f.index && downloaded < 1),
+        position: pos ? pos.pos : null, lastAt: pos ? pos.at : 0, duration: library.duration(file),
+        watched: !!store.data.watched[file], playing: playing === file || loadingFile === file,
+      };
+    });
+    items.sort((x, y) => (x.kind === 'episode' ? 0 : 1) - (y.kind === 'episode' ? 0 : 1)
+      || (x.season || 0) - (y.season || 0) || (x.episode || 0) - (y.episode || 0) || x.name.localeCompare(y.name));
+    const episodes = items.filter((x) => x.kind === 'episode');
+    // ce urmează: un episod început, altfel primul nevăzut după ultimul văzut
+    let next = null;
+    if (episodes.length) {
+      next = episodes.filter((x) => x.position && !x.watched).sort((x, y) => y.lastAt - x.lastAt)[0] || null;
+      if (!next) {
+        let last = -1;
+        episodes.forEach((x, i) => { if (x.watched) last = i; });
+        next = episodes.slice(last + 1).find((x) => !x.watched) || null;
+      }
+    }
+    const top = parseName(e.name || '');
+    return {
+      infoHash: e.infoHash, name: e.name, length: e.length, addedAt: e.addedAt,
+      title: (episodes[0] && episodes[0].series) || (items.length === 1 ? items[0].title : top.series || top.title) || e.name,
+      kind: episodes.length ? 'series' : 'movie',
+      seasons: [...new Set(episodes.map((x) => x.season))],
+      items, next: next ? next.index : null,
+      active: a ? { down: a.down, peers: a.peers } : null,
+      watchedCount: items.filter((x) => x.watched).length,
+    };
+  });
+}
+
+let torrentsSendTimer = null;
+function sendTorrents() {
+  if (torrentsSendTimer) return;
+  torrentsSendTimer = setTimeout(async () => {
+    torrentsSendTimer = null;
+    send('torrents', await torrentsView().catch(() => []));
+  }, 150);
 }
 
 ipcMain.handle('torrent:pick', async () => {
@@ -1281,38 +1410,40 @@ ipcMain.handle('torrent:pick', async () => {
 ipcMain.handle('torrent:open', async (_e, source) => {
   if (!source || !String(source).trim()) throw new Error(tr("Lipește un link magnet sau alege un fișier .torrent."));
   await requireVpn();
+  let t;
   try {
-    const t = await torrentEngine().open(source);
-    if (!t.files.length) throw Object.assign(new Error(tr("Torrentul nu conține niciun film.")), { shown: true });
-    sendTorrentList();
-    return t;
+    t = await torrentEngine().open(source);
   } catch (e) {
-    if (e.shown) throw e;
     log(tr("torrent: ") + e.message);
-    throw new Error(e.message === 'timeout'
-      ? tr("Nu am găsit nicio sursă pentru acest torrent într-un minut. Poate nu-l mai trimite nimeni.")
-      : tr("Nu am putut deschide torrentul: ") + e.message);
+    throw torrentOpenError(e);
   }
+  if (!t.files.length) {
+    // nimic de redat: nu-l ținem deschis
+    torrentEngine().remove(t.infoHash).catch(() => {});
+    throw new Error(tr("Torrentul nu conține niciun film."));
+  }
+  rememberTorrent(t, source);
+  // deschis doar ca să vedem ce conține: nu-l ținem conectat până nu pornești ceva din el
+  if (!torrentEngine().selected.has(t.infoHash)) torrentEngine().remove(t.infoHash).catch(() => {});
+  sendTorrents();
+  return { infoHash: t.infoHash };
 });
 
-ipcMain.handle('torrent:play', async (_e, { infoHash, index, deviceId }) => {
-  await requireVpn();
-  const sel = await torrentEngine().select(infoHash, index);
-  if (!sel.done()) {
-    media.setInput(sel.file, server.addStream(sel.file, { length: sel.length, open: sel.open }));
-  }
-  infoCache.delete(sel.file);
-  torrentFiles.set(sel.file, { infoHash, index, name: sel.name, length: sel.length, completed: sel.done() });
-  startTorrentStats();
-  sendTorrentList();
+ipcMain.handle('torrent:saved', () => torrentsView());
+
+ipcMain.handle('torrent:play', async (_e, { infoHash, index, deviceId, fromStart }) => {
+  const view = (await torrentsView()).find((x) => x.infoHash === infoHash);
+  if (!view) throw new Error(tr("Torrentul nu mai e în listă."));
+  // coada: toate fișierele torrentului, în ordine, ca „⏭” să pornească episodul următor
   queue.length = 0;
-  queue.push({ file: sel.file, name: sel.name, torrent: { infoHash, index, length: sel.length } });
-  return play({ index: 0, deviceId, startAt: null });
+  for (const it of view.items) queue.push({ file: it.file, name: it.name, torrent: { infoHash, index: it.index, length: it.length } });
+  const at = Math.max(0, view.items.findIndex((it) => it.index === index));
+  if (fromStart) store.clearPosition(view.items[at].file);
+  return play({ index: at, deviceId, startAt: fromStart ? 0 : null });
 });
 
-ipcMain.handle('torrent:list', () => torrentEngine().list());
-
-ipcMain.handle('torrent:remove', async (_e, { infoHash, deleteFiles }) => {
+// Oprește descărcarea (torrentul rămâne în listă, ce s-a descărcat rămâne pe disc).
+async function stopTorrent(infoHash) {
   for (const [file, t] of torrentFiles) {
     if (t.infoHash !== infoHash) continue;
     if (cur.info && cur.info.file === file) await stopPlayback(false);
@@ -1320,9 +1451,31 @@ ipcMain.handle('torrent:remove', async (_e, { infoHash, deleteFiles }) => {
     server.removeStream(file);
     torrentFiles.delete(file);
   }
-  await torrentEngine().remove(infoHash, { deleteFiles });
-  if (deleteFiles) { library.scan(); sendLibrary(true); }
-  sendTorrentList();
+  await torrentEngine().remove(infoHash);
+}
+ipcMain.handle('torrent:stop', async (_e, infoHash) => {
+  await stopTorrent(infoHash);
+  sendTorrents();
+});
+
+// Scoate torrentul din listă; deleteFiles: șterge și filmele descărcate (doar din folderul Trully Torrents).
+ipcMain.handle('torrent:forget', async (_e, { infoHash, deleteFiles }) => {
+  const e = savedTorrents().find((x) => x.infoHash === infoHash);
+  await stopTorrent(infoHash);
+  store.data.torrents = savedTorrents().filter((x) => x.infoHash !== infoHash);
+  store.save();
+  fs.promises.rm(torrentMetaFile(infoHash), { force: true }).catch(() => {});
+  if (deleteFiles && e) {
+    const files = (e.files || []).map((f) => path.join(torrentDir(), f.path));
+    const target = e.single ? files[0] : e.name && path.join(torrentDir(), e.name);
+    if (target && path.resolve(target).startsWith(path.resolve(torrentDir()) + path.sep)) {
+      await fs.promises.rm(target, { recursive: true, force: true }).catch((err) => log(err.message));
+    }
+    for (const f of files) if (library.roots.includes(f)) library.removeRoot(f);
+    library.scan();
+    sendLibrary(true);
+  }
+  sendTorrents();
 });
 
 // ---------- Telecomanda televizorului (volumul soundbarului) ----------
@@ -1654,7 +1807,8 @@ async function phoneImage(id) {
 const phoneArtCache = new Map();
 async function phoneArt() {
   if (!cur.info || !cur.info.video) return null;
-  const t = Math.floor(currentPosition() / 120) * 120 + 30;
+  // cadru fix (ca în bibliotecă): imaginea nu se schimbă cât rulează filmul
+  const t = Math.round(Math.min(600, (cur.info.duration || 600) * 0.12));
   const key = cur.info.file + '|' + t;
   if (!phoneArtCache.has(key)) {
     phoneArtCache.set(key, await media.thumbnail(cur.info.file, Math.min(t, Math.max(0, (cur.info.duration || t) - 5)), 640, !!cur.info.video.hdr));

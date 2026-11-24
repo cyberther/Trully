@@ -112,9 +112,10 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
 
   // Torrent: deschide, alege fișierul (cfg.pick = regex) și pornește cât se descarcă, apoi derulează.
   async function torrent(dev) {
-    const t = await invoke('torrent:open', cfg.source);
-    out(`torrent „${t.name}”: ${t.files.map((f) => `${f.name} (${Math.round(f.length / 1e6)} MB)`).join(', ')}`);
-    const file = t.files.find((f) => cfg.pick && new RegExp(cfg.pick, 'i').test(f.name)) || t.files[0];
+    const { infoHash } = await invoke('torrent:open', cfg.source);
+    const t = (await invoke('torrent:saved')).find((x) => x.infoHash === infoHash);
+    out(`torrent „${t.name}”: ${t.items.map((f) => `${f.name} (${Math.round(f.length / 1e6)} MB)`).join(', ')}`);
+    const file = t.items.find((f) => cfg.pick && new RegExp(cfg.pick, 'i').test(f.name)) || t.items[0];
     const t0 = Date.now();
     invoke('torrent:play', { infoHash: t.infoHash, index: file.index, deviceId: dev.id }).catch((e) => out('EȘEC play', e.message));
     let st = await waitPlaying(180000);

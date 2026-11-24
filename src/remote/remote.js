@@ -51,7 +51,7 @@
       $('mute').classList.toggle('on', !!np.muted);
       $('intro').hidden = !np.intro;
       if (np.intro) $('intro').textContent = np.intro.label;
-      const key = np.file + '|' + Math.floor((np.position || 0) / 120);
+      const key = np.file; // cadru fix, nu se schimbă cât rulează
       if (key !== artKey) { artKey = key; $('art').src = base + '/art?k=' + encodeURIComponent(key); }
       const sel = $('subs');
       const opts = (np.subtitles || []).map((o) => o.id + '|' + o.label).join('\n');

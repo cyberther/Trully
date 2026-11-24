@@ -52,10 +52,10 @@
     <nav class="tabs" role="tablist" aria-label="Secțiuni">
       <button role="tab" class="tab" data-view="home" aria-selected="true">Acasă</button>
       <button role="tab" class="tab" data-view="library" aria-selected="false">Bibliotecă</button>
+      <button role="tab" class="tab" data-view="torrents" aria-selected="false">Torrente</button>
     </nav>
     <div class="titlebar-end">
       <button id="phoneBtn" class="btn small ghost" title="Telecomandă pe telefon"><svg class="ic"><use href="#i-phone"/></svg>Telefon</button>
-      <button id="torrentBtn" class="btn small ghost" title="Film din torrent (magnet sau .torrent)"><svg class="ic"><use href="#i-magnet"/></svg>Torrent</button>
       <button id="deviceBtn" class="device-chip" aria-haspopup="true" aria-expanded="false">
         <span class="dot" id="deviceDot"></span>
         <svg class="ic"><use href="#i-tv"/></svg>
@@ -166,6 +166,45 @@
         <div id="epRows"></div>
       </div>
       <p id="seriesEnd" class="muted end-line"></p>
+    </section>
+
+    <!-- TORRENTE -->
+    <section id="view-torrents" class="view" hidden>
+      <div id="torList">
+        <div class="page-head"><h1>Torrente</h1></div>
+        <form id="torForm" class="t-add">
+          <div class="t-source">
+            <input id="tSource" placeholder="Lipește un link magnet (magnet:?xt=urn:btih:…)" spellcheck="false" autocomplete="off" aria-label="Link magnet sau fișier .torrent">
+            <button type="button" class="btn" id="tFile"><svg class="ic"><use href="#i-file"/></svg>Fișier .torrent…</button>
+            <button class="btn primary" id="tOpen">Deschide</button>
+          </div>
+          <p class="err small" id="tErr" role="alert"></p>
+          <p class="muted small t-note">Se descarcă doar ce pornești, cât te uiți. Filmele rămân salvate în Video → Trully Torrents și trec singure în Bibliotecă după ce s-au descărcat.</p>
+        </form>
+        <div id="torCards" class="t-cards"></div>
+        <p id="torNone" class="muted center t-none" hidden>Niciun torrent încă. Lipește un link magnet mai sus sau trage în fereastră un fișier .torrent.</p>
+      </div>
+      <div id="torDetail" hidden>
+        <div class="series-head">
+          <button class="icon-btn" id="torBack" aria-label="Înapoi"><svg class="ic"><use href="#i-chev-l"/></svg></button>
+          <div class="series-title">
+            <h1 id="torTitle"></h1>
+            <p id="torSub" class="muted"></p>
+          </div>
+          <div class="row-actions">
+            <button class="btn" id="torStop" hidden><svg class="ic"><use href="#i-stop"/></svg><span>Oprește descărcarea</span></button>
+            <button class="icon-btn" id="torMore" aria-label="Mai multe"><svg class="ic"><use href="#i-more"/></svg></button>
+            <button class="btn primary" id="torPlay"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+          </div>
+        </div>
+        <p id="torLive" class="t-live" hidden></p>
+        <div id="torSeasons" class="seg seasons" role="tablist" aria-label="Sezon"></div>
+        <div class="ep-table" role="table" aria-label="Fișiere">
+          <div class="ep-row ep-headrow" role="row"><span></span><span>Episod</span><span>Titlu</span><span class="num">Mărime</span><span>Stare</span><span></span></div>
+          <div id="torRows"></div>
+        </div>
+        <p class="muted small end-line" id="torName"></p>
+      </div>
     </section>
 
     <!-- PLAYER PE ACEST CALCULATOR -->
@@ -347,29 +386,6 @@
       <p class="phone-url"><span id="phoneUrl"></span></p>
       <p class="muted small">Oricine are acest link pe rețeaua ta poate controla redarea. Dacă l-ai dat cuiva, schimbă-l.</p>
       <div class="row-actions"><button type="button" class="btn small" id="phoneReset">Schimbă linkul</button></div>
-    </form>
-  </dialog>
-
-  <!-- TORRENT -->
-  <dialog id="tDialog" class="dialog t-dialog">
-    <form method="dialog" id="tForm">
-      <div class="dialog-head"><h2>Film din torrent</h2><button value="close" class="icon-btn" formnovalidate aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
-      <p class="muted small">Lipește un link magnet sau alege un fișier .torrent. Filmul pornește pe televizor cât se descarcă și rămâne salvat în Video → Trully Torrents.</p>
-      <div class="t-source">
-        <input id="tSource" placeholder="magnet:?xt=urn:btih:…" spellcheck="false" autocomplete="off" aria-label="Link magnet sau fișier .torrent">
-        <button type="button" class="btn" id="tFile"><svg class="ic"><use href="#i-file"/></svg>Fișier .torrent…</button>
-        <button class="btn" id="tOpen" value="open">Deschide</button>
-      </div>
-      <p class="err small" id="tErr" role="alert"></p>
-      <div id="tFound" class="t-found" hidden>
-        <b id="tName"></b>
-        <label class="field" id="tFileField"><span>Filmul din torrent</span><select id="tFileSel"></select></label>
-        <div class="row-actions"><button class="btn primary" id="tPlay" value="play"><svg class="ic"><use href="#i-play"/></svg><span id="tPlayLabel">Pornește pe televizor</span></button></div>
-      </div>
-      <div id="tListWrap" class="t-list-wrap" hidden>
-        <h3>Se descarcă</h3>
-        <ul id="tList" class="t-list"></ul>
-      </div>
     </form>
   </dialog>
 
