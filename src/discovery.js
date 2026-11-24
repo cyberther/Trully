@@ -30,7 +30,14 @@ class Discovery extends EventEmitter {
       const id = (s.txt && s.txt.id) || s.name;
       if (devices.delete(id)) this.emit('change');
     });
-    return { bonjour, browser, devices };
+    // aplicația Trully de pe televizor (Android TV / Google TV)
+    const tvBrowser = bonjour.find({ type: 'trully' });
+    tvBrowser.on('up', (s) => this._addTv(s, localAddress, devices));
+    tvBrowser.on('txt-update', (s) => this._addTv(s, localAddress, devices));
+    tvBrowser.on('down', (s) => {
+      if (devices.delete('trullytv:' + ((s.txt && s.txt.id) || s.name))) this.emit('change');
+    });
+    return { bonjour, browser, tvBrowser, devices };
   }
 
   _add(s, localAddress, devices) {
@@ -49,6 +56,18 @@ class Discovery extends EventEmitter {
       port: s.port || 8009,
       group: txt.md === 'Google Cast Group',
     });
+    this.emit('change');
+  }
+
+  _addTv(s, localAddress, devices) {
+    const txt = s.txt || {};
+    const address =
+      (s.addresses || []).find((a) => IPV4.test(a)) ||
+      (s.referer && IPV4.test(s.referer.address) ? s.referer.address : null);
+    if (!address) return;
+    const id = 'trullytv:' + (txt.id || s.name);
+    const name = String(s.name || '').replace(/^Trully\s*·\s*/, '') || address;
+    devices.set(id, { id, name, model: 'trullytv', address, localAddress, port: s.port || 47830, group: false, trullyTv: true, tvId: txt.id || s.name });
     this.emit('change');
   }
 
@@ -72,7 +91,7 @@ class Discovery extends EventEmitter {
     for (const address of addresses) {
       try {
         const source = this.interfaces.get(address);
-        if (source) source.browser.update();
+        if (source) { source.browser.update(); source.tvBrowser && source.tvBrowser.update(); }
         else this.interfaces.set(address, this._open(address));
       } catch (error) { this.log(`mDNS (${address}): ${error.message}`); }
     }
@@ -95,9 +114,10 @@ class Discovery extends EventEmitter {
     return [...devices.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  _close(address, { browser, bonjour }) {
+  _close(address, { browser, tvBrowser, bonjour }) {
     this.interfaces.delete(address);
     try { browser.stop(); } catch (_) {}
+    try { tvBrowser && tvBrowser.stop(); } catch (_) {}
     try { bonjour.destroy(); } catch (_) {}
   }
 

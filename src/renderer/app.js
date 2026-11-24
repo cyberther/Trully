@@ -128,13 +128,14 @@ function renderDevices() {
     const t = h('span');
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
-    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
+    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.trullyTv ? tr("Aplicația Trully de pe televizor") : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
     b.onclick = async () => {
       state.settings = await api.invoke('settings:set', { lastDevice: dev.id });
       renderDevices(); renderHome(); closePops();
+      if (dev.trullyTv && !dev.paired) { beginTvAppPairing(dev.id); return; }
       if (moveHere) {
         toast(tr("Mut filmul pe {}…", dev.name), 'info', 3000);
         api.invoke('play:move', dev.id).catch((e) => toast(cleanErr(e), 'err'));
@@ -761,12 +762,16 @@ vol.addEventListener('change', () => {
 // Asocierea pornește la fel din bara de jos sau din Setări → Sunet.
 $('sRemotePair').onclick = () => beginPairing($('sRemotePair'));
 $('volPairBtn').onclick = () => beginPairing($('volPairBtn'));
+let pairTvApp = null; // deviceId când asociem aplicația Trully de pe televizor
 async function beginPairing(button) {
   const d = currentDevice();
   if (!d) return;
   button.disabled = true;
   try {
     await api.invoke('remote:pairStart', d.id);
+    pairTvApp = null;
+    $('pairCode').maxLength = 6;
+    $('pairCode').pattern = '[0-9A-Fa-f]{6}';
     $('pairCode').value = '';
     $('pairErr').textContent = '';
     $('pairFor').textContent = tr("Pe {} a apărut un cod de 6 caractere. Scrie-l aici.", d.name);
@@ -778,12 +783,36 @@ async function beginPairing(button) {
     button.disabled = false;
   }
 }
+// Aplicația Trully de pe televizor: codul de 4 cifre apare pe ecranul ei.
+async function beginTvAppPairing(deviceId) {
+  try {
+    const { name } = await api.invoke('tvapp:pairStart', deviceId);
+    pairTvApp = deviceId;
+    $('pairCode').maxLength = 4;
+    $('pairCode').pattern = '[0-9]{4}';
+    $('pairCode').value = '';
+    $('pairErr').textContent = '';
+    $('pairFor').textContent = tr("Pe {}, în aplicația Trully, a apărut un cod de 4 cifre. Scrie-l aici.", name);
+    if (!$('pairDialog').open) $('pairDialog').showModal();
+    $('pairCode').focus();
+  } catch (e) {
+    toast(tr("Deschide aplicația Trully pe televizor și încearcă din nou."), 'err');
+  }
+}
+api.on('tvapp:pair', ({ deviceId }) => beginTvAppPairing(deviceId));
 $('pairForm').onsubmit = async (event) => {
-  if (event.submitter?.value === 'close') { api.invoke('remote:pairCancel'); return; }
+  if (event.submitter?.value === 'close') { if (!pairTvApp) api.invoke('remote:pairCancel'); return; }
   event.preventDefault();
   const ok = $('pairOk');
   ok.disabled = true;
   try {
+    if (pairTvApp) {
+      await api.invoke('tvapp:pairFinish', { deviceId: pairTvApp, code: $('pairCode').value });
+      pairTvApp = null;
+      $('pairDialog').close();
+      toast(tr("Gata, televizorul e asociat. Pornește din nou filmul."), 'info', 6000);
+      return;
+    }
     await api.invoke('remote:pairFinish', $('pairCode').value);
     $('pairDialog').close();
     toast(tr("Gata: volumul din Trully schimbă acum volumul soundbarului."), 'info', 5000);
@@ -793,7 +822,7 @@ $('pairForm').onsubmit = async (event) => {
     ok.disabled = false;
   }
 };
-$('pairDialog').addEventListener('cancel', () => api.invoke('remote:pairCancel'));
+$('pairDialog').addEventListener('cancel', () => { if (!pairTvApp) api.invoke('remote:pairCancel'); pairTvApp = null; });
 $('sRemoteForget').onclick = () => { const d = currentDevice(); if (d) api.invoke('remote:forget', d.id); };
 api.on('remote', (r) => { state.remotePaired = r.paired; renderRemote(); });
 $('audioSel').onchange = async (event) => {
@@ -1293,6 +1322,8 @@ function renderSettings() {
   $('sSubSize').value = s.subSize; paintRange($('sSubSize'));
   $('sSubSizeVal').textContent = Math.round(s.subSize * 100) + '%';
   $('sSubBg').checked = !!s.subBackground;
+  $('sSubPos').value = s.subPosition || 0; paintRange($('sSubPos'));
+  $('sSubPosVal').textContent = subPosLabel(s.subPosition || 0);
   $('osKey').value = s.osApiKey || '';
   $('osLangs').value = s.subLanguages || 'ro,en';
   $('sTorEnc').value = s.torrentEncryption || 'prefer';
@@ -1362,6 +1393,9 @@ $('sForce').onchange = () => saveSetting({ forceTranscode: $('sForce').checked }
 $('sSubSize').oninput = () => { paintRange($('sSubSize')); $('sSubSizeVal').textContent = Math.round($('sSubSize').value * 100) + '%'; };
 $('sSubSize').onchange = () => saveSetting({ subSize: +$('sSubSize').value }, true);
 $('sSubBg').onchange = () => saveSetting({ subBackground: $('sSubBg').checked }, true);
+function subPosLabel(v) { return +v ? tr("+{}%", Math.round(v * 100)) : tr("jos"); }
+$('sSubPos').oninput = () => { paintRange($('sSubPos')); $('sSubPosVal').textContent = subPosLabel($('sSubPos').value); };
+$('sSubPos').onchange = () => saveSetting({ subPosition: +$('sSubPos').value }, true);
 $('osKey').onchange = () => saveSetting({ osApiKey: $('osKey').value.trim() });
 $('osLangs').onchange = () => saveSetting({ subLanguages: $('osLangs').value.trim() || 'ro,en' });
 async function renderOs() {

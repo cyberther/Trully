@@ -209,6 +209,9 @@ class MpvSession extends EventEmitter {
     await this.set('sub-scale', style.fontScale || 1).catch(() => {});
     const bg = style.backgroundColor && !/00$/.test(style.backgroundColor);
     await this.set('sub-border-style', bg ? 'background-box' : 'outline-and-shadow').catch(() => {});
+    // mai sus față de marginea de jos (mpv numără pe o înălțime de 720)
+    const pos = this.opts.getPosition ? this.opts.getPosition() : 0;
+    await this.set('sub-margin-y', Math.round(22 + pos * 720)).catch(() => {});
   }
 
   // ids: pistele text (VTT de la serverul Trully), ca la Cast. O pistă imagine e aleasă prin media.native.sid.
