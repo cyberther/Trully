@@ -335,6 +335,7 @@
     "Pe {} a apărut un cod de 6 caractere. Scrie-l aici.": "A 6-character code appeared on {}. Type it here.",
     "Gata: volumul din Trully schimbă acum volumul soundbarului.": "Done: Trully's volume now changes the soundbar volume.",
     "Televizorul nu mai recunoaște Trully ca telecomandă. Asociază-l din nou din Setări → Sunet.": "The TV no longer recognizes Trully as a remote. Pair it again in Settings → Audio.",
+    "Televizorul nu mai recunoaște Trully ca telecomandă, așa că nu l-am putut stinge. Asociază-l din nou din Setări → Sunet.": "The TV no longer recognizes Trully as a remote, so it could not be turned off. Pair it again in Settings → Audio.",
     "asocierea a eșuat: ": "pairing failed: ",
     "Televizorul nu a pornit asocierea. Verifică să fie pornit și în aceeași rețea.": "The TV did not start pairing. Make sure it is on and on the same network.",
     "Pornește din nou asocierea.": "Start pairing again.",

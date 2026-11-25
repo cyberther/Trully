@@ -8,7 +8,7 @@ const forge = require('node-forge');
 
 const PAIR_PORT = 6467;
 const REMOTE_PORT = 6466;
-const KEY = { VOLUME_UP: 24, VOLUME_DOWN: 25, VOLUME_MUTE: 164, WAKEUP: 224, SLEEP: 223 };
+const KEY = { POWER: 26, VOLUME_UP: 24, VOLUME_DOWN: 25, VOLUME_MUTE: 164, WAKEUP: 224, SLEEP: 223 };
 
 // ---------- protobuf minim (doar ce folosesc mesajele de aici) ----------
 
@@ -229,6 +229,7 @@ class TvRemote extends EventEmitter {
       // RemoteStart: televizorul spune dacă e pornit
       const st = decode(m[40][0]);
       this.started = !!(st[1] && st[1][0]);
+      this.emit('start', this.started);
       onReady();
     } else if (m[50]) {
       const v = decode(m[50][0]);
@@ -246,9 +247,28 @@ class TvRemote extends EventEmitter {
   }
 
   // Aprinde televizorul din standby (tasta WAKEUP nu-l stinge dacă e deja pornit).
-  wake() { return this.key(KEY.WAKEUP); }
-  // Pune televizorul în standby (tasta SLEEP nu-l aprinde dacă e deja stins).
-  standby() { return this.key(KEY.SLEEP); }
+  // Sony (și alte Google TV) ignoră WAKEUP / SLEEP primite prin telecomandă; POWER merge, dar comută.
+  // Așa că trimitem POWER doar când televizorul spune că e în starea opusă.
+  // Starea (pornit / în standby) vine puțin după conectare; o așteptăm cel mult 3 secunde.
+  async powerState() {
+    await this.connect();
+    if (this.started === undefined) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3000);
+        this.once('start', () => { clearTimeout(timer); resolve(); });
+      });
+    }
+    return this.started;
+  }
+  async wake() {
+    await this.powerState();
+    if (this.started === false) return this.key(KEY.POWER);
+    return this.key(KEY.WAKEUP);
+  }
+  async standby() {
+    await this.powerState();
+    if (this.started !== false) return this.key(KEY.POWER);
+  }
 
   // Deschide o aplicație după adresa ei (ex. trully://open), ca un link apăsat pe televizor.
   async launch(url) {

@@ -1637,7 +1637,15 @@ function remotePairedList() { return Object.keys(remoteStore().paired); }
 function sendRemoteState() { send('remote', { paired: remotePairedList() }); }
 
 function forgetRemote(deviceId) {
+  const d = getDevice(deviceId);
   delete remoteStore().paired[deviceId];
+  // aplicația Trully de pe televizor folosește asocierea televizorului cu aceeași adresă
+  if (d && d.trullyTv) {
+    for (const id of Object.keys(remoteStore().paired)) {
+      const c = discovery.get(id);
+      if (c && c.address === d.address) delete remoteStore().paired[id];
+    }
+  }
   saveRemoteStore();
   remotes.get(deviceId)?.close();
   remotes.delete(deviceId);
@@ -2355,7 +2363,13 @@ async function tvStandby(deviceId) {
   // televizorul închide aplicația abia după oprire; o mică pauză ca tasta să ajungă după
   await new Promise((r) => setTimeout(r, 1500));
   try { await remoteFor(deviceId).standby(); log(tr("televizorul {} e în standby", d.name)); }
-  catch (e) { log(tr("nu am putut stinge televizorul: ") + e.message); }
+  catch (e) {
+    log(tr("nu am putut stinge televizorul: ") + e.message);
+    if (e.code === 'NOT_PAIRED') {
+      forgetRemote(deviceId);
+      send('toast', tr("Televizorul nu mai recunoaște Trully ca telecomandă, așa că nu l-am putut stinge. Asociază-l din nou din Setări → Sunet."));
+    }
+  }
 }
 ipcMain.handle('sleep:set', (_e, mode) => setSleep(mode));
 
