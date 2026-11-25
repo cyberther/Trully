@@ -182,20 +182,23 @@
           <p class="err small" id="tErr" role="alert"></p>
           <p class="muted small t-note">Se descarcă doar ce pornești sau ce alegi să descarci. Filmele rămân în folderul descărcărilor (Setări → Torrente) și trec singure în Bibliotecă după ce s-au descărcat.</p>
         </form>
-        <div id="torCards" class="t-cards"></div>
+        <div id="torCards" class="t-grid"></div>
         <p id="torNone" class="muted center t-none" hidden>Niciun torrent încă. Lipește un link magnet mai sus sau trage în fereastră un fișier .torrent.</p>
       </div>
       <div id="torDetail" hidden>
-        <div class="series-head">
-          <button class="icon-btn" id="torBack" aria-label="Înapoi"><svg class="ic"><use href="#i-chev-l"/></svg></button>
-          <div class="series-title">
+        <div class="t-hero" id="torHero">
+          <div class="t-hero-media"><img id="torBackdrop" alt=""></div>
+          <button class="icon-btn t-back" id="torBack" aria-label="Înapoi"><svg class="ic"><use href="#i-chev-l"/></svg></button>
+          <div class="t-hero-body">
             <h1 id="torTitle"></h1>
-            <p id="torSub" class="muted"></p>
-          </div>
-          <div class="row-actions">
-            <button class="btn" id="torStop" hidden><svg class="ic"><use href="#i-stop"/></svg><span>Oprește descărcarea</span></button>
-            <button class="icon-btn" id="torMore" aria-label="Mai multe"><svg class="ic"><use href="#i-more"/></svg></button>
-            <button class="btn primary" id="torPlay"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+            <p id="torFacts" class="t-facts"></p>
+            <p id="torOverview" class="t-overview"></p>
+            <p id="torSub" class="t-sub"></p>
+            <div class="row-actions">
+              <button class="btn primary" id="torPlay"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+              <button class="btn" id="torStop" hidden><svg class="ic"><use href="#i-stop"/></svg><span>Oprește descărcarea</span></button>
+              <button class="icon-btn" id="torMore" aria-label="Mai multe"><svg class="ic"><use href="#i-more"/></svg></button>
+            </div>
           </div>
         </div>
         <p id="torLive" class="t-live" hidden></p>
@@ -444,6 +447,19 @@
       <p id="osMsg" class="muted small"></p>
       <ul id="osResults" class="results"></ul>
       <p id="osQuota" class="muted small"></p>
+    </form>
+  </dialog>
+
+  <dialog id="matchDialog" class="dialog">
+    <form method="dialog" id="matchForm">
+      <div class="dialog-head"><h2>Alege titlul corect</h2><button value="close" class="icon-btn" formnovalidate aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <p class="muted small" id="matchFor"></p>
+      <div class="search-row">
+        <div class="search grow"><svg class="ic"><use href="#i-search"/></svg><input id="matchQuery" spellcheck="false" aria-label="Titlu"></div>
+        <button type="submit" class="btn primary" value="search">Caută</button>
+      </div>
+      <p id="matchMsg" class="muted small" role="status"></p>
+      <ul id="matchResults" class="match-list"></ul>
     </form>
   </dialog>
 

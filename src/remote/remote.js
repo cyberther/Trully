@@ -326,7 +326,7 @@
           : [t.kind === 'series' ? `${t.items.length} ep.` : '', next ? next.code : '', mb(t.length)].filter(Boolean).join(' · ');
       txt.append(el('small', null, info));
       if (dl) { const bar = el('div', 'bar'); const i = el('i'); i.style.width = pct(dl.downloaded); bar.append(i); txt.append(bar); }
-      b.append(el('span', 'thumb tor', t.kind === 'series' ? '☰' : '▶'), txt);
+      b.append(t.image ? thumb(t.image, t.title) : el('span', 'thumb tor', t.kind === 'series' ? '☰' : '▶'), txt);
       b.onclick = () => { openTor = t.infoHash; renderTorrents(); window.scrollTo(0, 0); };
       li.append(b);
       list.append(li);
@@ -336,7 +336,9 @@
   function renderTorDetail(t) {
     const d = $('torDetail').dataset;
     $('torTitle').textContent = t.title;
-    $('torSub').textContent = [t.kind === 'series' ? `${t.watched} / ${t.items.length} ep.` : '', mb(t.length),
+    $('torImg').hidden = !t.image;
+    if (t.image && !$('torImg').src.endsWith(`/img-${t.image}.jpg`)) $('torImg').src = `${base}/img-${t.image}.jpg`;
+    $('torSub').textContent = [t.year, t.kind === 'series' ? `${t.watched} / ${t.items.length} ep.` : '', mb(t.length),
       t.active ? `↓ ${(t.active.down / 1e6).toFixed(1)} MB/s · ${t.active.peers}` : ''].filter(Boolean).join(' · ');
     const target = t.items.find((x) => x.index === t.next) || (t.kind === 'movie' ? t.items[0] : null);
     const nb = $('torNext');

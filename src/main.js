@@ -336,7 +336,7 @@ ipcMain.handle('tmdb:image', async (_e, id) => {
 });
 ipcMain.handle('tmdb:check', async () => {
   if (!tmdb || !tmdb.enabled) return { ok: false, empty: true };
-  try { await tmdb.check(); enrichLibrary(); return { ok: true }; }
+  try { await tmdb.check(); torMetaFailedAt = 0; enrichLibrary(); fillTorrentMeta(); return { ok: true }; }
   catch (e) { return { ok: false, error: e.code === 'BAD_KEY' ? tr("Cheia nu e bună.") : e.message }; }
 });
 
@@ -1619,9 +1619,21 @@ async function torrentsView() {
       }
     }
     const top = parseName(e.name || '');
+    const lookup = torrentLookup(e);
+    const meta = torrentMeta(lookup);
+    if (meta && meta.kind === 'tv') {
+      for (const x of episodes) {
+        const ep = tmdb.cachedEpisode(meta.id, x.season, x.episode);
+        if (!ep) continue;
+        if (ep.title) x.title = ep.title;
+        Object.assign(x, { overview: ep.overview || '', still: ep.still || null, runtime: ep.runtime || null });
+      }
+    }
+    if (tmdb && tmdb.enabled && torrentNeedsMeta(lookup, meta)) scheduleTorrentMeta();
+    const fileTitle = (episodes[0] && episodes[0].series) || (items.length === 1 ? items[0].title : top.series || top.title) || e.name;
     return {
       infoHash: e.infoHash, name: e.name, length: e.length, addedAt: e.addedAt,
-      title: (episodes[0] && episodes[0].series) || (items.length === 1 ? items[0].title : top.series || top.title) || e.name,
+      title: (meta && meta.title) || fileTitle, fileTitle, meta,
       kind: episodes.length ? 'series' : 'movie',
       seasons: [...new Set(episodes.map((x) => x.season))],
       items, next: next ? next.index : null,
@@ -1630,6 +1642,81 @@ async function torrentsView() {
     };
   });
 }
+
+// ---------- TMDB pentru torrente: poster, descriere, titlurile și cadrele episoadelor ----------
+// după ce titlu căutăm: serialul (din numele episoadelor) sau filmul (titlu + an)
+function torrentLookup(e) {
+  const files = (e.files || []).map((f) => parseName(f.name));
+  const eps = files.filter((p) => p.kind === 'episode');
+  const top = parseName(e.name || '');
+  if (eps.length) return { kind: 'tv', title: eps[0].series || top.series || top.title || e.name, seasons: [...new Set(eps.map((p) => p.season))] };
+  const one = files.length === 1 ? files[0] : top;
+  return { kind: 'movie', title: one.title || top.title || e.name, year: one.year || top.year || null };
+}
+function torrentMeta(l) {
+  if (!tmdb || !tmdb.enabled || !l.title) return null;
+  const m = l.kind === 'tv' ? tmdb.cachedShow(l.title) : tmdb.cachedMovie(l.title, l.year);
+  return m ? { id: m.id, kind: l.kind, title: m.title, overview: m.overview, year: m.year, rating: m.rating, genres: m.genres || [], image: m.image, poster: m.poster } : null;
+}
+function torrentNeedsMeta(l, meta) {
+  if (!l.title) return false;
+  if (l.kind === 'movie') return tmdb.needsMovie(l.title, l.year);
+  if (tmdb.needsShow(l.title)) return true;
+  return !!meta && l.seasons.some((n) => tmdb.needsSeason(meta.id, n));
+}
+// câte un titlu pe rând, în fundal; după o eroare de rețea mai încercăm abia peste 10 minute
+let torMetaRunning = false, torMetaAgain = false, torMetaFailedAt = 0, torMetaTimer = null;
+function scheduleTorrentMeta() {
+  if (torMetaTimer || Date.now() - torMetaFailedAt < 10 * 60e3) return;
+  torMetaTimer = setTimeout(() => { torMetaTimer = null; fillTorrentMeta(); }, 300);
+}
+async function fillTorrentMeta() {
+  if (!tmdb || !tmdb.enabled) return;
+  if (torMetaRunning) { torMetaAgain = true; return; }
+  torMetaRunning = true;
+  try {
+    for (const e of savedTorrents()) {
+      const l = torrentLookup(e);
+      if (!l.title) continue;
+      if (l.kind === 'tv') {
+        const show = await tmdb.show(l.title);
+        if (show && show.id) for (const n of l.seasons) await tmdb.season(show.id, n);
+      } else await tmdb.movie(l.title, l.year);
+      sendTorrents();
+    }
+  } catch (e) {
+    torMetaFailedAt = Date.now();
+    log(tr("TMDB: ") + (e.code === 'BAD_KEY' ? tr("cheia nu e bună") : e.message));
+  } finally {
+    torMetaRunning = false;
+    if (torMetaAgain) { torMetaAgain = false; fillTorrentMeta(); }
+  }
+}
+ipcMain.handle('tmdb:still', async (_e, p) => {
+  const id = tmdb && tmdb.enabled ? await tmdb.still(p).catch(() => null) : null;
+  const file = id && tmdb.imagePath(id);
+  return file ? 'data:image/jpeg;base64,' + (await fs.promises.readFile(file)).toString('base64') : null;
+});
+// „Nu e filmul ăsta”: căutăm pe TMDB și ținem minte alegerea
+ipcMain.handle('tmdb:search', async (_e, { infoHash, query }) => {
+  if (!tmdb || !tmdb.enabled) throw new Error(tr("Adaugă mai întâi cheia TMDB în Setări."));
+  const e = savedTorrents().find((x) => x.infoHash === infoHash);
+  if (!e) throw new Error(tr("Torrentul nu mai e în listă."));
+  const l = torrentLookup(e);
+  const q = String(query || '').trim() || l.title;
+  try { return { kind: l.kind, query: q, items: await tmdb.search(l.kind, q) }; }
+  catch (err) { throw new Error(err.code === 'BAD_KEY' ? tr("Cheia TMDB nu e bună.") : tr("TMDB nu răspunde: {}", err.message)); }
+});
+ipcMain.handle('tmdb:choose', async (_e, { infoHash, id }) => {
+  const e = savedTorrents().find((x) => x.infoHash === infoHash);
+  if (!e || !tmdb || !tmdb.enabled || !Number.isInteger(id)) return false;
+  const l = torrentLookup(e);
+  const m = await tmdb.choose(l.kind, l.title, l.year, id);
+  if (l.kind === 'tv') for (const n of l.seasons) await tmdb.season(m.id, n).catch(() => null);
+  sendTorrents();
+  sendLibrary(true);
+  return true;
+});
 
 let torrentsSendTimer = null;
 function sendTorrents() {
@@ -2335,7 +2422,8 @@ async function phoneTorrents() {
   const list = await torrentsView();
   return list.map((t) => ({
     infoHash: t.infoHash, title: t.title, kind: t.kind, seasons: t.seasons, next: t.next, length: t.length,
-    active: t.active, watched: t.watchedCount,
+    active: t.active, watched: t.watchedCount, image: (t.meta && t.meta.image) || null,
+    year: (t.meta && t.meta.year) || null,
     items: t.items.map((x) => ({
       index: x.index, code: x.code, title: x.title || x.name, season: x.season, kind: x.kind, length: x.length,
       downloaded: x.downloaded, downloading: x.downloading, background: x.background, watched: x.watched, playing: x.playing,
