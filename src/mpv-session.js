@@ -183,12 +183,21 @@ class MpvSession extends EventEmitter {
       sid: n.sid ? String(n.sid) : 'no',
       'audio-delay': String(n.audioDelay || 0),
     };
+    let wait = null;
     const loaded = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.loadWait = null; reject(new Error('mpv nu a pornit filmul')); }, 60000);
-      this.loadWait = { resolve, reject, timer };
+      const timer = setTimeout(() => { if (this.loadWait === wait) this.loadWait = null; reject(new Error('mpv nu a pornit filmul')); }, 60000);
+      wait = { resolve, reject, timer };
+      this.loadWait = wait;
     });
+    loaded.catch(() => {}); // respinsă fără nimeni care s-o aștepte, dacă loadfile eșuează
     this.idleReason = null;
-    await this._send({ command: { name: 'loadfile', url: n.file || media.contentId, flags: 'replace', options } });
+    try {
+      await this._send({ command: { name: 'loadfile', url: n.file || media.contentId, flags: 'replace', options } });
+    } catch (e) {
+      clearTimeout(wait.timer);
+      if (this.loadWait === wait) this.loadWait = null;
+      throw e;
+    }
     await loaded;
     this.props['idle-active'] = false;
     this.props['time-pos'] = Number(options.start) || 0;

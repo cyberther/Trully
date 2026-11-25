@@ -517,7 +517,7 @@ function renderSeries() {
     pb.setAttribute('aria-label', tr("Pornește {}", e.code));
     pb.appendChild(icon('play'));
     pb.onclick = (ev) => { ev.stopPropagation(); playFile(e.file); };
-    r.append(th, h('span', 'ep-code', e.code), h('span', 'ep-name', e.epTitle || tr("Episodul {}", e.episode)), h('span', 'num', e.duration ? dur(e.duration) : '–'), stc, pb);
+    r.append(th, h('span', 'ep-code', e.code), h('span', 'ep-name', e.epTitle || tr("Episodul {}", e.episode)), h('span', 'num', e.duration ? dur(e.duration) : ''), stc, pb);
     r.ondblclick = () => playFile(e.file);
     r.oncontextmenu = (ev) => {
       ev.preventDefault();

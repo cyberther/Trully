@@ -75,7 +75,7 @@
 
   <main id="libView" class="lib" hidden>
     <div id="libTop">
-      <input id="libSearch" type="search" placeholder="Caută" aria-label="Caută" autocomplete="off" spellcheck="false">
+      <input id="libSearch" type="search" enterkeyhint="search" placeholder="Caută" aria-label="Caută" autocomplete="off" spellcheck="false">
       <div class="seg" role="tablist">
         <button class="seg-btn on" data-kind="series" role="tab">Seriale</button>
         <button class="seg-btn" data-kind="movies" role="tab">Filme</button>
@@ -98,7 +98,7 @@
   <main id="torView" class="lib" hidden>
     <div id="torTop">
       <form id="torForm" class="tor-form">
-        <input id="torSource" type="text" inputmode="url" placeholder="Lipește un link magnet" aria-label="Lipește un link magnet" autocomplete="off" spellcheck="false">
+        <input id="torSource" type="text" inputmode="url" enterkeyhint="go" autocapitalize="none" autocorrect="off" placeholder="Lipește un link magnet" aria-label="Lipește un link magnet" autocomplete="off" spellcheck="false">
         <button class="pill" id="torOpen" data-busy="Caut surse…">Deschide</button>
       </form>
       <p id="torErr" class="err-line" hidden></p>

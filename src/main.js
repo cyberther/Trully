@@ -135,7 +135,10 @@ function createWindow() {
       app.exit(0);
     }, 6000));
   }
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
 }
 
 app.on('second-instance', (_e, argv) => {
@@ -468,8 +471,10 @@ function nativeGeometry() {
   const d = all.find((x) => String(x.id) === String(store.settings.nativeScreen))
     || all.filter((x) => x.id !== primary.id).sort((a, b) => b.size.width * b.size.height - a.size.width * a.size.height)[0]
     || primary;
-  const sf = d.scaleFactor || 1;
-  return `640x360+${Math.round((d.bounds.x + 40) * sf)}+${Math.round((d.bounds.y + 40) * sf)}`;
+  const p = screen.dipToScreenPoint ? screen.dipToScreenPoint({ x: d.bounds.x + 40, y: d.bounds.y + 40 })
+    : { x: (d.bounds.x + 40) * (d.scaleFactor || 1), y: (d.bounds.y + 40) * (d.scaleFactor || 1) };
+  // mpv: „+-100” înseamnă 100 de pixeli la stânga / deasupra ecranului principal
+  return `640x360+${Math.round(p.x)}+${Math.round(p.y)}`;
 }
 function nativeAudioName(a) {
   if (!a) return tr("sunet");
@@ -1019,8 +1024,11 @@ function onStatus(st) {
     const next = cur.index + 1;
     if (sleepTimer && sleepTimer.mode === 'episode') {
       sleepTimer = null;
+      const deviceId = cur.deviceId;
       send('toast', tr("Episodul s-a terminat; temporizatorul a oprit redarea. Noapte bună!"));
-      stopPlayback(false);
+      stopPlayback(false)
+        .then(() => (store.settings.sleepTvOff ? tvStandby(deviceId) : null))
+        .catch((e) => log(e.message));
     } else if (next < queue.length) play({ index: next, deviceId: cur.deviceId, startAt: 0 });
     else stopPlayback(false);
   } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') {
@@ -1766,7 +1774,12 @@ function wakeOnLan(mac, localAddress) {
   sock.bind(0, localAddress || undefined, () => {
     sock.setBroadcast(true);
     const targets = ['255.255.255.255'];
-    if (localAddress) targets.push(localAddress.replace(/\.\d+$/, '.255'));
+    const iface = localAddress && Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && i.address === localAddress);
+    if (iface) {
+      const n = (ip) => ip.split('.').reduce((a, b) => (a << 8) + (+b), 0) >>> 0;
+      const b = (n(iface.address) | (~n(iface.netmask) >>> 0)) >>> 0;
+      targets.push([b >>> 24, (b >>> 16) & 255, (b >>> 8) & 255, b & 255].join('.'));
+    }
     let left = targets.length * 3;
     for (let i = 0; i < 3; i++) for (const t of targets) sock.send(pkt, 9, t, () => { if (--left === 0) sock.close(); });
   });

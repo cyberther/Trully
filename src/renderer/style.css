@@ -172,7 +172,7 @@ body.in-player #views { padding: 0; overflow: hidden; }
 body.fs { grid-template-rows: 1fr; }
 body.fs .titlebar { display: none; }
 body.fs .pv-top { padding: 22px 28px; }
-body.fs #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: rgb(19 18 23 / .9); backdrop-filter: blur(14px);
+body.fs #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: rgb(19 18 23 / .94);
   opacity: 0; transform: translateY(14px); pointer-events: none; animation: none; transition: opacity .25s var(--ease), transform .25s var(--ease); }
 body.fs.fs-ui #player { opacity: 1; transform: none; pointer-events: auto; }
 body.fs:not(.fs-ui) .pv-stage .pv-top { opacity: 0; }
@@ -475,4 +475,5 @@ body:not(.has-player) .toast { bottom: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .pv-wait .spinner { animation: pvspin 3s linear infinite !important; }
 }

@@ -175,9 +175,9 @@ class MediaServer {
       status = 206;
       headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
     }
-    headers['Content-Length'] = end - start + 1;
+    headers['Content-Length'] = Math.max(0, end - start + 1);
     res.writeHead(status, headers);
-    if (req.method === 'HEAD') return res.end();
+    if (req.method === 'HEAD' || size === 0) return res.end();
     const stream = live ? live.open(start, end) : fs.createReadStream(file, { start, end });
     stream.on('error', () => res.destroy());
     stream.pipe(res);

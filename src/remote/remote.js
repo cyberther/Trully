@@ -7,6 +7,16 @@
   let seeking = false;
   let artKey = '';
   let busy = false;
+  // cât degetul e pe ecran nu refacem listele: altfel butonul atins dispare înainte de click
+  let touching = false;
+  let touchTimer = null;
+  document.addEventListener('pointerdown', () => { clearTimeout(touchTimer); touching = true; }, true);
+  const release = () => { clearTimeout(touchTimer); touchTimer = setTimeout(() => { touching = false; }, 400); };
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
+  let contKey = '';
+  // căutare fără diacritice: „sotia” găsește „Soția”
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
   const fmt = (s) => {
     s = Math.max(0, Math.floor(s || 0));
@@ -74,6 +84,9 @@
     }
     const list = $('contList');
     $('cont').hidden = !(s.continue && s.continue.length);
+    const key = JSON.stringify(s.continue || []);
+    if (key === contKey || touching) return;
+    contKey = key;
     list.innerHTML = '';
     for (const c of s.continue || []) {
       const li = document.createElement('li');
@@ -121,6 +134,7 @@
   // ---------- Bibliotecă ----------
   let lib = null;
   let kind = 'series';
+  let kindChosen = false;
   let openSeries = null;
   const T = (id) => (document.getElementById(id).dataset.t || '');
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -156,10 +170,15 @@
     if (openSeries) { renderSeries(); return; }
     $('libTop').hidden = false;
     $('seriesView').hidden = true;
-    const q = $('libSearch').value.trim().toLowerCase();
+    // fără seriale, dar cu filme: pornim direct pe Filme
+    if (!kindChosen && kind === 'series' && !lib.series.length && lib.movies.length) {
+      kind = 'movies';
+      document.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('on', x.dataset.kind === kind));
+    }
+    const q = norm($('libSearch').value.trim());
     const list = $('libList');
     list.innerHTML = '';
-    const items = (kind === 'series' ? lib.series : lib.movies).filter((x) => !q || x.title.toLowerCase().includes(q));
+    const items = (kind === 'series' ? lib.series : lib.movies).filter((x) => !q || norm(x.title).includes(q));
     $('libNone').hidden = items.length > 0;
     for (const x of items) {
       const li = el('li');
@@ -222,6 +241,7 @@
   document.querySelectorAll('.seg-btn').forEach((b) => {
     b.onclick = () => {
       kind = b.dataset.kind;
+      kindChosen = true;
       document.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('on', x === b));
       renderLibrary();
     };
@@ -231,15 +251,20 @@
   let tors = null;
   let openTor = null;
   let torTimer = null;
+  let torKey = '';
   const mb = (n) => (n / 1e6 >= 1000 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
 
   async function loadTorrents() {
     clearTimeout(torTimer);
     try {
       const r = await fetch(base + '/torrents', { cache: 'no-store' });
-      if (r.ok) tors = await r.json();
+      if (r.ok) {
+        const text = await r.text();
+        // aceeași listă sau degetul pe ecran: nu refacem nimic
+        if (text !== torKey && !touching) { torKey = text; tors = JSON.parse(text); renderTorrents(); }
+        else if (!tors) { tors = JSON.parse(text); renderTorrents(); }
+      }
     } catch (_) { /* rămâne lista veche */ }
-    renderTorrents();
     // cât fila e deschisă: progresul descărcării, o dată la 2 secunde
     if (!$('torView').hidden && !document.hidden) torTimer = setTimeout(loadTorrents, 2000);
   }
