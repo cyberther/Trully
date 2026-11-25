@@ -167,7 +167,10 @@ app.whenReady().then(async () => {
   server.remote = phoneRemote();
   await server.start(PHONE_PORT);
   discovery = new Discovery(log);
-  discovery.on('change', () => send('devices', deviceList()));
+  discovery.on('change', () => {
+    for (const d of discovery.list()) if (d.trullyTv) rememberTvApp(d);
+    send('devices', deviceList());
+  });
   discovery.start();
   media.detectEncoder().then((e) => {
     detectedEncoder = e;
@@ -430,9 +433,22 @@ function nativeDevice() {
   if (process.platform !== 'win32' || !mpvBinary()) return null;
   return { id: 'native', name: tr("Acest calculator · sunet direct"), model: 'native', address: '127.0.0.1', localAddress: '127.0.0.1', native: true };
 }
-function getDevice(id) { return id === 'local' ? localDevice() : id === 'native' ? nativeDevice() : discovery.get(id); }
+function getDevice(id) {
+  if (id === 'local') return localDevice();
+  if (id === 'native') return nativeDevice();
+  const d = discovery.get(id);
+  if (d || !String(id).startsWith('trullytv:')) return d;
+  // aplicația de pe televizor e închisă: folosim ultima adresă cunoscută (o pornim la redare)
+  const tvId = String(id).slice(9);
+  const r = tvAppDevices()[tvId];
+  return r && tvAppStore()[tvId] ? { ...r, id, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true } : undefined;
+}
 function deviceList() {
-  return [localDevice(), nativeDevice(), ...discovery.list().map((d) => (d.trullyTv ? { ...d, paired: !!tvAppToken(d) } : d))].filter(Boolean);
+  const live = discovery.list().map((d) => (d.trullyTv ? { ...d, paired: !!tvAppToken(d) } : d));
+  const remembered = Object.entries(tvAppDevices())
+    .filter(([tvId]) => tvAppStore()[tvId] && !live.some((d) => d.trullyTv && d.tvId === tvId))
+    .map(([tvId, d]) => ({ ...d, id: 'trullytv:' + tvId, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true, group: false }));
+  return [localDevice(), nativeDevice(), ...live, ...remembered].filter(Boolean);
 }
 
 // Ieșirea audio pentru sunetul direct: cea aleasă în setări, altfel una HDMI / de receiver, altfel cea implicită.
@@ -485,6 +501,7 @@ async function ensureSession(deviceId) {
     send('tvapp:pair', { deviceId, name: device.name });
     throw new Error(tr("Asociază întâi aplicația Trully de pe televizor: scrie codul care apare pe ecranul lui."));
   }
+  if (device.trullyTv) await tvAppReady(device);
   const s = device.local ? new LocalSession(send)
     : device.trullyTv ? new TrullyTvSession(device, tvAppToken(device), () => ({
       background: !!store.settings.subBackground, scale: store.settings.subSize || 1, position: store.settings.subPosition || 0 }))
@@ -1488,7 +1505,8 @@ ipcMain.handle('torrent:pick', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-ipcMain.handle('torrent:open', async (_e, source) => {
+ipcMain.handle('torrent:open', (_e, source) => openTorrentSource(source));
+async function openTorrentSource(source) {
   if (!source || !String(source).trim()) throw new Error(tr("Lipește un link magnet sau alege un fișier .torrent."));
   await requireVpn();
   let t;
@@ -1508,11 +1526,12 @@ ipcMain.handle('torrent:open', async (_e, source) => {
   if (!torrentEngine().selected.has(t.infoHash)) torrentEngine().remove(t.infoHash).catch(() => {});
   sendTorrents();
   return { infoHash: t.infoHash };
-});
+}
 
 ipcMain.handle('torrent:saved', () => torrentsView());
 
-ipcMain.handle('torrent:play', async (_e, { infoHash, index, deviceId, fromStart }) => {
+ipcMain.handle('torrent:play', (_e, args) => playTorrent(args));
+async function playTorrent({ infoHash, index, deviceId, fromStart }) {
   const view = (await torrentsView()).find((x) => x.infoHash === infoHash);
   if (!view) throw new Error(tr("Torrentul nu mai e în listă."));
   // coada: toate fișierele torrentului, în ordine, ca „⏭” să pornească episodul următor
@@ -1521,7 +1540,7 @@ ipcMain.handle('torrent:play', async (_e, { infoHash, index, deviceId, fromStart
   const at = Math.max(0, view.items.findIndex((it) => it.index === index));
   if (fromStart) store.clearPosition(view.items[at].file);
   return play({ index: at, deviceId, startAt: fromStart ? 0 : null });
-});
+}
 
 // Oprește descărcarea (torrentul rămâne în listă, ce s-a descărcat rămâne pe disc).
 async function stopTorrent(infoHash) {
@@ -1597,7 +1616,15 @@ function remoteIdentity() {
   if (!d.identity) { d.identity = makeIdentity(); saveRemoteStore(); }
   return d.identity;
 }
-function isRemotePaired(deviceId) { return !!(deviceId && remoteStore().paired[deviceId]); }
+// Telecomanda e asociată cu televizorul, nu cu un anume dispozitiv din listă: aplicația Trully de pe
+// același televizor (aceeași adresă) folosește aceeași asociere, ca volumul să meargă spre soundbar.
+function isRemotePaired(deviceId) {
+  if (!deviceId) return false;
+  const paired = remoteStore().paired;
+  if (paired[deviceId]) return true;
+  const d = getDevice(deviceId);
+  return !!(d && d.trullyTv && Object.keys(paired).some((id) => { const c = discovery.get(id); return c && c.address === d.address; }));
+}
 function remotePairedList() { return Object.keys(remoteStore().paired); }
 function sendRemoteState() { send('remote', { paired: remotePairedList() }); }
 
@@ -1610,7 +1637,7 @@ function forgetRemote(deviceId) {
 }
 
 function remoteFor(deviceId) {
-  const device = discovery.get(deviceId);
+  const device = getDevice(deviceId);
   if (!device) throw new Error(tr("Televizorul nu mai e în rețea"));
   let r = remotes.get(deviceId);
   if (!r || r.host !== device.address) {
@@ -1707,6 +1734,83 @@ function tvAppToken(device) {
   if (!enc) return null;
   try { return secret.decrypt(enc); } catch (_) { return null; }
 }
+// Televizoarele cu aplicația Trully asociată: ultima adresă, portul și adresa MAC (pentru Wake-on-LAN).
+function tvAppDevices() {
+  if (!store.data.tvAppDevices || typeof store.data.tvAppDevices !== 'object') store.data.tvAppDevices = {};
+  return store.data.tvAppDevices;
+}
+function rememberTvApp(d) {
+  if (!d.trullyTv || !d.tvId || !tvAppStore()[d.tvId]) return;
+  const all = tvAppDevices();
+  const prev = all[d.tvId] || {};
+  const next = { name: d.name, address: d.address, port: d.port, localAddress: d.localAddress, mac: prev.mac || null };
+  const changed = JSON.stringify(prev) !== JSON.stringify(next);
+  all[d.tvId] = next;
+  if (changed) store.save();
+  if (!next.mac || prev.address !== d.address) {
+    // adresa MAC din tabela ARP a Windows-ului, cât timp televizorul e pornit
+    require('child_process').execFile('arp', ['-a', d.address], { windowsHide: true, timeout: 5000 }, (_e, out) => {
+      const m = String(out || '').match(/([0-9a-f]{2}[-:]){5}[0-9a-f]{2}/i);
+      if (m && all[d.tvId]) { all[d.tvId].mac = m[0].replace(/-/g, ':').toLowerCase(); store.save(); }
+    });
+  }
+}
+// Wake-on-LAN: „pachetul magic” trezește televizorul din standby dacă are pornit „Remote start”.
+function wakeOnLan(mac, localAddress) {
+  const hex = String(mac || '').replace(/[^0-9a-f]/gi, '');
+  if (hex.length !== 12) return;
+  const m = Buffer.from(hex, 'hex');
+  const pkt = Buffer.concat([Buffer.alloc(6, 0xff), ...Array(16).fill(m)]);
+  const sock = require('dgram').createSocket('udp4');
+  sock.once('error', () => { try { sock.close(); } catch (_) {} });
+  sock.bind(0, localAddress || undefined, () => {
+    sock.setBroadcast(true);
+    const targets = ['255.255.255.255'];
+    if (localAddress) targets.push(localAddress.replace(/\.\d+$/, '.255'));
+    let left = targets.length * 3;
+    for (let i = 0; i < 3; i++) for (const t of targets) sock.send(pkt, 9, t, () => { if (--left === 0) sock.close(); });
+  });
+}
+// Aplicația Trully de pe televizor trebuie să ruleze: dacă nu răspunde, aprindem televizorul
+// (Wake-on-LAN și tasta de pornire a telecomenzii Android TV) și deschidem aplicația (trully://open).
+async function tvAppReady(device) {
+  const ping = () => tvRequest(device, null, 'GET', '/info', null, 2500).then(() => true, () => false);
+  if (await ping()) return;
+  send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
+  log(tr("aplicația Trully de pe {} nu răspunde; pornesc televizorul și aplicația", device.name));
+  const known = tvAppDevices()[device.tvId] || {};
+  if (known.mac) wakeOnLan(known.mac, device.localAddress);
+  const r = new TvRemote(device.address, remoteIdentity());
+  let remoteOk = false;
+  let notPaired = false;
+  try {
+    const end = Date.now() + 25000;
+    for (let i = 0; Date.now() < end; i++) {
+      if (await ping()) return;
+      if (!remoteOk) {
+        try {
+          await r.wake();
+          await new Promise((res) => setTimeout(res, 1500));
+          await r.launch('trully://open');
+          remoteOk = true;
+        } catch (e) {
+          if (e.code === 'NOT_PAIRED' && !/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH/.test(e.message)) notPaired = true;
+          if (known.mac && i % 4 === 3) wakeOnLan(known.mac, device.localAddress);
+        }
+      } else if (i % 8 === 7) {
+        r.launch('trully://open').catch(() => {}); // încă o dată, dacă televizorul abia s-a aprins
+      }
+      await new Promise((res) => setTimeout(res, 1000));
+    }
+  } finally {
+    r.close();
+  }
+  if (await ping()) return;
+  throw new Error(notPaired
+    ? tr("Ca Trully să poată aprinde televizorul și deschide aplicația, asociază telecomanda: Setări → Sunet → Asociază televizorul. Până atunci, deschide aplicația Trully de pe televizor.")
+    : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
+}
+
 // Ce acceptă televizorul: sunetul trimis neschimbat la soundbar / receiver și cel decodat de el.
 const tvCapsCache = new Map();
 async function tvAppCaps(device) {
@@ -1742,6 +1846,7 @@ ipcMain.handle('tvapp:pairFinish', async (_e, { deviceId, code }) => {
     const { token } = await tvRequest(d, null, 'POST', '/pair', { code: String(code || '').trim() });
     tvAppStore()[d.tvId] = secret.encrypt(token);
     store.save();
+    rememberTvApp(d);
     tvCapsCache.delete(d.id);
     log(tr("aplicația Trully de pe {} e asociată", d.name));
     send('devices', deviceList());
@@ -1820,7 +1925,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
+const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
   'torrentEncryption', 'torrentStealth', 'torrentVpnOnly'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
@@ -1851,7 +1956,9 @@ const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde
   'Oprire automată', 'Oprită', 'Peste 15 min', 'Peste 30 min', 'Peste 60 min', 'Peste 90 min', 'La final',
   'Pune telecomanda pe ecranul de start', 'Din meniul browserului alege „Adaugă pe ecranul de start”.',
   'Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.', 'Închide', 'Telecomanda Trully',
-  'Acum', 'Bibliotecă', 'Caută', 'Seriale', 'Filme', 'Înapoi', 'Nimic nu se potrivește.', 'Sezonul'];
+  'Acum', 'Bibliotecă', 'Caută', 'Seriale', 'Filme', 'Înapoi', 'Nimic nu se potrivește.', 'Sezonul',
+  'Niciun torrent încă. Lipește mai sus un link magnet.', 'Lipește un link magnet', 'Stinge și televizorul', 'Torrente', 'Deschide',
+  'Se descarcă', 'Descărcat', 'Rulează acum', 'Caut surse…'];
 
 function phoneToken() {
   if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
@@ -1904,13 +2011,15 @@ function phoneState() {
       subtitles: np.subtitles, subtitleId: np.subtitle,
       intro: intro ? { label: tr("Sari peste intro") } : null,
       sleep: sleepState(), isEpisode: e.kind === 'episode',
+      sleepTvOff: !!store.settings.sleepTvOff, canTvOff: canTvOff(cur.deviceId),
     };
   }
   return { lang: store.settings.language || 'ro', device: device ? device.name : '', now, continue: phoneContinue() };
 }
 
 async function phoneCommand({ action, value } = {}) {
-  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'sleep'];
+  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'sleep',
+    'sleepTvOff', 'playTorrent', 'openTorrent'];
   if (!allowed.includes(action)) return phoneState();
   try {
     if (action === 'playFile') {
@@ -1922,6 +2031,21 @@ async function phoneCommand({ action, value } = {}) {
       await setSubtitle(String(value));
     } else if (action === 'skipIntro') {
       await skipIntro();
+    } else if (action === 'sleepTvOff') {
+      store.setSettings({ sleepTvOff: !!value });
+      send('settings', publicSettings(store.settings));
+    } else if (action === 'playTorrent') {
+      const v = value || {};
+      if (typeof v.infoHash === 'string' && savedTorrents().some((x) => x.infoHash === v.infoHash) && Number.isInteger(v.index)) {
+        playTorrent({ infoHash: v.infoHash, index: v.index, deviceId: cur.deviceId || store.settings.lastDevice || 'local' })
+          .catch((e) => log(tr("telecomanda telefon: ") + e.message));
+      }
+    } else if (action === 'openTorrent') {
+      // de pe telefon doar linkuri magnet (nu căi de fișiere de pe calculator)
+      if (typeof value === 'string' && /^magnet:\?/i.test(value.trim()) && value.length < 12000) {
+        try { await openTorrentSource(value.trim()); }
+        catch (e) { return { ...phoneState(), error: e.message }; }
+      }
     } else if (action === 'sleep') {
       setSleep(value === 'episode' ? 'episode' : +value || null);
     } else if (action === 'volumeStep' && !isRemotePaired(cur.deviceId || store.settings.lastDevice)) {
@@ -1966,6 +2090,19 @@ function phoneLibrary() {
   }));
   return { series, movies };
 }
+// Torrentele pentru telefon: lista și fișierele fiecăruia, fără căi de pe disc.
+async function phoneTorrents() {
+  const list = await torrentsView();
+  return list.map((t) => ({
+    infoHash: t.infoHash, title: t.title, kind: t.kind, seasons: t.seasons, next: t.next, length: t.length,
+    active: t.active, watched: t.watchedCount,
+    items: t.items.map((x) => ({
+      index: x.index, code: x.code, title: x.title || x.name, season: x.season, kind: x.kind, length: x.length,
+      downloaded: x.downloaded, downloading: x.downloading, watched: x.watched, playing: x.playing,
+      progress: x.position && x.duration ? Math.min(1, x.position / x.duration) : 0,
+    })),
+  }));
+}
 async function phoneImage(id) {
   const p = tmdb && tmdb.imagePath(id);
   return p ? fs.promises.readFile(p) : null;
@@ -2003,6 +2140,7 @@ function phoneRemote() {
     art: phoneArt,
     seen: phoneSeen,
     library: phoneLibrary,
+    torrents: phoneTorrents,
     image: phoneImage,
   };
 }
@@ -2184,8 +2322,27 @@ function setSleep(mode) {
 async function sleepFire() {
   sleepTimer = null;
   if (!cur.info) return;
+  const deviceId = cur.deviceId;
   send('toast', tr("Temporizatorul a oprit redarea. Noapte bună!"));
   await stopPlayback(false).catch((e) => log(e.message));
+  if (store.settings.sleepTvOff) await tvStandby(deviceId);
+}
+// Stinge televizorul (standby) prin telecomanda Android TV, dacă e asociată. Pe calculator nu stingem nimic.
+function canTvOff(deviceId) {
+  const d = deviceId && getDevice(deviceId);
+  return !!(d && !d.local && !d.native && isRemotePaired(deviceId));
+}
+async function tvStandby(deviceId) {
+  const d = deviceId && getDevice(deviceId);
+  if (!d || d.local || d.native) return;
+  if (!canTvOff(deviceId)) {
+    send('toast', tr("Nu am putut stinge televizorul: asociază telecomanda din Setări → Sunet."));
+    return;
+  }
+  // televizorul închide aplicația abia după oprire; o mică pauză ca tasta să ajungă după
+  await new Promise((r) => setTimeout(r, 1500));
+  try { await remoteFor(deviceId).standby(); log(tr("televizorul {} e în standby", d.name)); }
+  catch (e) { log(tr("nu am putut stinge televizorul: ") + e.message); }
 }
 ipcMain.handle('sleep:set', (_e, mode) => setSleep(mode));
 

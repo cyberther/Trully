@@ -65,6 +65,8 @@
         }
       }
       if (document.activeElement !== sel) sel.value = np.subtitleId || 'none';
+      $('sleepTvWrap').hidden = !np.canTvOff;
+      if (document.activeElement !== $('sleepTv')) $('sleepTv').checked = !!np.sleepTvOff;
       const sl = np.sleep;
       if (document.activeElement !== $('sleep')) $('sleep').value = sl ? String(sl.mode) : '';
       if (sl && sl.endsAt) $('state').textContent += ` · ☾ ${Math.max(1, Math.ceil((sl.endsAt - Date.now()) / 60000))} min`;
@@ -111,6 +113,7 @@
   $('intro').onclick = () => cmd('skipIntro');
   $('subs').onchange = (e) => cmd('subtitle', e.target.value);
   $('sleep').onchange = (e) => cmd('sleep', e.target.value || null);
+  $('sleepTv').onchange = (e) => cmd('sleepTvOff', e.target.checked);
   $('seek').oninput = () => { seeking = true; $('pos').textContent = fmt($('seek').value); paint($('seek')); };
   $('seek').onchange = async () => { await cmd('seek', +$('seek').value); setTimeout(() => { seeking = false; }, 1500); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
@@ -127,8 +130,10 @@
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     $('nowView').hidden = tab !== 'now';
     $('libView').hidden = tab !== 'lib';
+    $('torView').hidden = tab !== 'tor';
     window.scrollTo(0, 0);
     if (tab === 'lib') loadLibrary();
+    if (tab === 'tor') loadTorrents();
   }
   document.querySelectorAll('.tab').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
 
@@ -221,6 +226,116 @@
       renderLibrary();
     };
   });
+
+  // ---------- Torrente ----------
+  let tors = null;
+  let openTor = null;
+  let torTimer = null;
+  const mb = (n) => (n / 1e6 >= 1000 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
+
+  async function loadTorrents() {
+    clearTimeout(torTimer);
+    try {
+      const r = await fetch(base + '/torrents', { cache: 'no-store' });
+      if (r.ok) tors = await r.json();
+    } catch (_) { /* rămâne lista veche */ }
+    renderTorrents();
+    // cât fila e deschisă: progresul descărcării, o dată la 2 secunde
+    if (!$('torView').hidden && !document.hidden) torTimer = setTimeout(loadTorrents, 2000);
+  }
+
+  function renderTorrents() {
+    if (!tors) return;
+    if (openTor && !tors.some((t) => t.infoHash === openTor)) openTor = null;
+    $('torTop').hidden = !!openTor;
+    $('torDetail').hidden = !openTor;
+    if (openTor) { renderTorDetail(tors.find((t) => t.infoHash === openTor)); return; }
+    const list = $('torList');
+    list.innerHTML = '';
+    $('torNone').hidden = tors.length > 0;
+    const d = $('torDetail').dataset;
+    for (const t of tors) {
+      const li = el('li');
+      const playing = t.items.find((x) => x.playing);
+      const dl = t.items.find((x) => x.downloading);
+      const b = el('button', 'lib-item' + (playing ? ' playing' : ''));
+      const txt = el('span', 'txt');
+      txt.append(el('b', null, t.title));
+      const next = t.items.find((x) => x.index === t.next);
+      const info = playing ? d.now + (playing.code ? ' · ' + playing.code : '')
+        : dl ? `${d.dl} ${pct(dl.downloaded)}${t.active ? ' · ' + (t.active.down / 1e6).toFixed(1) + ' MB/s' : ''}`
+          : [t.kind === 'series' ? `${t.items.length} ep.` : '', next ? next.code : '', mb(t.length)].filter(Boolean).join(' · ');
+      txt.append(el('small', null, info));
+      if (dl) { const bar = el('div', 'bar'); const i = el('i'); i.style.width = pct(dl.downloaded); bar.append(i); txt.append(bar); }
+      b.append(el('span', 'thumb tor', t.kind === 'series' ? '☰' : '▶'), txt);
+      b.onclick = () => { openTor = t.infoHash; renderTorrents(); window.scrollTo(0, 0); };
+      li.append(b);
+      list.append(li);
+    }
+  }
+
+  function renderTorDetail(t) {
+    const d = $('torDetail').dataset;
+    $('torTitle').textContent = t.title;
+    $('torSub').textContent = [t.kind === 'series' ? `${t.watched} / ${t.items.length} ep.` : '', mb(t.length),
+      t.active ? `↓ ${(t.active.down / 1e6).toFixed(1)} MB/s · ${t.active.peers}` : ''].filter(Boolean).join(' · ');
+    const target = t.items.find((x) => x.index === t.next) || (t.kind === 'movie' ? t.items[0] : null);
+    const nb = $('torNext');
+    nb.hidden = !target || target.playing;
+    if (target) {
+      nb.textContent = `▶ ${target.code || target.title}${target.code && target.title ? ' · ' + target.title : ''}`;
+      nb.onclick = () => playTor(t, target);
+    }
+    const box = $('torSeasons');
+    box.innerHTML = '';
+    const groups = [];
+    for (const x of t.items) {
+      const key = x.kind === 'episode' ? x.season : 0;
+      let g = groups.find((y) => y.key === key);
+      if (!g) { g = { key, items: [] }; groups.push(g); }
+      g.items.push(x);
+    }
+    for (const g of groups) {
+      const sec = el('div', 'season');
+      if (g.key) sec.append(el('h3', null, `${d.season} ${g.key}`));
+      for (const x of g.items) {
+        const b = el('button', 'ep' + (x.watched ? ' done' : '') + (x.playing ? ' playing' : '') + (x.downloading ? ' downloading' : ''));
+        const st = x.playing ? '▶' : x.downloading ? pct(x.downloaded) : x.watched ? '✓' : x.progress ? pct(x.progress) : x.downloaded >= 1 ? '↓' : '';
+        b.append(el('span', 'code', x.code || ''), el('span', 't', x.title || ''), el('span', 'st', st));
+        b.onclick = () => playTor(t, x);
+        sec.append(b);
+      }
+      box.append(sec);
+    }
+  }
+
+  async function playTor(t, x) {
+    await cmd('playTorrent', { infoHash: t.infoHash, index: x.index });
+    showTab('now');
+  }
+
+  $('torBack').onclick = () => { openTor = null; renderTorrents(); };
+  $('torForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const src = $('torSource').value.trim();
+    if (!src) return;
+    const btn = $('torOpen');
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = btn.dataset.busy;
+    $('torErr').hidden = true;
+    try {
+      const r = await fetch(base + '/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'openTorrent', value: src }) });
+      const out = r.ok ? await r.json() : null;
+      if (out && out.error) { $('torErr').textContent = out.error; $('torErr').hidden = false; }
+      else {
+        $('torSource').value = '';
+        await loadTorrents();
+        if (tors && tors[0]) { openTor = tors[0].infoHash; renderTorrents(); }
+      }
+    } catch (_) { /* fără conexiune */ }
+    finally { btn.disabled = false; btn.textContent = label; }
+  };
 
   // sfatul „pune pe ecranul de start”, o singură dată, doar în browser (nu în aplicația deja adăugată)
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;

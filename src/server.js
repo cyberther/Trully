@@ -66,12 +66,16 @@ class MediaServer {
     }
     if (rest === '/cmd' && req.method === 'POST') {
       let body = '';
-      for await (const chunk of req) { body += chunk; if (body.length > 4096) { res.writeHead(413, headers); return res.end(); } }
+      for await (const chunk of req) { body += chunk; if (body.length > 16384) { res.writeHead(413, headers); return res.end(); } }
       let data;
       try { data = JSON.parse(body); } catch (_) { res.writeHead(400, headers); return res.end(); }
       const out = await this.remote.command(data);
       res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(out));
+    }
+    if (rest === '/torrents' && req.method === 'GET' && this.remote.torrents) {
+      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify(await this.remote.torrents()));
     }
     if (rest === '/library' && req.method === 'GET' && this.remote.library) {
       res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });

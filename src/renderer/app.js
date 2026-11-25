@@ -128,7 +128,7 @@ function renderDevices() {
     const t = h('span');
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
-    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.trullyTv ? tr("Aplicația Trully de pe televizor") : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
+    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.trullyTv ? (dev.sleeping ? tr("Aplicația Trully · o pornesc când trimiți un film") : tr("Aplicația Trully de pe televizor")) : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
@@ -1284,6 +1284,10 @@ $('sleepBtn').onclick = () => {
     [tr("Oprește peste 90 min"), () => set(90)],
     [isEpisode ? tr("La finalul episodului") : tr("La finalul filmului"), () => set('episode')],
     ...(sl ? [[tr("Anulează temporizatorul"), () => set(null)]] : []),
+    // pe televizor: după oprire, îl pune și în standby (prin telecomanda Android TV)
+    [(state.settings.sleepTvOff ? '✓ ' : '') + tr("Stinge și televizorul"), async () => {
+      state.settings = await api.invoke('settings:set', { sleepTvOff: !state.settings.sleepTvOff });
+    }],
   ]);
 };
 $('pvSkipIntro').onclick = (e) => { e.stopPropagation(); api.invoke('intro:skip'); };
@@ -1507,6 +1511,7 @@ function renderEncoder(e) {
 api.on('encoder', renderEncoder);
 api.on('log', (line) => { const el = $('log'); el.textContent = (el.textContent + new Date().toLocaleTimeString(locale()) + '  ' + line + '\n').slice(-20000); });
 api.on('toast', (msg) => toast(msg, 'info', 7000));
+api.on('settings', (s) => { if (s) state.settings = s; });
 api.on('ocr', (o) => {
   if (o.error) return toast(tr("Recunoașterea subtitrării a eșuat: ") + o.error, 'err');
   if (o.done) return toast(tr("Subtitrarea e gata. O pornesc pe televizor…"), 'info', 4000);

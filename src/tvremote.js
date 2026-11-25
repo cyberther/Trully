@@ -8,7 +8,7 @@ const forge = require('node-forge');
 
 const PAIR_PORT = 6467;
 const REMOTE_PORT = 6466;
-const KEY = { VOLUME_UP: 24, VOLUME_DOWN: 25, VOLUME_MUTE: 164 };
+const KEY = { VOLUME_UP: 24, VOLUME_DOWN: 25, VOLUME_MUTE: 164, WAKEUP: 224, SLEEP: 223 };
 
 // ---------- protobuf minim (doar ce folosesc mesajele de aici) ----------
 
@@ -226,6 +226,9 @@ class TvRemote extends EventEmitter {
       const ping = decode(m[8][0]);
       this._send([[9, [[1, (ping[1] && ping[1][0]) || 0]]]]);
     } else if (m[40]) {
+      // RemoteStart: televizorul spune dacă e pornit
+      const st = decode(m[40][0]);
+      this.started = !!(st[1] && st[1][0]);
       onReady();
     } else if (m[50]) {
       const v = decode(m[50][0]);
@@ -240,6 +243,17 @@ class TvRemote extends EventEmitter {
       this._send([[10, [[1, code], [2, 3]]]]); // apăsare scurtă
       if (times > 1) await new Promise((r) => setTimeout(r, 120));
     }
+  }
+
+  // Aprinde televizorul din standby (tasta WAKEUP nu-l stinge dacă e deja pornit).
+  wake() { return this.key(KEY.WAKEUP); }
+  // Pune televizorul în standby (tasta SLEEP nu-l aprinde dacă e deja stins).
+  standby() { return this.key(KEY.SLEEP); }
+
+  // Deschide o aplicație după adresa ei (ex. trully://open), ca un link apăsat pe televizor.
+  async launch(url) {
+    await this.connect();
+    this._send([[90, [[1, url]]]]); // RemoteAppLinkLaunchRequest
   }
 
   volumeUp(times) { return this.key(KEY.VOLUME_UP, times); }

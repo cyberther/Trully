@@ -59,6 +59,7 @@
           <option value="90">Peste 90 min</option>
           <option value="episode">La final</option>
         </select></label>
+      <label class="check" id="sleepTvWrap" hidden><input type="checkbox" id="sleepTv"><span>Stinge și televizorul</span></label>
       <button class="pill stop" data-cmd="stop">Oprește</button>
     </section>
 
@@ -94,9 +95,31 @@
     </div>
   </main>
 
+  <main id="torView" class="lib" hidden>
+    <div id="torTop">
+      <form id="torForm" class="tor-form">
+        <input id="torSource" type="text" inputmode="url" placeholder="Lipește un link magnet" aria-label="Lipește un link magnet" autocomplete="off" spellcheck="false">
+        <button class="pill" id="torOpen" data-busy="Caut surse…">Deschide</button>
+      </form>
+      <p id="torErr" class="err-line" hidden></p>
+      <ul id="torList" class="lib-list"></ul>
+      <p id="torNone" class="muted center" hidden>Niciun torrent încă. Lipește mai sus un link magnet.</p>
+    </div>
+    <div id="torDetail" hidden data-dl="Se descarcă" data-done="Descărcat" data-now="Rulează acum" data-season="Sezonul">
+      <button class="back" id="torBack">‹ Înapoi</button>
+      <div class="series-head">
+        <h1 id="torTitle"></h1>
+        <p id="torSub" class="sub"></p>
+        <button id="torNext" class="intro" hidden></button>
+      </div>
+      <div id="torSeasons"></div>
+    </div>
+  </main>
+
   <nav class="tabs" role="tablist">
     <button class="tab on" data-tab="now" role="tab">Acum</button>
     <button class="tab" data-tab="lib" role="tab">Bibliotecă</button>
+    <button class="tab" data-tab="tor" role="tab">Torrente</button>
   </nav>
 
   <div id="install" class="install" hidden>

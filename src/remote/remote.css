@@ -47,7 +47,7 @@ select { height: 50px; border-radius: 14px; border: 1px solid var(--line); backg
 .cont small { color: var(--text-3); }
 .err { margin: 0 20px 20px; padding: 12px 14px; border-radius: 12px; background: rgb(255 122 107 / .12); color: var(--err); }
 /* file jos: Acum / Bibliotecă */
-.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 1fr; background: rgb(11 11 15 / .94); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); backdrop-filter: blur(12px); z-index: 5; }
+.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 1fr 1fr; background: rgb(11 11 15 / .94); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); backdrop-filter: blur(12px); z-index: 5; }
 .tab { height: 58px; border: 0; background: none; color: var(--text-3); font-weight: 650; font-size: 14px; }
 .tab.on { color: var(--amber); }
 body { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
@@ -78,6 +78,16 @@ body { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
 .ep.done .t { color: var(--text-3); }
 .ep.done .st { color: #7ED6A0; }
 .ep .bar { position: relative; }
+/* temporizator: stinge și televizorul */
+.check { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 14px; color: var(--text-2); }
+.check input { width: 22px; height: 22px; accent-color: var(--amber); }
+/* torrente */
+.tor-form { display: flex; gap: 8px; margin-bottom: 12px; }
+.tor-form input { flex: 1; min-width: 0; height: 46px; border-radius: 14px; border: 1px solid var(--line); background: var(--raised); padding: 0 14px; color: var(--text); font-size: 16px; }
+.tor-form .pill { padding: 0 16px; }
+.err-line { margin: 0 0 12px; color: var(--err); font-size: 13.5px; }
+.lib-item .thumb.tor { font-size: 22px; }
+.ep.downloading .st { color: var(--amber); }
 .install { position: fixed; left: 12px; right: 12px; bottom: calc(70px + env(safe-area-inset-bottom)); max-width: 496px; margin: 0 auto; padding: 12px 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-start; box-shadow: 0 -10px 30px rgb(0 0 0 / .5); }
 .install p { margin: 0; flex: 1; font-size: 13.5px; color: var(--text-2); }
 .install b { color: var(--text); }
