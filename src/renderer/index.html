@@ -381,7 +381,17 @@
       </section>
       <section>
         <h3>Despre</h3>
-        <p class="hint" id="version"></p>
+        <dl class="about" id="about">
+          <dt>Trully pe calculator</dt><dd id="version"></dd>
+          <dt>Aplicația de pe televizor</dt><dd id="aboutTv"></dd>
+          <dt>Telecomanda de pe telefon</dt><dd id="aboutPhone"></dd>
+          <dt>Componente</dt><dd id="aboutParts"></dd>
+        </dl>
+        <p class="hint">FFmpeg și mpv sunt programe libere (LGPL / GPL); textele licențelor sunt în folderul aplicației, la resources\ffmpeg și resources\mpv.</p>
+        <div class="row-actions tight">
+          <button class="btn small" id="aboutApp">Versiuni Trully pe GitHub</button>
+          <button class="btn small" id="aboutTvLink">Aplicația TV pe GitHub</button>
+        </div>
         <details class="log"><summary>Jurnal tehnic</summary><pre id="log"></pre></details>
       </section>
     </div>
@@ -393,7 +403,7 @@
       <div class="dialog-head"><h2>Telecomandă pe telefon</h2><button value="close" class="icon-btn" aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
       <p class="muted small">Scanează codul cu camera telefonului. Telefonul trebuie să fie pe aceeași rețea Wi-Fi ca acest calculator. Poți salva pagina pe ecranul de start al telefonului.</p>
       <div class="phone-qr"><img id="phoneQr" alt="Cod QR pentru telecomandă"></div>
-      <p class="phone-url"><span id="phoneUrl"></span></p>
+      <p class="phone-url"><span id="phoneUrl"></span><br><span class="muted" id="phoneIpUrl"></span></p>
       <p class="muted small">Oricine are acest link pe rețeaua ta poate controla redarea. Dacă l-ai dat cuiva, schimbă-l.</p>
       <div class="row-actions"><button type="button" class="btn small" id="phoneReset">Schimbă linkul</button></div>
     </form>

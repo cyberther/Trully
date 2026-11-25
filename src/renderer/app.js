@@ -1112,6 +1112,7 @@ async function openPhoneDialog() {
   const info = await api.invoke('phone:info');
   $('phoneQr').src = info.qr;
   $('phoneUrl').textContent = info.url;
+  $('phoneIpUrl').textContent = info.ipUrl || '';
   if (!$('phoneDialog').open) $('phoneDialog').showModal();
 }
 $('phoneBtn').onclick = () => openPhoneDialog().catch((e) => toast(cleanErr(e), 'err'));
@@ -1313,7 +1314,21 @@ const AUDIO_HINTS = {
   dd: "Dolby Digital merge neschimbat spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital 5.1 înainte de redare.",
   ddp: "Dolby Digital și Dolby Digital Plus (inclusiv Atmos din DD+) merg neschimbate spre soundbar. DTS, TrueHD și celelalte se convertesc în Dolby Digital Plus 5.1 înainte de redare. Chromecast nu transmite DTS.",
 };
-function openSettings() { closePops(); renderSettings(); renderNativeSettings(); $('settings').hidden = false; }
+function openSettings() { closePops(); renderSettings(); renderNativeSettings(); renderAbout(); $('settings').hidden = false; }
+// Despre: versiunea fiecărei părți (calculator, televizor, telefon, componente)
+async function renderAbout() {
+  const a = await api.invoke('about:info').catch(() => null);
+  if (!a) return;
+  $('version').textContent = a.version;
+  $('aboutTv').textContent = a.tvApps.length
+    ? a.tvApps.map((t) => (t.version ? tr("{}: versiunea {}", t.name, t.version) : tr("{}: nu răspunde acum", t.name))).join('\n')
+    : tr("Neasociată");
+  $('aboutPhone').textContent = tr("aceeași versiune ({}), vine de la calculator", a.version) + (a.phone.url ? '\n' + a.phone.url : '');
+  $('aboutParts').textContent = [a.parts.ffmpeg && 'FFmpeg ' + a.parts.ffmpeg, a.parts.mpv && 'mpv ' + a.parts.mpv.split('-')[0],
+    'Electron ' + a.parts.electron].filter(Boolean).join('\n');
+}
+$('aboutApp').onclick = () => api.invoke('about:open', 'app');
+$('aboutTvLink').onclick = () => api.invoke('about:open', 'tv');
 function closeSettings() { $('settings').hidden = true; }
 $('settingsBtn').onclick = () => ($('settings').hidden ? openSettings() : closeSettings());
 $('settingsClose').onclick = closeSettings;
@@ -1511,7 +1526,7 @@ function renderEncoder(e) {
 api.on('encoder', renderEncoder);
 api.on('log', (line) => { const el = $('log'); el.textContent = (el.textContent + new Date().toLocaleTimeString(locale()) + '  ' + line + '\n').slice(-20000); });
 api.on('toast', (msg) => toast(msg, 'info', 7000));
-api.on('settings', (s) => { if (s) state.settings = s; });
+api.on('settings', (s) => { if (s) { state.settings = s; renderDevices(); renderHome(); } });
 api.on('ocr', (o) => {
   if (o.error) return toast(tr("Recunoașterea subtitrării a eșuat: ") + o.error, 'err');
   if (o.done) return toast(tr("Subtitrarea e gata. O pornesc pe televizor…"), 'info', 4000);
@@ -1528,7 +1543,7 @@ api.on('queue', () => {});
     library: init.library, dolbyProgress: init.dolbyProgress, remotePaired: init.remotePaired || [] });
   renderRemote();
   if (init.status) state.status = init.status;
-  $('version').textContent = `Trully ${init.version}`;
+  $('version').textContent = init.version;
   if (init.encoder) renderEncoder(init.encoder);
   renderDevices(); renderPlayer(); render();
   paintRange(vol);

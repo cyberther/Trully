@@ -40,7 +40,9 @@
     st = s;
     $('err').hidden = true;
     document.documentElement.lang = s.lang || 'ro';
-    $('device').textContent = s.device || '';
+    $('deviceName').textContent = s.device || '';
+    if (s.version) $('about').textContent = `Trully ${s.version} · ${location.host}`;
+    renderDevices(s);
     const np = s.now;
     $('now').hidden = !np;
     $('idle').hidden = !!np;
@@ -99,6 +101,38 @@
       list.appendChild(li);
     }
   }
+
+  // ---------- Pe ce televizor ----------
+  let devKey = '';
+  function renderDevices(s) {
+    const list = s.devices || [];
+    $('device').hidden = !list.length;
+    const key = JSON.stringify([list, s.deviceId]);
+    if (key === devKey || touching) return;
+    devKey = key;
+    const ul = $('devList');
+    ul.innerHTML = '';
+    for (const d of list) {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', String(d.id === s.deviceId));
+      const txt = document.createElement('span'); txt.className = 'txt';
+      const n = document.createElement('b'); n.textContent = d.name;
+      const k = document.createElement('small'); k.textContent = d.kind || '';
+      txt.append(n, k);
+      const ok = document.createElement('span'); ok.className = 'ok'; ok.textContent = d.id === s.deviceId ? '✓' : '';
+      b.append(txt, ok);
+      b.onclick = () => { showDevices(false); if (d.id !== s.deviceId) cmd('device', d.id); };
+      li.appendChild(b);
+      ul.appendChild(li);
+    }
+  }
+  function showDevices(open) {
+    $('devPanel').hidden = !open;
+    $('device').setAttribute('aria-expanded', String(open));
+  }
+  $('device').onclick = () => showDevices($('devPanel').hidden);
 
   async function poll() {
     try {

@@ -385,6 +385,9 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .login-row { display: flex; gap: 8px; align-items: center; }
 .login-row input { flex: 1; min-width: 0; }
 .login-row span { flex: 1; }
+.about { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0 0 12px; font-size: 13px; }
+.about dt { color: var(--text-2); }
+.about dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; user-select: text; }
 .log summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; }
 .log pre { max-height: 220px; overflow: auto; background: var(--ground); border-radius: var(--r-sm); padding: 10px; font: 11px/1.5 "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; user-select: text; color: var(--text-2); margin: 8px 0 0; }
 

@@ -19,6 +19,7 @@ const { Library, parse: parseName, code: epCode } = require('./library');
 const { MpvSession, mpvBinary, audioDevices } = require('./mpv-session');
 const { TrullyTvSession, request: tvRequest } = require('./trullytv-session');
 const { Tmdb } = require('./tmdb');
+const { LocalName, LOCAL_NAME } = require('./hostname');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
 if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', process.env.TRULLY_USERDATA);
@@ -170,6 +171,8 @@ app.whenReady().then(async () => {
   server.remote = phoneRemote();
   await server.start(PHONE_PORT);
   discovery = new Discovery(log);
+  // „trully.local”: linkul telecomenzii rămâne valabil când se schimbă IP-ul calculatorului
+  new LocalName(lanAddress, log).start();
   discovery.on('change', () => {
     for (const d of discovery.list()) if (d.trullyTv) rememberTvApp(d);
     send('devices', deviceList());
@@ -1959,6 +1962,31 @@ ipcMain.handle('settings:set', (_e, patch) => {
   return publicSettings(saved);
 });
 ipcMain.handle('vpn:status', () => activeVpn());
+
+// ---------- Despre ----------
+const RELEASES = { app: 'https://github.com/cyberther/Trully/releases', tv: 'https://github.com/cyberther/TrullyAPK/releases' };
+function vendorVersion(name) {
+  for (const dir of [process.resourcesPath && path.join(process.resourcesPath, name), path.join(__dirname, '..', 'vendor', name)]) {
+    try { if (dir) return fs.readFileSync(path.join(dir, 'VERSION'), 'utf8').trim(); } catch (_) {}
+  }
+  return null;
+}
+// Versiunile tuturor părților: Trully, aplicația de pe televizoarele asociate, telecomanda, componentele.
+async function aboutInfo() {
+  const tvs = deviceList().filter((d) => d.trullyTv && d.paired);
+  const tvApps = await Promise.all(tvs.map(async (d) => {
+    const info = await tvRequest(d, null, 'GET', '/info', null, 2500).catch(() => null);
+    return { name: d.name, version: info && info.version, android: info && info.android };
+  }));
+  return {
+    version: app.getVersion(), tvApps,
+    phone: { url: server && server.port ? phoneUrl() : null },
+    parts: { ffmpeg: vendorVersion('ffmpeg'), mpv: vendorVersion('mpv'), electron: process.versions.electron, chromium: process.versions.chrome },
+    releases: RELEASES,
+  };
+}
+ipcMain.handle('about:info', () => aboutInfo());
+ipcMain.handle('about:open', (_e, which) => { if (RELEASES[which]) shell.openExternal(RELEASES[which]); });
 // Tokenurile nu pleacă spre interfață.
 function publicSettings(s) { const { osToken, remoteToken, ...rest } = s; return rest; }
 
@@ -1979,18 +2007,21 @@ const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde
   'Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.', 'Închide', 'Telecomanda Trully',
   'Acum', 'Bibliotecă', 'Caută', 'Seriale', 'Filme', 'Înapoi', 'Nimic nu se potrivește.', 'Sezonul',
   'Niciun torrent încă. Lipește mai sus un link magnet.', 'Lipește un link magnet', 'Stinge și televizorul', 'Torrente', 'Deschide',
-  'Se descarcă', 'Descărcat', 'Rulează acum', 'Caut surse…'];
+  'Se descarcă', 'Descărcat', 'Rulează acum', 'Caut surse…', 'Trimite pe', 'Alege televizorul'];
 
 function phoneToken() {
   if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
   return store.settings.remoteToken;
 }
 
-function phoneUrl() {
-  // adresa calculatorului din aceeași rețea cu televizoarele (nu un adaptor virtual)
-  const tv = discovery && discovery.list()[0];
-  return `http://${localAddressFor(tv ? tv.address : null)}:${server.port}/r/${phoneToken()}/`;
+// adresa calculatorului din aceeași rețea cu televizoarele (nu un adaptor virtual)
+function lanAddress() {
+  const tv = discovery && discovery.list().find((d) => d.address && d.address !== '127.0.0.1');
+  return localAddressFor(tv ? tv.address : null);
 }
+// după nume (trully.local), nu după IP: routerul poate da calculatorului alt IP
+function phoneUrl() { return `http://${LOCAL_NAME}:${server.port}/r/${phoneToken()}/`; }
+function phoneIpUrl() { return `http://${lanAddress()}:${server.port}/r/${phoneToken()}/`; }
 
 function phoneContinue() {
   const lib = libraryView();
@@ -2035,12 +2066,24 @@ function phoneState() {
       sleepTvOff: !!store.settings.sleepTvOff, canTvOff: canTvOff(cur.deviceId),
     };
   }
-  return { lang: store.settings.language || 'ro', device: device ? device.name : '', now, continue: phoneContinue() };
+  return {
+    lang: store.settings.language || 'ro', version: app.getVersion(), device: device ? device.name : '', deviceId: device ? device.id : null,
+    devices: phoneDevices(), now, continue: phoneContinue(),
+  };
 }
 
+// Dispozitivele pe care le poate alege telefonul (cele neasociate se asociază din Trully, de pe calculator).
+function phoneDevices() {
+  return deviceList().filter((d) => !(d.trullyTv && !d.paired)).map((d) => ({
+    id: d.id, name: d.name,
+    kind: d.local ? tr("Fereastra Trully de pe calculator") : d.native ? tr("Calculator · sunet direct spre receiver")
+      : d.trullyTv ? (d.sleeping ? tr("Aplicația Trully · o pornesc la redare") : tr("Aplicația Trully de pe televizor"))
+        : d.group ? tr("Grup de boxe") : 'Chromecast',
+  }));
+}
 async function phoneCommand({ action, value } = {}) {
   const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'sleep',
-    'sleepTvOff', 'playTorrent', 'openTorrent'];
+    'sleepTvOff', 'playTorrent', 'openTorrent', 'device'];
   if (!allowed.includes(action)) return phoneState();
   try {
     if (action === 'playFile') {
@@ -2052,6 +2095,13 @@ async function phoneCommand({ action, value } = {}) {
       await setSubtitle(String(value));
     } else if (action === 'skipIntro') {
       await skipIntro();
+    } else if (action === 'device') {
+      // alt televizor: îl ținem minte pentru redare și, dacă rulează ceva, mutăm filmul acolo
+      if (typeof value === 'string' && phoneDevices().some((d) => d.id === value)) {
+        store.setSettings({ lastDevice: value });
+        send('settings', publicSettings(store.settings));
+        if (cur.info && cur.deviceId !== value) moveTo(value).catch((e) => log(tr("telecomanda telefon: ") + e.message));
+      }
     } else if (action === 'sleepTvOff') {
       store.setSettings({ sleepTvOff: !!value });
       send('settings', publicSettings(store.settings));
@@ -2181,7 +2231,7 @@ ipcMain.handle('phone:info', () => {
   const qr = require('qrcode-generator')(0, 'M');
   qr.addData(url);
   qr.make();
-  return { url, qr: qr.createDataURL(6, 2), sameNetwork: !!(discovery && discovery.list().length) };
+  return { url, ipUrl: phoneIpUrl(), qr: qr.createDataURL(6, 2), sameNetwork: !!(discovery && discovery.list().length) };
 });
 ipcMain.handle('phone:reset', () => {
   store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
