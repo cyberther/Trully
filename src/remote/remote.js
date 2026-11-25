@@ -362,7 +362,21 @@
         const st = x.playing ? '▶' : x.downloading ? pct(x.downloaded) : x.watched ? '✓' : x.progress ? pct(x.progress) : x.downloaded >= 1 ? '↓' : '';
         b.append(el('span', 'code', x.code || ''), el('span', 't', x.title || ''), el('span', 'st', st));
         b.onclick = () => playTor(t, x);
-        sec.append(b);
+        const row = el('div', 'ep-wrap');
+        row.append(b);
+        if (!x.playing && x.downloaded < 1) {
+          const on = !x.downloading;
+          const d = el('button', 'ep-dl' + (on ? '' : ' on'), on ? '↓' : '■');
+          d.setAttribute('aria-label', on ? $('torDetail').dataset.get : $('torDetail').dataset.stop);
+          d.onclick = async () => {
+            d.disabled = true;
+            await cmd('torrentDownload', { infoHash: t.infoHash, index: x.index, on });
+            torKey = '';
+            await loadTorrents();
+          };
+          row.append(d);
+        }
+        sec.append(row);
       }
       box.append(sec);
     }

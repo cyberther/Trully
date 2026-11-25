@@ -690,6 +690,25 @@ function thumbnailNow(file, t, width, hdr) {
 }
 
 // Mută toate replicile cu `offset` secunde (pentru subtitrări desincronizate).
+// Înălțimea subtitrării pentru playerele care nu au o setare proprie (Chromecast, fereastra Trully):
+// fiecare replică primește „line:X%,end”, adică marginea ei de jos stă la X% din înălțimea ecranului.
+// pos: 0 = jos, ca de obicei; 0.3 = cu 30% din ecran mai sus.
+function positionVtt(text, pos) {
+  if (!pos) return text;
+  const pct = Math.max(40, Math.round(94 - pos * 100));
+  return text.replace(/^((?:\d+:)?\d{2}:\d{2}\.\d{3} --> (?:\d+:)?\d{2}:\d{2}\.\d{3})([^\n\r]*)/gm,
+    (_, timing, settings) => `${timing}${settings.replace(/\s*line:\S+/g, '')} line:${pct}%,end`);
+}
+
+// Chromecast-ul de pe Google TV / Android TV ignoră „line:”. Acolo ridicăm textul cu rânduri goale
+// sub el (un spațiu care nu dispare), pe care orice player le așază deasupra marginii de jos.
+function padVtt(text, pos) {
+  const n = Math.round((pos || 0) / 0.055);
+  if (n < 1) return text;
+  const pad = '\n\u00A0'.repeat(n);
+  return text.replace(/\r\n/g, '\n').split(/\n{2,}/).map((block) => (/-->/.test(block) ? block.replace(/\n+$/, '') + pad : block)).join('\n\n');
+}
+
 function shiftVtt(text, offset) {
   if (!offset) return text;
   const fmt = (t) => {
@@ -709,5 +728,5 @@ module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, canDirectPlay, contentTypeFor, detectEncoder,
   HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt,
-  setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, decodeText, thumbnail,
+  setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };

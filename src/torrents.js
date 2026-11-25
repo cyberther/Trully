@@ -33,6 +33,7 @@ class TorrentEngine extends EventEmitter {
     this.log = log || (() => {});
     this.clientPromise = null;
     this.selected = new Map(); // infoHash -> indexul fișierului pornit
+    this.downloads = new Map(); // infoHash -> Set de indexuri descărcate în fundal (fără să ruleze)
     this.errors = new Map(); // infoHash -> ultima eroare a torrentului
     this.privacy = { encryption: 'prefer', stealth: true, ...privacy };
   }
@@ -156,8 +157,10 @@ class TorrentEngine extends EventEmitter {
     const t = await this.torrent(infoHash);
     const file = t.files[index];
     if (!file) throw new Error('fișier necunoscut');
-    t.files.forEach((f, i) => { if (i !== index) f.deselect(); });
-    file.select();
+    const background = this.downloads.get(infoHash);
+    if (background) background.delete(index); // îl pornim: nu mai e o descărcare din fundal
+    t.files.forEach((f, i) => { if (i !== index && !(background && background.has(i))) f.deselect(); });
+    file.select(1); // cel care rulează are prioritate față de cele din fundal
     this.selected.set(infoHash, index);
     // începutul și finalul (aici țin MKV și MP4 indexul) au prioritate
     const piece = t.pieceLength;
@@ -174,6 +177,35 @@ class TorrentEngine extends EventEmitter {
       // flux de citire pentru un interval de octeți (blochează până sosesc bucățile)
       open: (start, end) => file.createReadStream({ start, end }),
     };
+  }
+
+  // Descarcă un fișier fără să-l pornească (episodul următor, de exemplu).
+  async download(infoHash, index) {
+    const t = await this.torrent(infoHash);
+    const file = t.files[index];
+    if (!file) throw new Error('fișier necunoscut');
+    if (!this.downloads.has(infoHash)) this.downloads.set(infoHash, new Set());
+    this.downloads.get(infoHash).add(index);
+    file.select(0);
+    return path.join(this.dir, file.path);
+  }
+
+  // Oprește descărcarea din fundal a unui fișier (ce s-a descărcat rămâne pe disc).
+  // Întoarce true dacă torrentul nu mai are nimic de făcut.
+  async stopDownload(infoHash, index) {
+    const set = this.downloads.get(infoHash);
+    if (set) set.delete(index);
+    if (set && !set.size) this.downloads.delete(infoHash);
+    const t = await this.torrent(infoHash).catch(() => null);
+    if (t && t.files[index] && this.selected.get(infoHash) !== index) t.files[index].deselect();
+    return !this.selected.has(infoHash) && !this.downloads.has(infoHash);
+  }
+
+  // Ce descarcă acum torrentul: fișierul care rulează și cele din fundal.
+  active(infoHash) {
+    const out = new Set(this.downloads.get(infoHash) || []);
+    if (this.selected.has(infoHash)) out.add(this.selected.get(infoHash));
+    return out;
   }
 
   async stats(infoHash, index) {
@@ -193,12 +225,14 @@ class TorrentEngine extends EventEmitter {
   async list() {
     if (!this.clientPromise) return [];
     const client = await this.client();
-    // doar torrentele din care s-a pornit un film; progresul e al acelui film
-    return client.torrents.filter((t) => t.ready && this.selected.has(t.infoHash)).map((t) => {
-      const index = this.selected.get(t.infoHash);
-      const f = t.files[index];
+    // torrentele din care rulează sau se descarcă ceva; progresul fiecărui fișier activ
+    return client.torrents.filter((t) => t.ready && (this.selected.has(t.infoHash) || this.downloads.has(t.infoHash))).map((t) => {
+      const index = this.selected.has(t.infoHash) ? this.selected.get(t.infoHash) : null;
+      const f = index != null ? t.files[index] : null;
+      const files = {};
+      for (const i of this.active(t.infoHash)) if (t.files[i]) files[i] = { progress: t.files[i].progress, done: !!(t.files[i].done || t.files[i].progress >= 1), file: path.join(this.dir, t.files[i].path), name: t.files[i].name };
       return { ...this.describe(t), name: f ? f.name : t.name, progress: f ? f.progress : t.progress,
-        down: t.downloadSpeed, peers: t.numPeers, selected: index };
+        down: t.downloadSpeed, peers: t.numPeers, selected: index, active: files };
     });
   }
 
@@ -210,6 +244,7 @@ class TorrentEngine extends EventEmitter {
     const dir = t.path && t.name ? path.join(t.path, t.name) : null;
     const single = t.files.length === 1 ? path.join(this.dir, t.files[0].path) : null;
     this.selected.delete(infoHash);
+    this.downloads.delete(infoHash);
     await new Promise((resolve) => client.remove(t, { destroyStore: false }, () => resolve()));
     if (deleteFiles) {
       const target = single || dir;

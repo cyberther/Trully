@@ -516,9 +516,9 @@ function renderSeries() {
     const pb = h('button', 'ep-play');
     pb.setAttribute('aria-label', tr("Pornește {}", e.code));
     pb.appendChild(icon('play'));
-    pb.onclick = (ev) => { ev.stopPropagation(); playFile(e.file); };
+    rowPlayButton(pb, playingFile === e.file, () => playFile(e.file));
     r.append(th, h('span', 'ep-code', e.code), h('span', 'ep-name', e.epTitle || tr("Episodul {}", e.episode)), h('span', 'num', e.duration ? dur(e.duration) : ''), stc, pb);
-    r.ondblclick = () => playFile(e.file);
+    selectableRow(r, e.file, () => playFile(e.file));
     r.oncontextmenu = (ev) => {
       ev.preventDefault();
       openMenu({ getBoundingClientRect: () => ({ bottom: ev.clientY, left: ev.clientX }) }, [
@@ -950,6 +950,38 @@ $('tFile').onclick = async () => {
 $('torForm').onsubmit = (event) => { event.preventDefault(); openTorrentSource(); };
 $('torBack').onclick = () => { state.torrentOpen = null; renderTorrents(); $('views').scrollTop = 0; };
 
+const isPlayingNow = () => ['PLAYING', 'BUFFERING', 'LOADING'].includes(state.status.state);
+function rowPlayButton(pb, isCurrent, start) {
+  if (!isCurrent) { pb.onclick = (ev) => { ev.stopPropagation(); start(); }; return; }
+  pb.classList.add('now');
+  const sync = () => {
+    const on = isPlayingNow();
+    pb.querySelector('use').setAttribute('href', on ? '#i-pause' : '#i-play');
+    pb.setAttribute('aria-label', on ? tr("Pauză") : tr("Continuă"));
+  };
+  sync();
+  pb.onclick = (ev) => { ev.stopPropagation(); api.invoke('control', { action: isPlayingNow() ? 'pause' : 'play' }); };
+}
+function syncRowPlayButtons() {
+  const on = isPlayingNow();
+  document.querySelectorAll('.ep-play.now').forEach((b) => {
+    b.querySelector('use').setAttribute('href', on ? '#i-pause' : '#i-play');
+    b.setAttribute('aria-label', on ? tr("Pauză") : tr("Continuă"));
+  });
+}
+function selectableRow(r, key, play) {
+  r.tabIndex = 0;
+  r.setAttribute('aria-selected', String(state.selRow === key));
+  r.classList.toggle('sel', state.selRow === key);
+  r.onclick = () => {
+    state.selRow = key;
+    document.querySelectorAll('.ep-row.sel').forEach((x) => { x.classList.remove('sel'); x.setAttribute('aria-selected', 'false'); });
+    r.classList.add('sel');
+    r.setAttribute('aria-selected', 'true');
+  };
+  r.ondblclick = play;
+  r.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); play(); } };
+}
 async function playTorrent(t, item, fromStart = false) {
   const d = currentDevice();
   if (!d) { toast(tr("Alege mai întâi televizorul, din colțul de sus."), 'err'); openDevicePop(); return; }
@@ -993,6 +1025,12 @@ function renderTorrents() {
   }
 }
 
+async function torrentDownload(t, it, on) {
+  try {
+    await api.invoke(on ? 'torrent:download' : 'torrent:stopDownload', { infoHash: t.infoHash, index: it.index });
+    if (on) toast(tr("Descarc {}. Îl poți porni oricând.", it.code || it.title || it.name), 'info', 3500);
+  } catch (e) { toast(cleanErr(e), 'err'); }
+}
 function renderTorrentDetail(t) {
   $('torTitle').textContent = t.title;
   const eps = t.items.filter((x) => x.kind === 'episode');
@@ -1071,18 +1109,30 @@ function renderTorrentDetail(t) {
     const pb = h('button', 'ep-play');
     pb.setAttribute('aria-label', tr("Pornește {}", it.code || it.title || it.name));
     pb.appendChild(icon('play'));
-    pb.onclick = (ev) => { ev.stopPropagation(); playTorrent(t, it); };
+    rowPlayButton(pb, it.playing, () => playTorrent(t, it));
+    // descarcă fără să pornească / oprește descărcarea din fundal
+    let dlb = h('span');
+    if (!it.playing && it.downloaded < 1) {
+      const stopping = it.downloading;
+      dlb = h('button', 'ep-dl');
+      const label = stopping ? tr("Oprește descărcarea") : it.downloaded > 0 ? tr("Continuă descărcarea") : tr("Descarcă");
+      dlb.setAttribute('aria-label', label);
+      dlb.title = label;
+      dlb.appendChild(icon(stopping ? 'stop' : 'download'));
+      dlb.onclick = (ev) => { ev.stopPropagation(); torrentDownload(t, it, !stopping); };
+    }
     const name = it.kind === 'episode' ? (it.title || tr("Episodul {}", it.episode)) : (it.title || it.name);
     const nameEl = h('span', 'ep-name', name);
     nameEl.title = it.name;
-    r.append(th, h('span', 'ep-code', it.code || (it.kind === 'movie' ? tr("Film") : '')), nameEl, h('span', 'num', size(it.length)), stc, pb);
-    r.ondblclick = () => playTorrent(t, it);
+    r.append(th, h('span', 'ep-code', it.code || (it.kind === 'movie' ? tr("Film") : '')), nameEl, h('span', 'num', size(it.length)), stc, dlb, pb);
+    selectableRow(r, it.file, () => playTorrent(t, it));
     r.oncontextmenu = (ev) => {
       ev.preventDefault();
       openMenu({ getBoundingClientRect: () => ({ bottom: ev.clientY, left: ev.clientX }) }, [
         [tr("Pornește"), () => playTorrent(t, it)],
         ...(it.position ? [[tr("De la început"), () => playTorrent(t, it, true)]] : []),
         [it.watched ? tr("Marchează ca nevăzut") : tr("Marchează ca văzut"), () => api.invoke('library:watched', { files: [it.file], watched: !it.watched }).then(refreshTorrents)],
+        ...(!it.playing && it.downloaded < 1 ? [[it.downloading ? tr("Oprește descărcarea") : it.downloaded > 0 ? tr("Continuă descărcarea") : tr("Descarcă"), () => torrentDownload(t, it, !it.downloading)]] : []),
         ...(it.downloaded > 0 ? [[tr("Arată în folder"), () => api.invoke('library:reveal', it.file)]] : []),
       ]);
     };
@@ -1366,6 +1416,8 @@ function renderSettings() {
   renderTmdbState();
   $('sTorStealth').checked = s.torrentStealth !== false;
   $('sTorVpn').checked = !!s.torrentVpnOnly;
+  $('sTorClean').checked = !!s.torrentCleanOnQuit;
+  api.invoke('torrent:folder').then(renderTorDir).catch(() => {});
   api.invoke('vpn:status').then((name) => {
     $('sTorVpnState').textContent = name ? tr("VPN pornit acum: {}.", name) : tr("Nu văd niciun VPN pornit acum.");
   }).catch(() => {});
@@ -1406,6 +1458,15 @@ $('sNativeScreen').onchange = () => saveSetting({ nativeScreen: $('sNativeScreen
 $('sTorEnc').onchange =() => saveSetting({ torrentEncryption: $('sTorEnc').value });
 $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
+$('sTorClean').onchange = () => saveSetting({ torrentCleanOnQuit: $('sTorClean').checked });
+function renderTorDir(f) {
+  if (!f) return;
+  $('sTorDir').textContent = f.path;
+  $('sTorDirReset').hidden = !f.custom;
+}
+$('sTorDirOpen').onclick = () => api.invoke('torrent:folderOpen');
+$('sTorDirPick').onclick = () => api.invoke('torrent:folderPick').then(renderTorDir).catch((e) => toast(cleanErr(e), 'err'));
+$('sTorDirReset').onclick = () => api.invoke('torrent:folderReset').then(renderTorDir).catch((e) => toast(cleanErr(e), 'err'));
 $('sLanguage').onchange = async (event) => {
   const select = event.currentTarget;
   select.disabled = true;
@@ -1515,6 +1576,7 @@ api.on('status', (st) => {
   if (st.state === 'ERROR' || st.state === 'DISCONNECTED') { if (st.message) toast(st.message, 'err'); }
   if (st.state === 'IDLE' && !state.np) state.status = { state: 'IDLE' };
   renderPlayer();
+  syncRowPlayButtons();
   if (prev !== state.status.state) renderDevices();
   if (state.view === 'home' && (state.np || st.state === 'LOADING' || prev === 'LOADING')) renderHero();
 });

@@ -109,6 +109,11 @@ body { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
 .err-line { margin: 0 0 12px; color: var(--err); font-size: 13.5px; }
 .lib-item .thumb.tor { font-size: 22px; }
 .ep.downloading .st { color: var(--amber); }
+.ep-wrap { display: flex; gap: 6px; align-items: stretch; margin-bottom: 6px; }
+.ep-wrap .ep { margin-bottom: 0; flex: 1; min-width: 0; }
+.ep-dl { flex: none; width: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); color: var(--text-2); font-size: 18px; font-weight: 700; }
+.ep-dl.on { color: var(--amber); border-color: rgb(242 166 90 / .45); }
+.ep-dl:active { background: var(--surface-2); }
 .install { position: fixed; left: 12px; right: 12px; bottom: calc(70px + env(safe-area-inset-bottom)); max-width: 496px; margin: 0 auto; padding: 12px 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-start; box-shadow: 0 -10px 30px rgb(0 0 0 / .5); }
 .install p { margin: 0; flex: 1; font-size: 13.5px; color: var(--text-2); }
 .install b { color: var(--text); }

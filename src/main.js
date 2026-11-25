@@ -212,6 +212,7 @@ app.on('window-all-closed', async () => {
   await stopPlayback(true).catch(() => {});
   discovery && discovery.stop();
   await torrents?.destroy().catch(() => {});
+  if (store && store.settings.torrentCleanOnQuit) await deleteTorrentDownloads().catch((e) => console.log(e.message));
   server && server.stop();
   try {
     fs.rmSync(TMP, { recursive: true, force: true });
@@ -562,6 +563,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
   cur.playTicket = (cur.playTicket || 0) + 1;
   cancelDolbyUpgrade();
   cur.loading = true;
+  cur.loadStartedAt = Date.now();
+  cur.startLogged = false;
   const attempt = new AbortController();
   cur.loadAbort = attempt;
   let token;
@@ -580,15 +583,23 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       : null;
     if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
     // fișier din torrent: îl alegem pentru descărcare (și redeschidem torrentul, dacă trebuie)
-    if (q.torrent) await prepareTorrent(q);
+    if (q.torrent) {
+      send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pornesc…") });
+      await prepareTorrent(q);
+    }
     // torrent în descărcare: totul se citește prin serverul local, pe măsură ce sosesc bucățile
     const streaming = media.isStreaming(q.file);
     send('status', { state: 'LOADING', title: q.name, file: q.file,
       message: preparedDolby ? tr("Trec la sunet Dolby…") : streaming ? tr("Caut surse pentru torrent…") : undefined });
-    if (streaming && q.torrent) await waitForTorrentStart(q, attempt.signal);
+    const since = () => ((Date.now() - cur.loadStartedAt) / 1000).toFixed(1);
+    if (streaming && q.torrent) {
+      await waitForTorrentStart(q, attempt.signal);
+      log(tr("torrent: începutul filmului descărcat după {} s", since()));
+    }
     let info;
     try {
       info = await getInfo(q.file);
+      if (streaming) log(tr("torrent: informațiile filmului citite după {} s", since()));
     } catch (e) {
       if (!streaming) throw e;
       log(tr("torrent: ") + e.message);
@@ -679,6 +690,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     for (const c of choices.filter((x) => x.cast)) {
       const id = trackId++;
       c.trackId = id;
+      const subPositionInFile = device.trullyTv || device.native ? 0 : (store.settings.subPosition || 0);
       const prepareTrack = async () => {
         if (c.kind === 'ocr') {
           return fs.promises.readFile(ocrCachePath(q.file, c.index), 'utf8');
@@ -692,7 +704,10 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
           if (cur.token === token) send('toast', tr("Nu am putut pregăti subtitrarea „{}”.", c.label));
           throw e;
         });
-        return prepared;
+        // aplicația de pe televizor și mpv mută singure subtitrarea; restul o primesc în fișier
+        // fereastra Trully respectă „line:”; Chromecast-ul (playerul Android al televizorului) nu, deci rânduri goale
+        if (!subPositionInFile) return prepared;
+        return prepared.then((vtt) => (device.local ? media.positionVtt(vtt, subPositionInFile) : media.padVtt(vtt, subPositionInFile)));
       });
       tracks.push({
         trackId: id, type: 'TEXT', subtype: 'SUBTITLES', name: c.label,
@@ -784,7 +799,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       const previousToken = cur.token;
       Object.assign(cur, {
         token, item, info, index, audioIndex, subtitle: chosen.trackId && !initialTrack ? 'none' : chosen.id, mode, choices, audioLabel,
-        extraSubs, subOffset: offset,
+        extraSubs, subOffset: offset, subPositionLoaded: store.settings.subPosition || 0,
       });
       if (previousToken) discardStream(previousToken);
       if (!wakeLock) wakeLock = powerSaveBlocker.start('prevent-app-suspension');
@@ -1022,6 +1037,13 @@ function onStatus(st) {
     volume: st.volume, idleReason: st.idleReason,
   });
   savePosition(false);
+  if (st.playerState === 'PLAYING') {
+    if (!cur.startLogged && cur.loadStartedAt) {
+      cur.startLogged = true;
+      log(tr("redarea a pornit după {} s", ((Date.now() - cur.loadStartedAt) / 1000).toFixed(1)));
+    }
+    prefetchNextEpisode(st);
+  }
   if (st.playerState === 'IDLE' && st.idleReason === 'FINISHED' && !cur.loading) {
     if (cur.info) store.setPosition(cur.info.file, cur.info.duration, cur.info.duration);
     const next = cur.index + 1;
@@ -1274,9 +1296,54 @@ let torrents = null;
 const torrentFiles = new Map(); // cale fișier -> { infoHash, index, name, length }
 let torrentTimer = null;
 
+const defaultTorrentDir = () => path.join(app.getPath('videos'), 'Trully Torrents');
 function torrentDir() {
   if (process.env.TRULLY_TORRENTS && !app.isPackaged) return process.env.TRULLY_TORRENTS; // doar pentru teste
-  return path.join(app.getPath('videos'), 'Trully Torrents');
+  return store.settings.torrentDir || defaultTorrentDir();
+}
+// Folderul descărcărilor: unde e, deschiderea lui, alegerea altuia.
+function torrentFolderInfo() { return { path: torrentDir(), custom: !!store.settings.torrentDir }; }
+async function setTorrentDir(dir) {
+  store.setSettings({ torrentDir: dir || '' });
+  // motorul pornit ține folderul vechi: îl repornim dacă nu descarcă nimic acum
+  if (torrents && !torrents.selected.size && !torrents.downloads.size) {
+    const old = torrents;
+    torrents = null;
+    await old.destroy().catch(() => {});
+  } else if (torrents) {
+    send('toast', tr("Folderul nou se folosește după ce se termină descărcările de acum (sau după repornirea Trully)."));
+  }
+  sendTorrents();
+  return torrentFolderInfo();
+}
+ipcMain.handle('torrent:folder', () => torrentFolderInfo());
+ipcMain.handle('torrent:folderOpen', async () => {
+  fs.mkdirSync(torrentDir(), { recursive: true });
+  return shell.openPath(torrentDir());
+});
+ipcMain.handle('torrent:folderPick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: tr("Alege folderul pentru descărcări"), defaultPath: torrentDir(), properties: ['openDirectory', 'createDirectory'] });
+  return r.canceled ? torrentFolderInfo() : setTorrentDir(r.filePaths[0]);
+});
+ipcMain.handle('torrent:folderReset', () => setTorrentDir(''));
+
+// Șterge filmele descărcate din torrentele din listă (doar fișierele lor, nimic altceva din folder).
+// Torrentele rămân în listă și se pot descărca din nou.
+async function deleteTorrentDownloads() {
+  const dir = path.resolve(torrentDir());
+  let removed = 0;
+  for (const e of savedTorrents()) {
+    const files = (e.files || []).map((f) => path.join(torrentDir(), f.path));
+    const target = e.single ? files[0] : e.name && path.join(torrentDir(), e.name);
+    if (!target || !path.resolve(target).startsWith(dir + path.sep) || !fs.existsSync(target)) continue;
+    await fs.promises.rm(target, { recursive: true, force: true }).then(() => { removed++; }, (err) => log(err.message));
+    for (const f of files) if (library.roots.includes(f)) library.removeRoot(f);
+    e.progress = {};
+  }
+  store.save();
+  // folderul implicit, rămas gol, îl scoatem și pe el
+  if (!store.settings.torrentDir) { try { fs.rmdirSync(dir); } catch (_) {} }
+  return removed;
 }
 function torrentPrivacy() {
   return { encryption: store.settings.torrentEncryption, stealth: store.settings.torrentStealth };
@@ -1319,7 +1386,7 @@ let vpnPaused = false;
 function startTorrentStats() {
   if (torrentTimer) return;
   torrentTimer = setInterval(async () => {
-    if (!torrentFiles.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); sendTorrents(); return; }
+    if (!torrentFiles.size && !torrentEngine().downloads.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); sendTorrents(); return; }
     // „doar prin VPN”: dacă VPN-ul cade, oprim traficul torrentelor până revine
     const vpnMissing = store.settings.torrentVpnOnly && !(await activeVpn());
     if (vpnMissing !== vpnPaused) {
@@ -1348,15 +1415,78 @@ function startTorrentStats() {
       // (doar dacă torrentul nu descarcă între timp alt episod)
       if (t.completed && !current && Date.now() - (t.added || 0) > 60000) {
         torrentFiles.delete(file);
-        if (torrentEngine().selected.get(t.infoHash) === t.index) torrentEngine().remove(t.infoHash).catch((e) => log(e.message));
+        if (torrentEngine().selected.get(t.infoHash) === t.index) {
+          // alt episod se descarcă încă în fundal: torrentul rămâne deschis pentru el
+          if (torrentEngine().downloads.has(t.infoHash)) torrentEngine().selected.delete(t.infoHash);
+          else torrentEngine().remove(t.infoHash).catch((e) => log(e.message));
+        }
       }
     }
+    await backgroundDownloadStats();
     sendTorrents();
   }, 1500);
 }
 
 // Până sosesc primele bucăți: arătăm câte surse are torrentul și cât a sosit, ca să nu pară blocat.
 // Dacă în 2 minute n-a sosit nimic, spunem de ce în loc să așteptăm la nesfârșit.
+// Episoadele descărcate în fundal (fără să ruleze): progresul și ce facem când sunt gata.
+async function backgroundDownloadStats() {
+  const eng = torrentEngine();
+  if (!eng.downloads.size) return;
+  const list = await eng.list().catch(() => []);
+  for (const t of list) {
+    const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
+    for (const index of eng.downloads.get(t.infoHash) || []) {
+      const f = t.active[index];
+      if (!f) continue;
+      if (saved) { saved.progress = saved.progress || {}; saved.progress[index] = f.progress; }
+      if (f.done) {
+        log(tr("torrent descărcat complet: {}", f.name));
+        addToLibrary([f.file]);
+        if (await eng.stopDownload(t.infoHash, index)) eng.remove(t.infoHash).catch((e) => log(e.message));
+      }
+    }
+    if (saved) store.save();
+  }
+}
+// Descărcarea unui episod fără să-l pornești, și oprirea ei.
+async function downloadTorrentFile({ infoHash, index }) {
+  const saved = savedTorrents().find((x) => x.infoHash === infoHash);
+  if (!saved || !(saved.files || []).some((f) => f.index === index)) throw new Error(tr("Torrentul nu mai e în listă."));
+  await requireVpn();
+  await ensureTorrentOpen(infoHash);
+  await torrentEngine().download(infoHash, index);
+  startTorrentStats();
+  sendTorrents();
+}
+async function stopTorrentFile({ infoHash, index }) {
+  const eng = torrentEngine();
+  if (await eng.stopDownload(infoHash, index)) await eng.remove(infoHash).catch((e) => log(e.message));
+  sendTorrents();
+}
+ipcMain.handle('torrent:download', (_e, args) => downloadTorrentFile(args));
+ipcMain.handle('torrent:stopDownload', (_e, args) => stopTorrentFile(args));
+
+// În ultimele 15 minute ale unui episod din torrent, începem să descărcăm episodul următor,
+// ca să pornească imediat, fără să așteptăm după el.
+const PREFETCH_SECONDS = 15 * 60;
+function prefetchNextEpisode(st) {
+  const q = queue[cur.index];
+  const next = queue[cur.index + 1];
+  if (!q || !q.torrent || !next || !next.torrent || next.torrent.infoHash !== q.torrent.infoHash) return;
+  if (cur.prefetched === next.file || cur.loading) return;
+  const duration = (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0;
+  if (!duration || duration - (st.currentTime || 0) > PREFETCH_SECONDS) return;
+  cur.prefetched = next.file;
+  const saved = savedTorrents().find((x) => x.infoHash === next.torrent.infoHash);
+  if (saved && saved.progress && saved.progress[next.torrent.index] >= 1) return;
+  torrentEngine().download(next.torrent.infoHash, next.torrent.index).then(() => {
+    log(tr("descarc de acum episodul următor: {}", next.name));
+    startTorrentStats();
+    sendTorrents();
+  }).catch((e) => log(tr("torrent: ") + e.message));
+}
+
 async function waitForTorrentStart(q, signal) {
   const end = Date.now() + 120000;
   const need = Math.min(q.torrent.length, 3 << 20);
@@ -1463,12 +1593,14 @@ async function torrentsView() {
       const file = path.join(torrentDir(), f.path);
       const p = parseName(f.name);
       const pos = store.getPosition(file);
-      const downloaded = a && a.selected === f.index ? a.progress : ((e.progress || {})[f.index] || 0);
+      const live = a && a.active && a.active[f.index];
+      const downloaded = live ? live.progress : ((e.progress || {})[f.index] || 0);
       return {
         index: f.index, file, name: f.name, length: f.length, kind: p.kind,
         season: p.season || null, episode: p.episode || null, code: p.kind === 'episode' ? epCode(p.season, p.episode) : null,
         title: p.kind === 'episode' ? p.epTitle : p.title, series: p.series || null, year: p.year || null,
-        downloaded, downloading: !!(a && a.selected === f.index && downloaded < 1),
+        downloaded, downloading: !!(live && downloaded < 1),
+        background: !!(live && a.selected !== f.index),
         position: pos ? pos.pos : null, lastAt: pos ? pos.at : 0, duration: library.duration(file),
         watched: !!store.data.watched[file], playing: playing === file || loadingFile === file,
       };
@@ -1534,7 +1666,7 @@ async function openTorrentSource(source) {
   }
   rememberTorrent(t, source);
   // deschis doar ca să vedem ce conține: nu-l ținem conectat până nu pornești ceva din el
-  if (!torrentEngine().selected.has(t.infoHash)) torrentEngine().remove(t.infoHash).catch(() => {});
+  if (!torrentEngine().selected.has(t.infoHash) && !torrentEngine().downloads.has(t.infoHash)) torrentEngine().remove(t.infoHash).catch(() => {});
   sendTorrents();
   return { infoHash: t.infoHash };
 }
@@ -1543,6 +1675,8 @@ ipcMain.handle('torrent:saved', () => torrentsView());
 
 ipcMain.handle('torrent:play', (_e, args) => playTorrent(args));
 async function playTorrent({ infoHash, index, deviceId, fromStart }) {
+  const savedFile = ((savedTorrents().find((x) => x.infoHash === infoHash) || {}).files || []).find((f) => f.index === index);
+  if (savedFile) send('status', { state: 'LOADING', title: savedFile.name, file: path.join(torrentDir(), savedFile.path), message: tr("Pornesc…") });
   const view = (await torrentsView()).find((x) => x.infoHash === infoHash);
   if (!view) throw new Error(tr("Torrentul nu mai e în listă."));
   // coada: toate fișierele torrentului, în ordine, ca „⏭” să pornească episodul următor
@@ -1799,7 +1933,12 @@ function wakeOnLan(mac, localAddress) {
 // (Wake-on-LAN și tasta de pornire a telecomenzii Android TV) și deschidem aplicația (trully://open).
 async function tvAppReady(device) {
   const ping = () => tvRequest(device, null, 'GET', '/info', null, 2500).then(() => true, () => false);
-  if (await ping()) return;
+  const info = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
+  if (info) {
+    // pornită, dar acoperită de altă aplicație (de exemplu după Chromecast): o aducem pe ecran
+    if (info.foreground === false) await tvAppToFront(device);
+    return;
+  }
   send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
   log(tr("aplicația Trully de pe {} nu răspunde; pornesc televizorul și aplicația", device.name));
   const known = tvAppDevices()[device.tvId] || {};
@@ -1835,6 +1974,24 @@ async function tvAppReady(device) {
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
 }
 
+async function tvAppToFront(device) {
+  const r = new TvRemote(device.address, remoteIdentity());
+  try {
+    await r.launch('trully://open');
+    for (let i = 0; i < 16; i++) {
+      await new Promise((res) => setTimeout(res, 500));
+      const st = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
+      if (st && st.foreground !== false) return;
+    }
+    log(tr("aplicația Trully de pe {} nu a venit pe ecran", device.name));
+  } catch (e) {
+    // fără telecomanda asociată nu o putem aduce în față; filmul pornește oricum
+    log(tr("nu am putut aduce aplicația Trully pe ecran: ") + e.message);
+    if (e.code === 'NOT_PAIRED') send('toast', tr("Deschide aplicația Trully de pe televizor: filmul rulează în ea. Ca s-o deschid singur, asociază telecomanda din Setări → Sunet."));
+  } finally {
+    r.close();
+  }
+}
 // Ce acceptă televizorul: sunetul trimis neschimbat la soundbar / receiver și cel decodat de el.
 const tvCapsCache = new Map();
 async function tvAppCaps(device) {
@@ -1945,12 +2102,18 @@ ipcMain.handle('subtitle:pick', async () => {
 ipcMain.handle('subtitle:style', async () => {
   if (cur.session && cur.info) {
     const c = (cur.choices || []).find((x) => x.id === cur.subtitle) || {};
+    // înălțimea e în fișierul VTT pe Chromecast și în fereastra Trully: îl reîncărcăm din poziția curentă
+    const d = getDevice(cur.deviceId) || {};
+    const pos = store.settings.subPosition || 0;
+    if (c.trackId && !d.trullyTv && !d.native && (cur.subPositionLoaded || 0) !== pos) {
+      return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition() });
+    }
     await cur.session.setTracks(c.trackId ? [c.trackId] : [], textTrackStyle());
   }
 });
 
 const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
-  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly'];
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   if ('torrentEncryption' in clean && !['prefer', 'require', 'off'].includes(clean.torrentEncryption)) delete clean.torrentEncryption;
@@ -2007,7 +2170,7 @@ const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde
   'Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.', 'Închide', 'Telecomanda Trully',
   'Acum', 'Bibliotecă', 'Caută', 'Seriale', 'Filme', 'Înapoi', 'Nimic nu se potrivește.', 'Sezonul',
   'Niciun torrent încă. Lipește mai sus un link magnet.', 'Lipește un link magnet', 'Stinge și televizorul', 'Torrente', 'Deschide',
-  'Se descarcă', 'Descărcat', 'Rulează acum', 'Caut surse…', 'Trimite pe', 'Alege televizorul'];
+  'Se descarcă', 'Descărcat', 'Rulează acum', 'Caut surse…', 'Trimite pe', 'Alege televizorul', 'Descarcă', 'Oprește descărcarea'];
 
 function phoneToken() {
   if (!/^[0-9a-f]{32}$/.test(store.settings.remoteToken || '')) store.setSettings({ remoteToken: require('crypto').randomBytes(16).toString('hex') });
@@ -2083,7 +2246,7 @@ function phoneDevices() {
 }
 async function phoneCommand({ action, value } = {}) {
   const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'sleep',
-    'sleepTvOff', 'playTorrent', 'openTorrent', 'device'];
+    'sleepTvOff', 'playTorrent', 'openTorrent', 'device', 'torrentDownload'];
   if (!allowed.includes(action)) return phoneState();
   try {
     if (action === 'playFile') {
@@ -2110,6 +2273,12 @@ async function phoneCommand({ action, value } = {}) {
       if (typeof v.infoHash === 'string' && savedTorrents().some((x) => x.infoHash === v.infoHash) && Number.isInteger(v.index)) {
         playTorrent({ infoHash: v.infoHash, index: v.index, deviceId: cur.deviceId || store.settings.lastDevice || 'local' })
           .catch((e) => log(tr("telecomanda telefon: ") + e.message));
+      }
+    } else if (action === 'torrentDownload') {
+      const v = value || {};
+      if (typeof v.infoHash === 'string' && Number.isInteger(v.index)) {
+        try { await (v.on ? downloadTorrentFile(v) : stopTorrentFile(v)); }
+        catch (e) { return { ...phoneState(), error: e.message }; }
       }
     } else if (action === 'openTorrent') {
       // de pe telefon doar linkuri magnet (nu căi de fișiere de pe calculator)
@@ -2169,7 +2338,7 @@ async function phoneTorrents() {
     active: t.active, watched: t.watchedCount,
     items: t.items.map((x) => ({
       index: x.index, code: x.code, title: x.title || x.name, season: x.season, kind: x.kind, length: x.length,
-      downloaded: x.downloaded, downloading: x.downloading, watched: x.watched, playing: x.playing,
+      downloaded: x.downloaded, downloading: x.downloading, background: x.background, watched: x.watched, playing: x.playing,
       progress: x.position && x.duration ? Math.min(1, x.position / x.duration) : 0,
     })),
   }));
@@ -2201,7 +2370,8 @@ function phoneRemote() {
       let body = fs.readFileSync(path.join(__dirname, 'remote', name), 'utf8');
       if (name === 'manifest.webmanifest') body = body.split('Telecomanda Trully').join(tr('Telecomanda Trully'));
       if (name === 'index.html') {
-        for (const text of PHONE_TEXT) body = body.split(text).join(tr(text));
+        // cele mai lungi întâi: „Oprește descărcarea” înainte de „Oprește”
+        for (const text of [...PHONE_TEXT].sort((x, y) => y.length - x.length)) body = body.split(text).join(tr(text));
         body = body.replace('<html lang="ro">', `<html lang="${store.settings.language || 'ro'}">`);
       }
       return { body, type: PHONE_PAGES[name] };
@@ -2467,9 +2637,16 @@ async function introPrint(file) {
   return introPrints.get(file);
 }
 
+// un episod din torrent încă nedescărcat complet: FFmpeg nu-l poate citi (date lipsă)
+function torrentIncomplete(file) {
+  for (const e of savedTorrents()) {
+    for (const f of e.files || []) if (path.join(torrentDir(), f.path) === file) return !((e.progress || {})[f.index] >= 1);
+  }
+  return false;
+}
 function queueIntro(file) {
   const e = library.entry(file);
-  if (!e || e.kind !== 'episode' || media.isStreaming(file) || introStore()[file] || introQueue.includes(file)) return;
+  if (!e || e.kind !== 'episode' || media.isStreaming(file) || torrentIncomplete(file) || introStore()[file] || introQueue.includes(file)) return;
   introQueue.push(file);
   runIntroQueue();
 }

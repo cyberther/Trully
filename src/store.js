@@ -17,6 +17,8 @@ const DEFAULTS = {
   torrentEncryption: 'prefer', // prefer | require | off (criptarea protocolului BitTorrent, MSE/PE)
   torrentStealth: true,  // mod discret: fără numele programului, fără căutare în rețeaua locală
   torrentVpnOnly: false, // torrentele pornesc doar cu un VPN activ
+  torrentDir: '', // folderul descărcărilor; gol = Videos\Trully Torrents
+  torrentCleanOnQuit: false, // la închidere șterge filmele descărcate din torrente
   sleepTvOff: false, // temporizatorul stinge și televizorul (prin telecomanda Android TV)
   subPosition: 0, // subtitrarea mai sus față de marginea de jos (fracțiune din înălțime)
   nativeAudioDevice: '', // sunet direct (mpv): ieșirea audio; gol = aleasă singur (HDMI / receiver)

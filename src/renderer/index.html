@@ -13,6 +13,7 @@
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor"/></symbol>
       <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
       <symbol id="i-back" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><text x="12" y="15.2" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" font-family="Segoe UI">10</text></symbol>
       <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><text x="12" y="15.2" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" font-family="Segoe UI">30</text></symbol>
       <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6.5v11l8-5.5-8-5.5Z" fill="currentColor"/><rect x="16" y="6" width="2.2" height="12" rx="1" fill="currentColor"/></symbol>
@@ -179,7 +180,7 @@
             <button class="btn primary" id="tOpen">Deschide</button>
           </div>
           <p class="err small" id="tErr" role="alert"></p>
-          <p class="muted small t-note">Se descarcă doar ce pornești, cât te uiți. Filmele rămân salvate în Video → Trully Torrents și trec singure în Bibliotecă după ce s-au descărcat.</p>
+          <p class="muted small t-note">Se descarcă doar ce pornești sau ce alegi să descarci. Filmele rămân în folderul descărcărilor (Setări → Torrente) și trec singure în Bibliotecă după ce s-au descărcat.</p>
         </form>
         <div id="torCards" class="t-cards"></div>
         <p id="torNone" class="muted center t-none" hidden>Niciun torrent încă. Lipește un link magnet mai sus sau trage în fereastră un fișier .torrent.</p>
@@ -200,7 +201,7 @@
         <p id="torLive" class="t-live" hidden></p>
         <div id="torSeasons" class="seg seasons" role="tablist" aria-label="Sezon"></div>
         <div class="ep-table" role="table" aria-label="Fișiere">
-          <div class="ep-row ep-headrow" role="row"><span></span><span>Episod</span><span>Titlu</span><span class="num">Mărime</span><span>Stare</span><span></span></div>
+          <div class="ep-row ep-headrow" role="row"><span></span><span>Episod</span><span>Titlu</span><span class="num">Mărime</span><span>Stare</span><span></span><span></span></div>
           <div id="torRows"></div>
         </div>
         <p class="muted small end-line" id="torName"></p>
@@ -327,6 +328,16 @@
         <label class="switch"><input type="checkbox" id="sTorVpn"><span>Torrente doar când e pornit un VPN</span></label>
         <p class="hint">Criptarea ascunde de furnizorul de internet ce fel de trafic e, dar celelalte surse îți văd în continuare adresa IP. Ca s-o ascunzi, folosește un VPN.</p>
         <p class="hint" id="sTorVpnState"></p>
+        <div class="field"><span>Folderul descărcărilor</span>
+          <p class="path" id="sTorDir"></p>
+          <div class="row-actions tight">
+            <button class="btn small" id="sTorDirOpen">Deschide</button>
+            <button class="btn small" id="sTorDirPick">Schimbă…</button>
+            <button class="btn small" id="sTorDirReset" hidden>Folderul implicit</button>
+          </div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sTorClean"><span>Șterge filmele descărcate din torrente când închid Trully</span></label>
+        <p class="hint">Se șterg doar filmele torrentelor din listă, nimic altceva din folder. Torrentele rămân în listă și le poți descărca din nou.</p>
       </section>
       <section>
         <h3>Imagine</h3>
