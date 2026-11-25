@@ -7,6 +7,7 @@ const { addAbortListener } = require('node:events');
 const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery } = require('./discovery');
+const { DlnaSession, dlnaCaps } = require('./dlna');
 const { CastSession } = require('./cast');
 const { LocalSession } = require('./local-session');
 const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
@@ -142,8 +143,34 @@ function createWindow() {
   });
 }
 
+// Linkurile magnet (din browser) și fișierele .torrent primite la pornire: le deschide fila Torrente.
+const launchArgs = (argv) => argv.slice(app.isPackaged ? 1 : 2);
+function torrentArgs(argv) {
+  return launchArgs(argv).filter((a) => /^magnet:\?/i.test(a) || (/\.torrent$/i.test(a) && fs.existsSync(a)));
+}
+function openExternalTorrents(sources) {
+  for (const s of sources) send('torrent:external', s);
+}
+// Trully deschide linkurile magnet (doar în aplicația instalată; în dezvoltare nu atingem Windows-ul)
+function applyMagnetHandler() {
+  if (!app.isPackaged) return;
+  // alegerea din installer (pagina „Linkuri magnet”), aplicată o dată după fiecare instalare
+  try {
+    const file = path.join(path.dirname(process.execPath), 'installer-magnet.txt');
+    const at = fs.statSync(file).mtimeMs;
+    if (at !== store.settings.magnetInstallerAt) {
+      store.setSettings({ magnetLinks: fs.readFileSync(file, 'utf8').trim() !== 'off', magnetInstallerAt: at });
+    }
+  } catch (_) { /* instalat fără pagina asta */ }
+  try {
+    if (store.settings.magnetLinks !== false) app.setAsDefaultProtocolClient('magnet');
+    else if (app.isDefaultProtocolClient('magnet')) app.removeAsDefaultProtocolClient('magnet');
+  } catch (e) { log('magnet: ' + e.message); }
+}
+
 app.on('second-instance', (_e, argv) => {
-  const files = argv.slice(app.isPackaged ? 1 : 2).filter((a) => fs.existsSync(a));
+  const torrentsIn = torrentArgs(argv);
+  const files = launchArgs(argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
   // Dacă fereastra s-a închis, repornim după ce se termină curățarea.
   if (closing) {
     relaunchFiles ??= [];
@@ -155,6 +182,7 @@ app.on('second-instance', (_e, argv) => {
     win.focus();
   }
   if (files.length) addToLibrary(files);
+  openExternalTorrents(torrentsIn);
 });
 
 app.whenReady().then(async () => {
@@ -187,8 +215,10 @@ app.whenReady().then(async () => {
   setTimeout(() => enrichLibrary(), 4000);
   if (process.env.TRULLY_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
   // fișiere deschise cu „Deschide cu Trully”
-  const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => fs.existsSync(a));
-  if (args.length) win.webContents.once('did-finish-load', () => addToLibrary(args));
+  const args = launchArgs(process.argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
+  const torrentsIn = torrentArgs(process.argv);
+  if (args.length || torrentsIn.length) win.webContents.once('did-finish-load', () => { if (args.length) addToLibrary(args); openExternalTorrents(torrentsIn); });
+  applyMagnetHandler();
 });
 
 // Aplicația se numea „Zbor”: la prima pornire ca Trully preluăm setările, biblioteca și OCR-ul vechi.
@@ -455,7 +485,40 @@ function deviceList() {
   const remembered = Object.entries(tvAppDevices())
     .filter(([tvId]) => tvAppStore()[tvId] && !live.some((d) => d.trullyTv && d.tvId === tvId))
     .map(([tvId, d]) => ({ ...d, id: 'trullytv:' + tvId, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true, group: false }));
-  return [localDevice(), nativeDevice(), ...live, ...remembered].filter(Boolean);
+  const all = [localDevice(), nativeDevice(), ...live, ...remembered].filter(Boolean);
+  // Un televizor cu aplicația Trully asociată și cu Chromecast apare o singură dată: întâi aplicația,
+  // Chromecast doar dacă aplicația nu pornește (DLNA e deja ascuns pentru el).
+  const hidden = new Set();
+  for (const d of all) {
+    const c = d.trullyTv && d.paired ? castTwin(d) : null;
+    if (c) { hidden.add(c.id); d.castId = c.id; }
+  }
+  if (hidden.has(store.settings.lastDevice)) {
+    const t = all.find((d) => d.castId === store.settings.lastDevice);
+    if (t) store.setSettings({ lastDevice: t.id });
+  }
+  return all.filter((d) => !hidden.has(d.id));
+}
+// Chromecast-ul de la aceeași adresă cu aplicația Trully (același televizor)
+function castTwin(d) {
+  if (!d || !d.address) return null;
+  return discovery.list().find((x) => !x.trullyTv && !x.dlna && !x.group && x.model !== 'manual' && x.address === d.address) || null;
+}
+// La redare: aplicația Trully dacă pornește, altfel Chromecast-ul aceluiași televizor.
+async function pickTarget(deviceId) {
+  const d = getDevice(deviceId);
+  if (!d || !d.trullyTv || !tvAppToken(d)) return deviceId;
+  if (cur.session && !cur.session.closed && cur.deviceId === deviceId) return deviceId;
+  const cast = castTwin(d);
+  if (!cast) return deviceId;
+  try {
+    await tvAppReady(d);
+    return deviceId;
+  } catch (e) {
+    log(tr("aplicația Trully de pe {} nu a pornit; trimit prin Chromecast", d.name) + ' (' + e.message + ')');
+    send('toast', tr("Aplicația Trully de pe televizor nu a pornit. Trimit prin Chromecast."));
+    return cast.id;
+  }
 }
 
 // Ieșirea audio pentru sunetul direct: cea aleasă în setări, altfel una HDMI / de receiver, altfel cea implicită.
@@ -492,12 +555,37 @@ function nativeAudioName(a) {
 }
 // Ce poate reda dispozitivul. Pe calculator: H.264 + AAC/MP3/Opus în MP4/WebM direct, restul convertit;
 // sunetul iese în stereo din calculator, deci fără Dolby spre soundbar.
+// ---------- Sunetul fiecărui televizor (soundbar cu Dolby sau boxele lui) ----------
+// Chromecast-ul unui televizor cu aplicația Trully folosește setarea aplicației (același televizor).
+function audioKey(id) {
+  const twin = deviceList().find((x) => x.castId === id);
+  return twin ? twin.id : id;
+}
+function audioMap() {
+  if (!store.settings.audioByDevice || typeof store.settings.audioByDevice !== 'object') {
+    // prima pornire cu setarea pe televizor: alegerea de până acum rămâne la televizorul cu aplicația
+    // Trully (cel principal); celelalte pornesc în stereo, pe boxele lor
+    const map = {};
+    const was = store.settings.audioSystem || 'stereo';
+    if (was !== 'stereo') for (const tvId of Object.keys(tvAppStore())) map['trullytv:' + tvId] = was;
+    store.setSettings({ audioByDevice: map });
+  }
+  return store.settings.audioByDevice;
+}
+function audioSystemFor(id) {
+  if (!id || id === 'local' || id === 'native') return 'stereo';
+  const v = audioMap()[audioKey(id)];
+  return ['stereo', 'dd', 'ddp'].includes(v) ? v : 'stereo';
+}
+
 function deviceSettings(id) {
   const d = getDevice(id);
   if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
   if (d && d.native) return { ...store.settings, hevc: true, hdr: true, mkv: true, uhd: true, native: true };
-  if (d && d.trullyTv) return { ...store.settings, hevc: true, hdr: true, mkv: true, uhd: true, trullyTv: true };
-  return { ...store.settings, ...media.deviceCaps(d, store.settings.tvCaps) };
+  const audio = { audioSystem: audioSystemFor(id) };
+  if (d && d.trullyTv) return { ...store.settings, ...audio, hevc: true, hdr: true, mkv: true, uhd: true, trullyTv: true };
+  if (d && d.dlna) return { ...store.settings, ...audio, ...(store.settings.tvCaps && store.settings.tvCaps !== 'auto' ? media.deviceCaps(d, store.settings.tvCaps) : dlnaCaps(d)), dlna: true };
+  return { ...store.settings, ...audio, ...media.deviceCaps(d, store.settings.tvCaps) };
 }
 
 async function ensureSession(deviceId) {
@@ -514,6 +602,7 @@ async function ensureSession(deviceId) {
   const s = device.local ? new LocalSession(send)
     : device.trullyTv ? new TrullyTvSession(device, tvAppToken(device), () => ({
       background: !!store.settings.subBackground, scale: store.settings.subSize || 1, position: store.settings.subPosition || 0 }))
+    : device.dlna ? new DlnaSession(device, log)
     : device.native ? new MpvSession({ audioDevice: await nativeAudioDevice(), geometry: nativeGeometry(), log, getPosition: () => store.settings.subPosition || 0,
       extraArgs: process.env.TRULLY_MPV_ARGS && !app.isPackaged ? JSON.parse(process.env.TRULLY_MPV_ARGS) : undefined })
       : new CastSession(device);
@@ -573,6 +662,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
   try {
     const q = queue[index];
     if (!q) throw new Error(tr("Nimic de redat"));
+    deviceId = await pickTarget(deviceId);
+    attempt.signal.throwIfAborted();
     const sameFile = cur.info && cur.info.file === q.file;
     const offset = sameFile ? cur.subOffset : 0;
 
@@ -622,6 +713,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const nativeTarget = !!(getDevice(deviceId) || {}).native;
     // aplicația Trully de pe televizor redă singură subtitrările imagine (PGS) și aproape orice format
     const tvApp = !!(getDevice(deviceId) || {}).trullyTv;
+    // televizoarele DLNA nu redau HLS: primesc fișierul sau un flux continuu, convertit din mers; Dolby nu pregătim
+    const dlnaTarget = !!(getDevice(deviceId) || {}).dlna;
     const tvCaps = tvApp ? await tvAppCaps(getDevice(deviceId)) : null;
     const burn = chosen.kind === 'image' && !nativeTarget && !tvApp ? chosen.index : null;
 
@@ -632,7 +725,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         (media.videoPassable(info.video, settings) ? tr("merge direct pe televizor") : tr("se convertește în SDR")));
     }
     // Sunet surround spre soundbar / receiver (Dolby), dacă e ales în setări.
-    let surround = nativeTarget ? null : preparedDolby?.plan ?? (noDirect ? null
+    let surround = nativeTarget || dlnaTarget ? null : preparedDolby?.plan ?? (noDirect ? null
       : tvApp ? tvAppAudioPlan(info, audioIndex, tvCaps) : media.surroundPlan(info, audioIndex, burn, settings));
     let playFile = preparedDolby?.file || q.file;
     if (!preparedDolby && surround?.kind === 'prepare') {
@@ -653,7 +746,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
     let keyframes = null;
-    if (!direct && !quickStereo && !streaming && burn == null && media.canCopyVideo(info, settings)) {
+    if (!direct && !dlnaTarget && !quickStereo && !streaming && burn == null && media.canCopyVideo(info, settings)) {
       send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc fișierul…") });
       try {
         const kf = await media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
@@ -661,13 +754,19 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         else log(tr("cadrele cheie sunt prea rare pentru copiere; transcodez"));
       } catch (e) { log(tr("indexarea cadrelor cheie a eșuat: ") + e.message); }
     }
-    const mode = nativeTarget ? 'native' : surround ? 'surround' : direct ? 'direct' : keyframes ? 'copy' : 'hls';
+    const mode = nativeTarget ? 'native' : surround ? 'surround' : direct ? 'direct' : dlnaTarget ? 'ts' : keyframes ? 'copy' : 'hls';
 
     attempt.signal.throwIfAborted();
     // Fluxul vechi rămâne disponibil până când televizorul confirmă noua încărcare.
     const item = { file: playFile, contentType: media.contentTypeFor(playFile), subs: new Map() };
     token = server.register(item);
-    if (mode === 'copy') {
+    if (dlnaTarget) item.dlna = true;
+    if (mode === 'ts') {
+      item.ts = new media.TsStream({
+        info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
+        copyVideo: !quickStereo && media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(deviceId) / 1000,
+      });
+    } else if (mode === 'copy') {
       item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log, audioDelay: audioDelayFor(deviceId) / 1000 });
     } else if (mode === 'hls') {
       const encoder = await media.detectEncoder();
@@ -737,15 +836,16 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
 
     const mediaInfo = {
-      contentId: server.urlFor(device.address, token, direct ? 'file' : 'index.m3u8', device.localAddress),
-      contentType: direct ? item.contentType : 'application/x-mpegurl',
+      contentId: server.urlFor(device.address, token, direct ? 'file' : mode === 'ts' ? 'stream.ts' : 'index.m3u8', device.localAddress),
+      contentType: direct ? item.contentType : mode === 'ts' ? 'video/mp2t' : 'application/x-mpegurl',
       streamType: 'BUFFERED',
       duration: info.duration || undefined,
       metadata: { type: 0, metadataType: 0, title: path.basename(q.file, path.extname(q.file)), subtitle: 'Trully' },
       tracks,
       textTrackStyle: textTrackStyle(),
     };
-    if (!direct) { mediaInfo.hlsSegmentFormat = 'ts'; mediaInfo.hlsVideoSegmentFormat = 'mpeg2_ts'; }
+    if (!direct && mode !== 'ts') { mediaInfo.hlsSegmentFormat = 'ts'; mediaInfo.hlsVideoSegmentFormat = 'mpeg2_ts'; }
+    if (dlnaTarget) mediaInfo.dlna = { live: mode === 'ts' };
     if (tvApp) {
       // copia cu sunet Dolby are o singură pistă audio și fără subtitrări din fișier
       const prepared = playFile !== q.file || mode === 'hls' || mode === 'copy';
@@ -774,6 +874,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const label = {
       surround: tr("{} spre soundbar{}", audioLabel, surround && surround.kind === 'prepare' ? tr(" (sunet convertit)") : ''),
       direct: tr("redare directă"), copy: tr("video copiat, sunet convertit"), hls: tr("transcodare"), native: audioLabel,
+      ts: item.ts && item.ts.copyVideo ? tr("DLNA: video copiat, sunet convertit") : tr("DLNA: transcodare"),
     }[mode];
     log(`${label}: ${q.name}${startAt ? tr(" de la {}s", Math.round(startAt)) : ''}`);
 
@@ -1260,9 +1361,19 @@ async function control(action, value) {
   if (['volumeStep', 'mute'].includes(action) && isRemotePaired(deviceId)) {
     return remoteVolume(deviceId, action === 'mute' ? 0 : Math.sign(value) * Math.min(10, Math.abs(value | 0) || 1));
   }
+  // Televizorul a închis aplicația de redare (Home, asocierea telecomenzii, altă aplicație): Play pornește
+  // filmul din nou pe același televizor, din locul unde rămăsese.
+  const canRestart = () => cur.info && cur.index >= 0 && cur.deviceId && !cur.loading;
+  const restart = () => {
+    const at = currentPosition();
+    log(tr("televizorul a închis redarea; o pornesc din nou de la {}", Math.round(at) + 's'));
+    return play({ index: cur.index, deviceId: cur.deviceId, startAt: at, audioIndex: cur.audioIndex, subtitle: cur.subtitle, extraSubs: cur.extraSubs });
+  };
+  if (action === 'play' && (!s || s.closed) && canRestart()) return restart();
   if (!s) return;
   switch (action) {
-    case 'play': return s.play();
+    // fără răspuns de la player (aplicația de pe televizor a dispărut fără să anunțe): tot din nou
+    case 'play': return s.play().catch((e) => { if (canRestart()) return restart(); throw e; });
     case 'pause': return s.pause();
     case 'seek': return s.seek(Math.max(0, Math.min(value, (cur.info && cur.info.duration - 1) || value)));
     case 'skip': return s.seek(Math.max(0, currentPosition() + value));
@@ -2200,21 +2311,31 @@ ipcMain.handle('subtitle:style', async () => {
 });
 
 const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
-  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit'];
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
+  // sunetul se alege pentru televizorul selectat
+  if ('audioSystem' in clean) {
+    const v = ['stereo', 'dd', 'ddp'].includes(clean.audioSystem) ? clean.audioSystem : 'stereo';
+    const target = clean.lastDevice || store.settings.lastDevice;
+    if (audioSystemFor(target) !== v) cancelDolbyUpgrade();
+    if (target && target !== 'local' && target !== 'native') store.setSettings({ audioByDevice: { ...audioMap(), [audioKey(target)]: v } });
+    delete clean.audioSystem;
+  }
   if ('torrentEncryption' in clean && !['prefer', 'require', 'off'].includes(clean.torrentEncryption)) delete clean.torrentEncryption;
   if (['maxHeight', 'forceTranscode', 'copyVideo', 'audioSystem', 'tvCaps'].some(
     (key) => Object.hasOwn(clean, key) && clean[key] !== store.settings[key],
   )) cancelDolbyUpgrade();
   const saved = store.setSettings(clean);
   if (torrents && ('torrentEncryption' in clean || 'torrentStealth' in clean)) torrents.configure(torrentPrivacy()).catch((e) => log(e.message));
+  if ('magnetLinks' in clean) applyMagnetHandler();
   return publicSettings(saved);
 });
 ipcMain.handle('vpn:status', () => activeVpn());
 
 // ---------- Despre ----------
-const RELEASES = { app: 'https://github.com/cyberther/Trully/releases', tv: 'https://github.com/cyberther/TrullyAPK/releases' };
+// installerele stau în repo-uri separate, doar cu release-uri; „latest” duce mereu la ultima versiune
+const RELEASES = { app: 'https://github.com/cyberther/Trully-Releases/releases/latest', tv: 'https://github.com/cyberther/Trully-TV-Releases/releases/latest' };
 function vendorVersion(name) {
   for (const dir of [process.resourcesPath && path.join(process.resourcesPath, name), path.join(__dirname, '..', 'vendor', name)]) {
     try { if (dir) return fs.readFileSync(path.join(dir, 'VERSION'), 'utf8').trim(); } catch (_) {}
@@ -2238,7 +2359,11 @@ async function aboutInfo() {
 ipcMain.handle('about:info', () => aboutInfo());
 ipcMain.handle('about:open', (_e, which) => { if (RELEASES[which]) shell.openExternal(RELEASES[which]); });
 // Tokenurile nu pleacă spre interfață.
-function publicSettings(s) { const { osToken, remoteToken, ...rest } = s; return rest; }
+// audioSystem: cel al televizorului selectat (interfața arată și schimbă setarea lui)
+function publicSettings(s) {
+  const { osToken, remoteToken, audioByDevice, ...rest } = s;
+  return { ...rest, audioSystem: audioSystemFor(s.lastDevice) };
+}
 
 // ---------- Telecomanda de pe telefon ----------
 // O pagină servită de Trully în rețeaua locală, la http://<IP>:47821/r/<cod secret>/.
@@ -2327,8 +2452,8 @@ function phoneDevices() {
   return deviceList().filter((d) => !(d.trullyTv && !d.paired)).map((d) => ({
     id: d.id, name: d.name,
     kind: d.local ? tr("Fereastra Trully de pe calculator") : d.native ? tr("Calculator · sunet direct spre receiver")
-      : d.trullyTv ? (d.sleeping ? tr("Aplicația Trully · o pornesc la redare") : tr("Aplicația Trully de pe televizor"))
-        : d.group ? tr("Grup de boxe") : 'Chromecast',
+      : d.trullyTv ? (d.castId ? tr("Aplicația Trully · altfel Chromecast") : d.sleeping ? tr("Aplicația Trully · o pornesc la redare") : tr("Aplicația Trully de pe televizor"))
+        : d.dlna ? tr("Televizor DLNA") : d.group ? tr("Grup de boxe") : 'Chromecast',
   }));
 }
 async function phoneCommand({ action, value } = {}) {

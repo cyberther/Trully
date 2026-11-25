@@ -8,6 +8,15 @@
 !define MULTIUSER_INNERTEXT_INSTALLMODE_ALLUSERS "Instalează pentru toți utilizatorii"
 !define MULTIUSER_INNERTEXT_INSTALLMODE_CURRENTUSER "Instalează doar pentru mine"
 
+LangString TrullyMagnetTitle 1048 "Linkuri magnet"
+LangString TrullyMagnetTitle 1033 "Magnet links"
+LangString TrullyMagnetSub 1048 "Ce deschide un link magnet din browser."
+LangString TrullyMagnetSub 1033 "What opens a magnet link from your browser."
+LangString TrullyMagnetText 1048 "Deschide linkurile magnet cu Trully"
+LangString TrullyMagnetText 1033 "Open magnet links with Trully"
+LangString TrullyMagnetHint 1048 "Un clic pe un link magnet în browser deschide torrentul direct în Trully. Se poate schimba oricând din Trully, la Setări → Torrente."
+LangString TrullyMagnetHint 1033 "Clicking a magnet link in your browser opens the torrent straight in Trully. You can change this any time in Trully, under Settings → Torrents."
+
 LangString TrullyFinishTitle 1048 "Trully e instalat"
 LangString TrullyFinishTitle 1033 "Trully is installed"
 LangString TrullyFinishText 1048 "Poți trimite acum filmele de pe calculator pe televizor.$\r$\n$\r$\nDacă Windows cere acces la rețea, alege Rețele private ca televizorul să poată citi filmul."
@@ -30,6 +39,34 @@ LangString TrullyStartText 1033 "Launch Trully"
 !macroend
 
 !ifndef BUILD_UNINSTALLER
+!include nsDialogs.nsh
+Var TrullyMagnetBox
+Var TrullyMagnet
+
+; pagina „Linkuri magnet”, după alegerea folderului
+; (funcțiile stau în macro: aici MUI e deja încărcat)
+!macro customPageAfterChangeDir
+  Page custom TrullyMagnetPage TrullyMagnetLeave
+
+Function TrullyMagnetPage
+  !insertmacro MUI_HEADER_TEXT "$(TrullyMagnetTitle)" "$(TrullyMagnetSub)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateCheckbox} 0 0 100% 14u "$(TrullyMagnetText)"
+  Pop $TrullyMagnetBox
+  ${If} $TrullyMagnet != "0"
+    ${NSD_Check} $TrullyMagnetBox
+  ${EndIf}
+  ${NSD_CreateLabel} 0 22u 100% 40u "$(TrullyMagnetHint)"
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function TrullyMagnetLeave
+  ${NSD_GetState} $TrullyMagnetBox $TrullyMagnet
+FunctionEnd
+!macroend
+
 Function TrullyDesktopShortcut
   CreateShortCut "$DESKTOP\Trully.lnk" "$INSTDIR\Trully.exe" "" "$INSTDIR\Trully.exe" 0
 FunctionEnd
@@ -40,6 +77,23 @@ FunctionEnd
 !endif
 
 !macro customInstall
+  ${If} $TrullyMagnet == ${BST_CHECKED}
+    WriteRegStr HKCU "Software\Classes\magnet" "" "URL:Magnet link"
+    WriteRegStr HKCU "Software\Classes\magnet" "URL Protocol" ""
+    WriteRegStr HKCU "Software\Classes\magnet\shell\open\command" "" '"$INSTDIR\Trully.exe" "%1"'
+  ${EndIf}
+  ${If} $TrullyMagnet != ""
+    ClearErrors
+    FileOpen $0 "$INSTDIR\installer-magnet.txt" w
+    ${IfNot} ${Errors}
+      ${If} $TrullyMagnet == ${BST_CHECKED}
+        FileWrite $0 "on"
+      ${Else}
+        FileWrite $0 "off"
+      ${EndIf}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
   ClearErrors
   FileOpen $0 "$INSTDIR\installer-language.txt" w
   ${IfNot} ${Errors}
@@ -55,5 +109,10 @@ FunctionEnd
 
 !macro customUnInstall
   Delete "$DESKTOP\Trully.lnk"
+  ReadRegStr $0 HKCU "Software\Classes\magnet\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\Trully.exe" "%1"'
+    DeleteRegKey HKCU "Software\Classes\magnet"
+  ${EndIf}
   Delete "$INSTDIR\installer-language.txt"
+  Delete "$INSTDIR\installer-magnet.txt"
 !macroend

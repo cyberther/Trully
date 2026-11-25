@@ -1,5 +1,7 @@
-// Găsește Chromecast-urile din rețea prin mDNS (_googlecast._tcp).
+// Găsește Chromecast-urile din rețea prin mDNS (_googlecast._tcp), aplicația Trully de pe
+// televizoare și televizoarele DLNA (prin SSDP).
 const { Bonjour } = require('bonjour-service');
+const { DlnaDiscovery } = require('./dlna');
 const EventEmitter = require('events');
 const os = require('os');
 
@@ -11,6 +13,8 @@ class Discovery extends EventEmitter {
     this.log = log;
     this.interfaces = new Map();
     this.manual = new Map();
+    this.dlna = new DlnaDiscovery(log);
+    this.dlna.on('change', () => this.emit('change'));
   }
 
   start() {
@@ -88,6 +92,7 @@ class Discovery extends EventEmitter {
         if (source.devices.size) this.emit('change');
       }
     }
+    try { this.dlna.scan([...addresses]); } catch (error) { this.log('DLNA: ' + error.message); }
     for (const address of addresses) {
       try {
         const source = this.interfaces.get(address);
@@ -101,7 +106,7 @@ class Discovery extends EventEmitter {
     for (const { devices } of this.interfaces.values()) {
       if (devices.has(id)) return devices.get(id);
     }
-    return this.manual.get(id);
+    return this.manual.get(id) || this.dlna.get(id);
   }
 
   list() {
@@ -111,6 +116,9 @@ class Discovery extends EventEmitter {
         if (!devices.has(id)) devices.set(id, device);
       }
     }
+    // un televizor cu Chromecast sau cu aplicația Trully apare o singură dată (DLNA e doar rezerva)
+    const addresses = new Set([...devices.values()].map((d) => d.address));
+    for (const d of this.dlna.list()) if (!addresses.has(d.address)) devices.set(d.id, d);
     return [...devices.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -123,6 +131,7 @@ class Discovery extends EventEmitter {
 
   stop() {
     clearInterval(this.timer);
+    this.dlna.stop();
     for (const [address, source] of this.interfaces) this._close(address, source);
   }
 }

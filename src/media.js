@@ -178,7 +178,10 @@ function canDirectPlay(info, audioIndex, opts) {
   // Redarea directă folosește pista audio implicită a fișierului.
   const a = info.audio[audioIndex];
   const defIdx = (info.audio.find((x) => x.default) || { index: 0 }).index;
-  const okCodecs = ['aac', 'mp3', 'opus', 'vorbis', 'flac', ...(opts.mkv ? ['ac3', 'eac3'] : [])];
+  // Dolby trece direct doar spre un soundbar / receiver; pe boxele televizorului primește AAC stereo
+  // (unele televizoare nu decodează Dolby primit prin Chromecast și rămân fără sunet)
+  const dolby = opts.mkv && ['dd', 'ddp'].includes(opts.audioSystem);
+  const okCodecs = ['aac', 'mp3', 'opus', 'vorbis', 'flac', ...(dolby ? ['ac3', 'eac3'] : [])];
   const audioOk = !a || (audioIndex === defIdx && okCodecs.includes(a.codec));
   return (mp4 || webm || mkv) && videoOk && audioOk;
 }
@@ -417,6 +420,107 @@ class HlsSession {
 // Video-ul copiat se poate tăia doar la cadrele cheie existente, așa că întâi le indexăm,
 // apoi fiecare segment e un interval [cadru cheie, cadru cheie) ≥ 6 s. Fiecare segment se
 // produce de un FFmpeg separat, foarte rapid (doar audio-ul se convertește).
+
+// ---------- Flux continuu MPEG-TS (televizoare DLNA) ----------
+//
+// Televizoarele DLNA nu redau HLS: primesc un singur flux, convertit din mers. Derularea
+// pornește un flux nou din momentul cerut (adresa are ?t=secunde).
+
+class TsStream {
+  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, copyVideo, log, audioDelay = 0 }) {
+    this.info = info;
+    this.audioIndex = audioIndex || 0;
+    this.burnSubtitle = burnSubtitle;
+    this.maxHeight = maxHeight || 1080;
+    this.encoder = encoder;
+    this.copyVideo = !!copyVideo && burnSubtitle == null;
+    this.log = log || (() => {});
+    this.audioDelay = audioDelay || 0;
+    this.proc = null;
+  }
+
+  args(start) {
+    const info = this.info;
+    const v = info.video;
+    const args = ['-hide_banner', '-v', 'error', '-nostdin'];
+    if (start > 0) args.push('-ss', String(start));
+    args.push('-i', input(info.file));
+    const shifted = this.audioDelay && info.audio.length;
+    if (shifted) {
+      if (start > 0) args.push('-ss', String(start));
+      args.push('-itsoffset', this.audioDelay.toFixed(3), '-i', input(info.file));
+    }
+    if (v) {
+      if (this.copyVideo) {
+        args.push('-map', '0:v:0', '-c:v', 'copy');
+        if (v.codec === 'h264') args.push('-bsf:v', 'h264_mp4toannexb');
+        else if (v.codec === 'hevc') args.push('-bsf:v', 'hevc_mp4toannexb');
+      } else {
+        const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
+        const vf = [...(v.interlaced ? ['yadif=0:-1:1'] : []), `scale=-2:'min(${this.maxHeight},ih)':flags=bicubic`,
+          v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`].join(',');
+        if (this.burnSubtitle != null) args.push('-filter_complex', `[0:v:0][0:s:${this.burnSubtitle}]overlay=eof_action=pass,${vf}[v]`, '-map', '[v]');
+        else args.push('-map', '0:v:0', '-vf', vf);
+        args.push(...ENCODERS[this.encoder], '-g', '60');
+      }
+    }
+    if (info.audio.length) {
+      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', 'aresample=async=1:first_pts=0');
+    }
+    args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1');
+    return args;
+  }
+
+  // un singur flux odată: o cerere nouă (derulare, reîncercare) îl oprește pe cel vechi
+  pipe(req, res, start, headers) {
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    this.kill();
+    const proc = spawn(FFMPEG, this.args(start), { windowsHide: true });
+    this.proc = proc;
+    this.log(tr("flux DLNA de la {} s ({})", Math.round(start), this.copyVideo ? tr("video copiat") : this.encoder));
+    let err = '';
+    proc.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    proc.stdout.pipe(res);
+    proc.on('exit', (code) => {
+      if (this.proc === proc) this.proc = null;
+      if (code && !proc.killedByUs) {
+        this.log(tr("ffmpeg a eșuat: ") + err.trim());
+        if (!this.copyVideo && this.encoder !== 'libx264') { this.log('trec pe encoderul software libx264'); this.encoder = 'libx264'; }
+      }
+      res.end();
+    });
+    res.on('close', () => { if (proc.exitCode == null) { proc.killedByUs = true; try { proc.kill('SIGKILL'); } catch (_) {} } });
+  }
+
+  kill() {
+    if (this.proc) {
+      this.proc.killedByUs = true;
+      try { this.proc.kill('SIGKILL'); } catch (_) {}
+      this.proc = null;
+    }
+  }
+
+  async destroy() { this.kill(); }
+}
+
+// WebVTT -> SRT (televizoarele Samsung / LG citesc subtitrarea externă doar ca SRT)
+function vttToSrt(vtt) {
+  const blocks = String(vtt).replace(/\r/g, '').split(/\n{2,}/);
+  const out = [];
+  for (const b of blocks) {
+    const lines = b.split('\n');
+    const i = lines.findIndex((l) => l.includes('-->'));
+    if (i < 0) continue;
+    const time = lines[i].replace(/^\s*([\d:.]+)\s*-->\s*([\d:.]+).*$/, (m, a, z) => {
+      const fix = (t) => { const p = t.split(':'); if (p.length === 2) p.unshift('0'); p[0] = p[0].padStart(2, '0'); return p.join(':').replace('.', ','); };
+      return `${fix(a)} --> ${fix(z)}`;
+    });
+    const text = lines.slice(i + 1).join('\n').replace(/<(?!\/?[ibu]>)[^>]*>/g, '').trim();
+    if (text) out.push(`${out.length + 1}\n${time}\n${text}`);
+  }
+  return out.join('\n\n') + '\n';
+}
 
 // Poate fi copiat video-ul pe Chromecast?
 function canCopyVideo(info, opts) {
@@ -727,6 +831,6 @@ function shiftVtt(text, offset) {
 module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, canDirectPlay, contentTypeFor, detectEncoder,
-  HlsSession, CopyHlsSession, canCopyVideo, keyframeIndex, externalToVtt,
+  HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,
   setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };

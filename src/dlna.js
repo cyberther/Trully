@@ -1,0 +1,367 @@
+// Televizoare DLNA / UPnP (Samsung, LG, Panasonic, Philips, console...): găsite prin SSDP,
+// comandate prin SOAP (AVTransport pentru redare, RenderingControl pentru volum).
+// Sesiunea are aceleași comenzi ca o sesiune Cast, ca restul aplicației să nu știe diferența.
+const dgram = require('dgram');
+const EventEmitter = require('events');
+const { tr } = require('./renderer/i18n');
+
+const SSDP_ADDR = '239.255.255.250';
+const SSDP_PORT = 1900;
+const RENDERER = 'urn:schemas-upnp-org:device:MediaRenderer:1';
+const AVT = 'urn:schemas-upnp-org:service:AVTransport:1';
+const RC = 'urn:schemas-upnp-org:service:RenderingControl:1';
+const CM = 'urn:schemas-upnp-org:service:ConnectionManager:1';
+const MISSED_SCANS = 3; // un televizor care nu mai răspunde la 3 căutări la rând dispare din listă
+
+const xmlEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+const xmlUnesc = (s) => String(s ?? '').replace(/&(lt|gt|quot|apos|amp|#(\d+)|#x([0-9a-f]+));/gi, (m, n, d, h) =>
+  d ? String.fromCodePoint(+d) : h ? String.fromCodePoint(parseInt(h, 16)) : { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[n.toLowerCase()]);
+const tag = (xml, name) => { const m = new RegExp(`<(?:\\w+:)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:\\w+:)?${name}>`, 'i').exec(xml); return m ? xmlUnesc(m[1].trim()) : ''; };
+
+// 5025.3 -> "1:23:45"; "1:23:45.120" -> 5025.12
+const hms = (t) => { t = Math.max(0, Math.floor(t || 0)); return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+const secs = (s) => {
+  const m = /^(\d+):(\d{1,2}):(\d{1,2})(?:\.(\d+))?$/.exec(String(s || '').trim());
+  return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] + (m[4] ? +('0.' + m[4]) : 0) : 0;
+};
+
+async function soap(url, service, action, args = {}, timeout = 8000) {
+  const body = '<?xml version="1.0" encoding="utf-8"?>' +
+    '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>' +
+    `<u:${action} xmlns:u="${service}">` + Object.entries(args).map(([k, v]) => `<${k}>${xmlEsc(v)}</${k}>`).join('') +
+    `</u:${action}></s:Body></s:Envelope>`;
+  const res = await fetch(url, {
+    method: 'POST', body, signal: AbortSignal.timeout(timeout),
+    headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"${service}#${action}"` },
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    const desc = tag(text, 'errorDescription') || `HTTP ${res.status}`;
+    throw Object.assign(new Error(`${action}: ${desc}`), { upnpCode: +tag(text, 'errorCode') || null });
+  }
+  return text;
+}
+
+// ---------- Căutarea în rețea ----------
+
+class DlnaDiscovery extends EventEmitter {
+  constructor(log = () => {}) {
+    super();
+    this.log = log;
+    this.devices = new Map(); // id -> device
+    this.seen = new Map(); // id -> câte căutări a ratat
+    this.descs = new Map(); // location -> Promise<device|null>
+    this.sockets = new Map(); // adresa locală -> socket
+  }
+
+  // addresses: adresele IPv4 ale calculatorului (din Discovery)
+  scan(addresses) {
+    for (const [addr, s] of this.sockets) if (!addresses.includes(addr)) { try { s.close(); } catch (_) {} this.sockets.delete(addr); }
+    const msg = Buffer.from(['M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2', `ST: ${RENDERER}`, '', ''].join('\r\n'));
+    const answered = new Set();
+    for (const addr of addresses) {
+      let s = this.sockets.get(addr);
+      if (!s) {
+        s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+        s.on('error', (e) => { this.log(`DLNA (${addr}): ${e.message}`); try { s.close(); } catch (_) {} this.sockets.delete(addr); });
+        s.on('message', (m, r) => {
+          const loc = /^LOCATION:\s*(\S+)/im.exec(m.toString());
+          if (loc) this._found(loc[1], r.address, addr, answered);
+        });
+        this.sockets.set(addr, s);
+        s.bind(0, addr, () => this._send(s, msg));
+      } else this._send(s, msg);
+    }
+    // după 4 s: ce n-a răspuns de câteva ori iese din listă
+    clearTimeout(this.sweep);
+    this.sweep = setTimeout(() => {
+      let changed = false;
+      for (const id of this.devices.keys()) {
+        if (answered.has(id)) { this.seen.set(id, 0); continue; }
+        const n = (this.seen.get(id) || 0) + 1;
+        this.seen.set(id, n);
+        if (n >= MISSED_SCANS) { this.devices.delete(id); this.seen.delete(id); changed = true; }
+      }
+      if (changed) this.emit('change');
+    }, 4000);
+  }
+
+  _send(s, msg) {
+    try { s.send(msg, SSDP_PORT, SSDP_ADDR); setTimeout(() => { try { s.send(msg, SSDP_PORT, SSDP_ADDR); } catch (_) {} }, 700); } catch (_) {}
+  }
+
+  async _found(location, address, localAddress, answered) {
+    let url;
+    try { url = new URL(location); } catch (_) { return; }
+    // descrierea vine doar de la adresa care a răspuns (nu urmăm adrese din altă parte)
+    if (url.hostname !== address || !/^https?:$/.test(url.protocol)) return;
+    if (!this.descs.has(location)) this.descs.set(location, this._describe(location).catch((e) => { this.log(`DLNA ${address}: ${e.message}`); return null; }));
+    const d = await this.descs.get(location);
+    if (!d) { setTimeout(() => this.descs.delete(location), 5 * 60e3); return; }
+    answered.add(d.id);
+    const known = this.devices.get(d.id);
+    if (!known || known.address !== address || known.localAddress !== localAddress) {
+      this.devices.set(d.id, { ...d, address, localAddress });
+      this.emit('change');
+    }
+  }
+
+  async _describe(location) {
+    const res = await fetch(location, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error('descriere HTTP ' + res.status);
+    const xml = (await res.text()).slice(0, 512 * 1024);
+    const base = tag(xml, 'URLBase') || location;
+    // doar serviciile aparatului „MediaRenderer” (un receiver are și un MediaServer, cu alt ConnectionManager)
+    let part = xml;
+    const at = xml.search(/<deviceType>urn:schemas-upnp-org:device:MediaRenderer:/i);
+    if (at >= 0) {
+      part = xml.slice(at);
+      const next = part.slice(12).search(/<deviceType>/i);
+      if (next >= 0) part = part.slice(0, next + 12);
+    }
+    const services = {};
+    for (const m of part.matchAll(/<service>([\s\S]*?)<\/service>/gi)) {
+      const type = tag(m[1], 'serviceType');
+      const ctrl = tag(m[1], 'controlURL');
+      if (type && ctrl) try { services[type.replace(/:\d+$/, '')] = new URL(ctrl, base).href; } catch (_) {}
+    }
+    const avt = services[AVT.replace(/:\d+$/, '')];
+    if (!avt) return null;
+    const rc = services[RC.replace(/:\d+$/, '')] || null;
+    const cm = services[CM.replace(/:\d+$/, '')] || null;
+    // doar aparatele care primesc imagine: un receiver audio (ex. Denon) nu e televizor
+    let sink = '';
+    if (cm) {
+      try { sink = tag(await soap(cm, CM, 'GetProtocolInfo', {}, 5000), 'Sink'); } catch (_) { sink = ''; }
+      if (sink && !/video\//i.test(sink)) return null;
+    }
+    const who = `${tag(xml, 'manufacturer')} ${tag(xml, 'modelName')} ${tag(xml, 'friendlyName')}`;
+    if (!sink && /avr|receiver|speaker|soundbar|sonos|heos|denon|marantz|yamaha|onkyo|bose|audio/i.test(who)) return null;
+    const udn = tag(xml, 'UDN') || location;
+    return {
+      id: 'dlna:' + udn.replace(/^uuid:/i, ''),
+      name: tag(xml, 'friendlyName') || 'DLNA',
+      model: [tag(xml, 'manufacturer'), tag(xml, 'modelName')].filter(Boolean).join(' '),
+      port: Number(new URL(location).port) || 80,
+      group: false,
+      dlna: { avt, rc, sink },
+    };
+  }
+
+  list() { return [...this.devices.values()]; }
+  get(id) { return this.devices.get(id); }
+
+  stop() {
+    clearTimeout(this.sweep);
+    for (const s of this.sockets.values()) try { s.close(); } catch (_) {}
+    this.sockets.clear();
+  }
+}
+
+// ---------- Ce poate reda televizorul ----------
+
+// MIME-ul pe care îl așteaptă televizorul pentru un tip de fișier (Samsung vrea video/x-mkv, LG video/x-matroska)
+function dlnaMime(contentType, sink = '') {
+  if (contentType === 'video/x-matroska') return /video\/x-mkv/i.test(sink) ? 'video/x-mkv' : 'video/x-matroska';
+  if (contentType === 'video/mp2t') return /video\/mp2t/i.test(sink) ? 'video/mp2t' : 'video/mpeg';
+  return contentType;
+}
+
+// Ce poate reda direct, după ce anunță televizorul (lista „Sink”) și după producător.
+function dlnaCaps(device) {
+  const sink = (device.dlna && device.dlna.sink) || '';
+  const who = `${device.model || ''} ${device.name || ''}`;
+  const modern = /samsung|lg|sony|bravia|philips|panasonic|hisense|tcl|sharp|toshiba|vestel|android/i.test(who);
+  return {
+    mkv: /matroska|x-mkv/i.test(sink) || modern,
+    hevc: /hevc|h265/i.test(sink) || modern,
+    hdr: false,
+    uhd: /3840|2160|uhd|4k/i.test(sink) || modern,
+  };
+}
+
+// ---------- Sesiunea ----------
+
+const FEATURES_FILE = 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000';
+const FEATURES_LIVE = 'DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01500000000000000000000000000000';
+
+function didl({ title, url, mime, live, duration, srt }) {
+  const res = `<res protocolInfo="http-get:*:${xmlEsc(mime)}:${live ? FEATURES_LIVE : FEATURES_FILE}"${duration ? ` duration="${hms(duration)}.000"` : ''}>${xmlEsc(url)}</res>`;
+  const subs = srt ? `<res protocolInfo="http-get:*:text/srt:*">${xmlEsc(srt)}</res><sec:CaptionInfoEx sec:type="srt">${xmlEsc(srt)}</sec:CaptionInfoEx><sec:CaptionInfo sec:type="srt">${xmlEsc(srt)}</sec:CaptionInfo>` : '';
+  return '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:sec="http://www.sec.co.kr/">' +
+    `<item id="trully" parentID="-1" restricted="1"><dc:title>${xmlEsc(title || 'Trully')}</dc:title>` +
+    `<upnp:class>object.item.videoItem.movie</upnp:class>${res}${subs}</item></DIDL-Lite>`;
+}
+
+class DlnaSession extends EventEmitter {
+  constructor(device, log = () => {}) {
+    super();
+    this.device = device;
+    this.log = log;
+    this.closed = false;
+    this.failures = 0;
+    this.media = null;
+    this.base = 0; // la fluxul convertit: momentul din film de la care a pornit fluxul
+    this.activeTrackIds = [];
+    this.volume = { level: 1, muted: false };
+    this.last = { playerState: 'IDLE', currentTime: 0 };
+    this.wasPlaying = false;
+    this.stopping = false;
+  }
+
+  _avt(action, args = {}, timeout) { return soap(this.device.dlna.avt, AVT, action, { InstanceID: 0, ...args }, timeout); }
+  _rc(action, args = {}) {
+    if (!this.device.dlna.rc) return Promise.reject(new Error(tr("fără control de volum")));
+    return soap(this.device.dlna.rc, RC, action, { InstanceID: 0, Channel: 'Master', ...args });
+  }
+
+  async connect() {
+    await this._avt('GetTransportInfo', {}, 6000);
+  }
+
+  _live() { return !!(this.media && this.media.dlna && this.media.dlna.live); }
+
+  // adresa fluxului, pentru fluxul convertit pornit dintr-un anumit moment
+  _url(start) {
+    const u = this.media.contentId.split('?')[0];
+    const q = [];
+    if (this._live()) q.push('t=' + Math.max(0, Math.floor(start)));
+    if (this.activeTrackIds[0]) q.push('sub=' + this.activeTrackIds[0]);
+    return q.length ? `${u}?${q.join('&')}` : u;
+  }
+
+  async _setUri(start) {
+    const m = this.media;
+    const d = m.dlna || {};
+    const sub = this.activeTrackIds[0] && (m.tracks || []).find((x) => x.trackId === this.activeTrackIds[0]);
+    const srt = sub ? sub.trackContentId.replace(/\.vtt$/, '.srt') : null;
+    const url = this._url(start);
+    const meta = didl({
+      title: m.metadata && m.metadata.title, url, live: !!d.live, srt,
+      mime: dlnaMime(m.contentType, this.device.dlna.sink),
+      duration: m.duration ? m.duration - (d.live ? start : 0) : 0,
+    });
+    // unele televizoare refuză un nou fișier cât rulează altul
+    await this._avt('Stop', {}, 5000).catch(() => {});
+    await this._avt('SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: meta }, 15000);
+    this.base = d.live ? Math.max(0, Math.floor(start)) : 0;
+  }
+
+  // așteaptă până televizorul chiar redă (unele încarcă câteva secunde)
+  async _waitPlaying(ms = 20000) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms && !this.closed) {
+      const st = tag(await this._avt('GetTransportInfo', {}, 5000).catch(() => ''), 'CurrentTransportState');
+      if (st === 'PLAYING' || st === 'PAUSED_PLAYBACK') return true;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
+  }
+
+  // media: ca la Cast, plus media.dlna = { live } (live = flux convertit, fără derulare a televizorului)
+  async load(media, opts = {}) {
+    this.media = media;
+    this.activeTrackIds = opts.activeTrackIds || [];
+    const start = opts.currentTime || 0;
+    this.stopping = false;
+    this.wasPlaying = false;
+    await this._setUri(start);
+    if (opts.autoplay !== false) {
+      await this._avt('Play', { Speed: 1 }, 10000);
+      if (!this._live() && start > 1) {
+        if (await this._waitPlaying()) await this._avt('Seek', { Unit: 'REL_TIME', Target: hms(start) }, 10000).catch((e) => this.log('DLNA: ' + e.message));
+      }
+    }
+    return this.status().catch(() => ({ playerState: 'BUFFERING', currentTime: start, media: media.duration ? { duration: media.duration } : undefined }));
+  }
+
+  async status() {
+    let ti, pi;
+    try {
+      [ti, pi] = await Promise.all([this._avt('GetTransportInfo', {}, 5000), this._avt('GetPositionInfo', {}, 5000)]);
+      this.failures = 0;
+    } catch (e) {
+      if (++this.failures >= 5) this._fail(new Error(tr("Televizorul nu mai răspunde.")));
+      throw e;
+    }
+    const state = tag(ti, 'CurrentTransportState');
+    const rel = secs(tag(pi, 'RelTime'));
+    const duration = (this.media && this.media.duration) || secs(tag(pi, 'TrackDuration')) || 0;
+    const currentTime = this.base + rel;
+    let playerState = { PLAYING: 'PLAYING', PAUSED_PLAYBACK: 'PAUSED', TRANSITIONING: 'BUFFERING' }[state] || 'IDLE';
+    let idleReason;
+    if (playerState === 'PLAYING') this.wasPlaying = true;
+    if (playerState === 'IDLE') {
+      if (!this.wasPlaying && !this.stopping) playerState = 'BUFFERING'; // încă încarcă
+      // oprit la final (sau din telecomanda televizorului)
+      else idleReason = !this.stopping && duration && this.last.currentTime > duration - 20 ? 'FINISHED' : 'CANCELLED';
+    }
+    this.last = {
+      playerState, idleReason, currentTime: playerState === 'IDLE' ? this.last.currentTime : currentTime,
+      volume: this.volume, activeTrackIds: this.activeTrackIds, media: duration ? { duration } : undefined,
+    };
+    return this.last;
+  }
+
+  play() { return this._avt('Play', { Speed: 1 }).then(() => this.status()); }
+  pause() { return this._avt('Pause').then(() => this.status()); }
+
+  async seek(t) {
+    if (this._live()) {
+      // fluxul convertit pornește din nou din momentul cerut
+      await this._setUri(t);
+      this.wasPlaying = false;
+      await this._avt('Play', { Speed: 1 }, 10000);
+    } else {
+      await this._avt('Seek', { Unit: 'REL_TIME', Target: hms(t) }, 10000);
+    }
+    return this.status().catch(() => null);
+  }
+
+  // subtitrarea se schimbă reîncărcând filmul din același loc (televizoarele DLNA nu au comandă pentru asta)
+  async setTracks(ids) {
+    const next = ids || [];
+    if (String(next) === String(this.activeTrackIds) || !this.media) { this.activeTrackIds = next; return this.last; }
+    this.activeTrackIds = next;
+    const at = this.last.currentTime || 0;
+    const media = this.media;
+    return this.load(media, { currentTime: at, activeTrackIds: next });
+  }
+
+  async getVolume() {
+    try {
+      const [v, m] = await Promise.all([this._rc('GetVolume'), this._rc('GetMute').catch(() => '')]);
+      this.volume = { level: Math.max(0, Math.min(1, (+tag(v, 'CurrentVolume') || 0) / 100)), muted: tag(m, 'CurrentMute') === '1' };
+    } catch (_) { /* fără volum */ }
+    return this.volume;
+  }
+
+  async setVolume(level) {
+    await this._rc('SetVolume', { DesiredVolume: Math.round(Math.max(0, Math.min(1, level)) * 100) });
+    return this.getVolume();
+  }
+
+  async setMuted(muted) {
+    await this._rc('SetMute', { DesiredMute: muted ? 1 : 0 });
+    return this.getVolume();
+  }
+
+  relaunch() { return Promise.resolve(); }
+
+  async stop() {
+    this.stopping = true;
+    await this._avt('Stop', {}, 5000).catch(() => {});
+    this.close();
+  }
+
+  _fail(err) {
+    if (this.closed) return;
+    this.closed = true;
+    this.emit('closed', err);
+  }
+
+  close() { this.closed = true; }
+}
+
+module.exports = { DlnaDiscovery, DlnaSession, dlnaCaps, dlnaMime, hms, secs };

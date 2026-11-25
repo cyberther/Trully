@@ -11,7 +11,8 @@ const DEFAULTS = {
   lastDevice: null,
   volumeStep: 0.05,
   copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
-  audioSystem: 'stereo', // stereo | dd (Dolby Digital 5.1) | ddp (Dolby Digital Plus)
+  audioSystem: 'stereo', // stereo | dd (Dolby Digital 5.1) | ddp (Dolby Digital Plus); ultima alegere
+  audioByDevice: null,    // { idTelevizor: stereo | dd | ddp }: soundbarul e al unui televizor anume
   tvCaps: 'auto',        // auto | yes | no: televizorul știe HEVC, HDR și MKV
   autoSubs: true,        // caută singur subtitrarea pe OpenSubtitles când lipsește în limba preferată
   torrentEncryption: 'prefer', // prefer | require | off (criptarea protocolului BitTorrent, MSE/PE)
@@ -19,6 +20,7 @@ const DEFAULTS = {
   torrentVpnOnly: false, // torrentele pornesc doar cu un VPN activ
   torrentDir: '', // folderul descărcărilor; gol = Videos\Trully Torrents
   torrentCleanOnQuit: false, // la închidere șterge filmele descărcate din torrente
+  magnetLinks: true,          // linkurile magnet din browser se deschid cu Trully
   sleepTvOff: false, // temporizatorul stinge și televizorul (prin telecomanda Android TV)
   subPosition: 0, // subtitrarea mai sus față de marginea de jos (fracțiune din înălțime)
   nativeAudioDevice: '', // sunet direct (mpv): ieșirea audio; gol = aleasă singur (HDMI / receiver)

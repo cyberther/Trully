@@ -137,7 +137,7 @@ function glowFrom(img) {
 }
 
 // ---------- televizor ----------
-const currentDevice = () => state.devices.find((d) => d.id === state.settings.lastDevice) || state.devices[0] || null;
+const currentDevice = () => state.devices.find((d) => d.id === state.settings.lastDevice || (d.castId && d.castId === state.settings.lastDevice)) || state.devices[0] || null;
 function renderDevices() {
   const d = currentDevice();
   if (state.remotePaired) renderRemote();
@@ -159,7 +159,7 @@ function renderDevices() {
     const t = h('span');
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
-    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.trullyTv ? (dev.sleeping ? tr("Aplicația Trully · o pornesc când trimiți un film") : tr("Aplicația Trully de pe televizor")) : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
+    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)") : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? tr("Aplicația Trully · o pornesc când trimiți un film") : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
@@ -184,7 +184,9 @@ function renderDevices() {
 // ---------- navigare ----------
 function go(view, opts = {}) {
   // ținem minte de unde am intrat într-un serial, ca „Înapoi” să ducă acolo
-  if (view === 'series' && state.view !== 'series') state.prevView = state.view;
+  if (view === 'series' && state.view !== 'series' && state.view !== 'player') state.prevView = state.view;
+  // ținem minte și pagina (și cât era derulată) de pe care a pornit filmul, ca „Înapoi” din player să ducă acolo
+  if (view === 'player' && state.view !== 'player') state.beforePlayer = { view: state.view, scroll: $('views').scrollTop };
   state.view = view;
   if (opts.seriesKey) { state.seriesKey = opts.seriesKey; state.season = null; }
   for (const v of ['home', 'library', 'series', 'torrents', 'player']) $('view-' + v).hidden = v !== view;
@@ -312,7 +314,7 @@ function renderHero() {
   $('heroRestart').onclick = () => playFile(e.file, true);
   const key = e.seriesKey || (e.kind === 'episode' && seriesKeyOf(e));
   $('heroEpisodes').hidden = !key;
-  $('heroEpisodes').onclick = () => go('series', { seriesKey: key });
+  $('heroEpisodes').onclick = () => openSeries(key);
   $('heroProgress').style.width = total ? `${Math.min(100, (pos / total) * 100)}%` : '0%';
 
   // ce sunet și ce subtitrare va avea, spus pe înțeles
@@ -341,6 +343,24 @@ const seriesKeyOf = (e) => {
   const s = state.library.series.find((x) => x.episodes.some((ep) => ep.file === e.file));
   return s ? s.key : null;
 };
+// Un serial venit dintr-un torrent se deschide pe pagina torrentului, unde sunt toate episoadele
+// (în Bibliotecă ajung doar cele descărcate).
+function torrentOfSeries(key) {
+  const s = (state.library.series || []).find((x) => x.key === key);
+  if (!s) return null;
+  const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+  const files = new Set(s.episodes.map((e) => norm(e.file)));
+  return (state.torrents || []).find((t) => t.items.some((it) => files.has(norm(it.file)))) || null;
+}
+function openSeries(key) {
+  const t = torrentOfSeries(key);
+  if (!t) { go('series', { seriesKey: key }); return; }
+  // „Înapoi” de pe pagina torrentului duce înapoi aici, nu în lista de torrente
+  state.torFrom = state.view === 'torrents' ? null : { view: state.view, scroll: $('views').scrollTop };
+  state.torrentOpen = t.infoHash;
+  state.torSeason = null;
+  go('torrents');
+}
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function tileBase(file, t, menuItems, entry) {
@@ -374,7 +394,7 @@ function tileBase(file, t, menuItems, entry) {
 function seriesTile(s) {
   const target = s.next || s.episodes[s.episodes.length - 1];
   const { b, f } = tileBase(target.file, null, () => [
-    [tr("Toate episoadele"), () => go('series', { seriesKey: s.key })],
+    [tr("Toate episoadele"), () => openSeries(s.key)],
     [tr("Marchează tot ca văzut"), () => api.invoke('library:watched', { files: s.episodes.map((e) => e.file), watched: true })],
     [tr("Arată în folder"), () => api.invoke('library:reveal', target.file)],
     [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', s.episodes.map((e) => e.file))],
@@ -396,7 +416,7 @@ function seriesTile(s) {
     ? tr("Continuă <b>{}</b> · rămas {}", s.next.code, dur((s.next.duration || 0) - s.next.position) || '')
     : tr("Urmează <b>{}</b>{}", s.next ? s.next.code : '', s.next && s.next.epTitle ? ' · ' + esc(s.next.epTitle) : '');
   b.append(sub);
-  b.onclick = () => go('series', { seriesKey: s.key });
+  b.onclick = () => openSeries(s.key);
   return b;
 }
 
@@ -909,7 +929,7 @@ seek.addEventListener('mouseleave', () => { if (!state.seeking) $('preview').hid
 seek.addEventListener('change', () => setTimeout(() => { $('preview').hidden = true; }, 400));
 
 // ---------- navigare și bibliotecă ----------
-document.querySelectorAll('.tab').forEach((t) => { t.onclick = () => go(t.dataset.view); });
+document.querySelectorAll('.tab').forEach((t) => { t.onclick = () => { state.torFrom = null; go(t.dataset.view); }; });
 document.querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => go(b.dataset.goto); });
 document.querySelectorAll('[data-pick]').forEach((b) => { b.onclick = () => api.invoke('library:pick', { folder: b.dataset.pick === 'folder' }); });
 $('seriesBack').onclick = () => go(state.prevView || 'home');
@@ -979,7 +999,14 @@ $('tFile').onclick = async () => {
   if (p) { $('tSource').value = p; openTorrentSource(); }
 };
 $('torForm').onsubmit = (event) => { event.preventDefault(); openTorrentSource(); };
-$('torBack').onclick = () => { state.torrentOpen = null; renderTorrents(); $('views').scrollTop = 0; };
+$('torBack').onclick = () => {
+  state.torrentOpen = null;
+  const from = state.torFrom;
+  state.torFrom = null;
+  if (from) { go(from.view); $('views').scrollTop = from.scroll || 0; return; }
+  renderTorrents();
+  $('views').scrollTop = 0;
+};
 
 const isPlayingNow = () => ['PLAYING', 'BUFFERING', 'LOADING'].includes(state.status.state);
 function rowPlayButton(pb, isCurrent, start) {
@@ -1282,6 +1309,8 @@ async function refreshTorrents() {
   state.torrents = await api.invoke('torrent:saved').catch(() => state.torrents);
   if (state.view === 'torrents') renderTorrents();
 }
+// link magnet din browser sau .torrent deschis cu Trully
+api.on('torrent:external', (source) => { if (typeof source === 'string' && source) openTorrentDialog(source); });
 api.on('torrents', (list) => { state.torrents = list || []; if (state.view === 'torrents') renderTorrents(); });
 api.on('torrent', (st) => { state.torrent = st; renderPlayer(); });
 refreshTorrents();
@@ -1434,8 +1463,7 @@ api.on('local:cmd', ({ seq, cmd, value }) => {
   else if (cmd === 'volume') { pv.volume = value.level; pv.muted = !!value.muted; }
   else if (cmd === 'stop') {
     pvReset();
-    exitFullscreen();
-    if (state.view === 'player') go('home');
+    if (state.view === 'player') leavePlayer(); else exitFullscreen();
   }
 });
 
@@ -1479,7 +1507,14 @@ $('sleepBtn').onclick = () => {
   ]);
 };
 $('pvSkipIntro').onclick = (e) => { e.stopPropagation(); api.invoke('intro:skip'); };
-$('pvBack').onclick = () => { exitFullscreen(); go('home'); };
+// înapoi la pagina de pe care a pornit filmul (torrentul, serialul, biblioteca), la același loc
+function leavePlayer() {
+  exitFullscreen();
+  const back = state.beforePlayer || { view: 'home', scroll: 0 };
+  go(back.view || 'home');
+  $('views').scrollTop = back.scroll || 0;
+}
+$('pvBack').onclick = leavePlayer;
 // din bara de jos, înapoi la film când rulează pe calculator
 $('npTitle').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
 $('npImg').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
@@ -1529,6 +1564,9 @@ function renderSettings() {
   const s = state.settings;
   $('sLanguage').value = s.language || 'ro';
   $('sAudio').value = s.audioSystem || 'stereo';
+  // setarea e a televizorului selectat (soundbarul e la un televizor anume)
+  const tv = currentDevice();
+  $('sAudioFor').textContent = tv && !tv.local && !tv.native ? tr("Ce ai la „{}”", tv.name) : tr("Ce ai la televizor");
   $('sAudioHint').textContent = tr(AUDIO_HINTS[$('sAudio').value] || '');
   $('sMaxHeight').value = String(s.maxHeight);
   $('sTvCaps').value = s.tvCaps || 'auto';
@@ -1554,6 +1592,7 @@ function renderSettings() {
   $('sTorStealth').checked = s.torrentStealth !== false;
   $('sTorVpn').checked = !!s.torrentVpnOnly;
   $('sTorClean').checked = !!s.torrentCleanOnQuit;
+  $('sMagnet').checked = s.magnetLinks !== false;
   api.invoke('torrent:folder').then(renderTorDir).catch(() => {});
   api.invoke('vpn:status').then((name) => {
     $('sTorVpnState').textContent = name ? tr("VPN pornit acum: {}.", name) : tr("Nu văd niciun VPN pornit acum.");
@@ -1596,6 +1635,7 @@ $('sTorEnc').onchange =() => saveSetting({ torrentEncryption: $('sTorEnc').value
 $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
 $('sTorClean').onchange = () => saveSetting({ torrentCleanOnQuit: $('sTorClean').checked });
+$('sMagnet').onchange = () => saveSetting({ magnetLinks: $('sMagnet').checked });
 function renderTorDir(f) {
   if (!f) return;
   $('sTorDir').textContent = f.path;

@@ -4,6 +4,10 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 
+// Ce cer televizoarele DLNA: cum se transmite fluxul și, la Samsung / LG, adresa subtitrării.
+const DLNA_FILE = 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000';
+const DLNA_LIVE = 'DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01500000000000000000000000000000';
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Range, Content-Type, Accept-Encoding',
@@ -111,6 +115,7 @@ class MediaServer {
     const item = this.items.get(token);
     this.items.delete(token);
     if (item && item.hls) await item.hls.destroy();
+    if (item && item.ts) await item.ts.destroy();
   }
 
   urlFor(deviceAddress, token, rest, localAddress = localAddressFor(deviceAddress)) {
@@ -133,8 +138,21 @@ class MediaServer {
     const item = m && this.items.get(m[1]);
     if (!item) { res.writeHead(404, CORS); return res.end(); }
     const rest = m[2];
+    const query = new URL(req.url, 'http://x').searchParams;
+    // la DLNA: subtitrarea aleasă (?sub=N) se anunță în antet, ca SRT
+    const dlna = {};
+    if (item.dlna) {
+      dlna['transferMode.dlna.org'] = 'Streaming';
+      const sub = Number(query.get('sub'));
+      if (sub && item.subs && item.subs.has(sub)) dlna['CaptionInfo.sec'] = `http://${req.headers.host}/v/${m[1]}/sub/${sub}.srt`;
+    }
 
-    if (rest === 'file') return this.sendFile(req, res, item.file, item.contentType);
+    if (rest === 'file') return this.sendFile(req, res, item.file, item.contentType, item.dlna ? { ...dlna, 'contentFeatures.dlna.org': DLNA_FILE } : null);
+
+    if (rest === 'stream.ts' && item.ts) {
+      const t = Math.max(0, Number(query.get('t')) || 0);
+      return item.ts.pipe(req, res, t, { ...CORS, ...dlna, 'Content-Type': 'video/mpeg', 'contentFeatures.dlna.org': DLNA_LIVE, 'Cache-Control': 'no-cache' });
+    }
 
     if (rest === 'index.m3u8' && item.hls) {
       const body = item.hls.playlist();
@@ -148,21 +166,23 @@ class MediaServer {
       return this.sendFile(req, res, file, 'video/mp2t');
     }
 
-    const sub = rest.match(/^sub\/(\d+)\.vtt$/);
+    const sub = rest.match(/^sub\/(\d+)\.(vtt|srt)$/);
     if (sub && item.subs && item.subs.has(+sub[1])) {
       const vtt = await item.subs.get(+sub[1])();
-      res.writeHead(200, { ...CORS, 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return res.end(req.method === 'HEAD' ? undefined : vtt);
+      const srt = sub[2] === 'srt';
+      const body = srt ? require('./media').vttToSrt(vtt) : vtt;
+      res.writeHead(200, { ...CORS, 'Content-Type': srt ? 'text/srt; charset=utf-8' : 'text/vtt; charset=utf-8', 'Cache-Control': 'no-cache' });
+      return res.end(req.method === 'HEAD' ? undefined : body);
     }
 
     res.writeHead(404, CORS);
     res.end();
   }
 
-  async sendFile(req, res, file, type) {
+  async sendFile(req, res, file, type, extra) {
     const live = this.streams.get(file);
     const size = live ? live.length : (await fs.promises.stat(file)).size;
-    const headers = { ...CORS, 'Content-Type': type, 'Accept-Ranges': 'bytes' };
+    const headers = { ...CORS, 'Content-Type': type, 'Accept-Ranges': 'bytes', ...(extra || {}) };
     const range = req.headers.range && req.headers.range.match(/bytes=(\d*)-(\d*)/);
     let start = 0, end = size - 1, status = 200;
     if (range) {

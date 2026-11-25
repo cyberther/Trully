@@ -107,7 +107,14 @@ class CastSession extends EventEmitter {
     return p((cb) => this.player.getStatus(cb));
   }
 
-  play() { return p((cb) => this.player.play(cb)); }
+  // fără răspuns în 8 s: playerul de pe televizor nu mai există
+  play() {
+    let timer;
+    return Promise.race([
+      p((cb) => this.player.play(cb)),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(tr("Televizorul nu răspunde"))), 8000); }),
+    ]).finally(() => clearTimeout(timer));
+  }
   pause() { return p((cb) => this.player.pause(cb)); }
   seek(t) { return p((cb) => this.player.seek(t, cb)); }
 

@@ -298,7 +298,7 @@
       </section>
       <section>
         <h3>Sunet</h3>
-        <label class="field"><span>Ce ai la televizor</span>
+        <label class="field"><span id="sAudioFor">Ce ai la televizor</span>
           <select id="sAudio">
             <option value="stereo">Boxele televizorului sau căști (stereo)</option>
             <option value="dd">Soundbar sau receiver cu Dolby Digital 5.1</option>
@@ -339,6 +339,8 @@
             <button class="btn small" id="sTorDirReset" hidden>Folderul implicit</button>
           </div>
         </div>
+        <label class="switch"><input type="checkbox" id="sMagnet"><span>Deschide linkurile magnet cu Trully</span></label>
+        <p class="hint">Un clic pe un link magnet în browser deschide torrentul direct în Trully.</p>
         <label class="switch"><input type="checkbox" id="sTorClean"><span>Șterge filmele descărcate din torrente când închid Trully</span></label>
         <p class="hint">Se șterg doar filmele torrentelor din listă, nimic altceva din folder. Torrentele rămân în listă și le poți descărca din nou.</p>
       </section>
