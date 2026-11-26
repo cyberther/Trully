@@ -40,6 +40,8 @@
     st = s;
     $('err').hidden = true;
     document.documentElement.lang = s.lang || 'ro';
+    if (s.theme && s.theme !== 'classic') document.documentElement.dataset.theme = s.theme;
+    else delete document.documentElement.dataset.theme;
     $('deviceName').textContent = s.device || '';
     if (s.version) $('about').textContent = `Trully ${s.version} · ${location.host}`;
     renderDevices(s);
@@ -63,6 +65,13 @@
       $('mute').classList.toggle('on', !!np.muted);
       $('intro').hidden = !np.intro;
       if (np.intro) $('intro').textContent = np.intro.label;
+      // „Episodul următor”, de la începutul genericului, cu numărătoarea ținută de Trully
+      $('nextRow').hidden = !np.next;
+      if (np.next) {
+        $('nextNow').textContent = `${np.next.label} · ${np.next.seconds} s`;
+        $('nextNow').style.setProperty('--p', `${Math.round((1 - np.next.seconds / 10) * 100)}%`);
+        $('nextCancel').textContent = np.next.cancel;
+      }
       const key = np.file; // cadru fix, nu se schimbă cât rulează
       if (key !== artKey) { artKey = key; $('art').src = base + '/art?k=' + encodeURIComponent(key); }
       const sel = $('subs');
@@ -158,6 +167,8 @@
   });
   $('play').onclick = () => cmd(st && st.now && st.now.playing ? 'pause' : 'play');
   $('intro').onclick = () => cmd('skipIntro');
+  $('nextNow').onclick = () => cmd('nextNow');
+  $('nextCancel').onclick = () => cmd('nextCancel');
   $('subs').onchange = (e) => cmd('subtitle', e.target.value);
   $('sleep').onchange = (e) => cmd('sleep', e.target.value || null);
   $('sleepTv').onchange = (e) => cmd('sleepTvOff', e.target.checked);

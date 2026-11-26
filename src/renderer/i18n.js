@@ -1,4 +1,5 @@
 // Romanian source phrases and their English translations. {} marks a format argument.
+// French, Italian, Spanish and Japanese live in locales/<lang>.js (same keys).
 (() => {
   const english = Object.freeze({
     "Trec la sunet Dolby…": "Switching to Dolby audio…",
@@ -351,6 +352,36 @@
     "{}: nu răspunde acum": "{}: not responding right now",
     "Neasociată": "Not paired",
     "Continuă descărcarea": "Resume download",
+    "Pentru sunet direct, Trully trebuie să descarce întâi playerul mpv. Acceptă descărcarea în Trully, pe calculator.": "For direct sound, Trully first needs to download the mpv player. Accept the download in Trully on the computer.",
+    "Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)": "Untouched sound to the receiver · downloads mpv the first time (~34 MB)",
+    "Pentru sunet direct spre receiver, Trully folosește playerul mpv (licență GPL). Îl descarc acum de pe github.com/shinchiro/mpv-winbuild-cmake ({} MB) și îl verific înainte de folosire?": "For direct sound to the receiver, Trully uses the mpv player (GPL license). Download it now from github.com/shinchiro/mpv-winbuild-cmake ({} MB) and verify it before use?",
+    "Descarc mpv…": "Downloading mpv…",
+    "mpv e gata. Poți folosi sunetul direct.": "mpv is ready. You can use direct sound.",
+    "Nu am putut descărca mpv: {}": "Could not download mpv: {}",
+    "Descarc mpv… {}%": "Downloading mpv… {}%",
+    "mpv instalat": "mpv installed",
+    "Aspect": "Appearance",
+    "Clasic": "Classic",
+    "Camera întunecată, chihlimbar": "Dark room, amber light",
+    "Noapte pe plajă, roz și cyan": "Beach at night, pink and cyan",
+    "Grilă": "Grid",
+    "Linii de lumină pe negru": "Lines of light on black",
+    "Galaxie": "Galaxy",
+    "Spațiu adânc, stele, auriu": "Deep space, stars, gold",
+    "Tema e pentru Trully de pe acest calculator și pentru telecomanda de pe telefon. Fiecare televizor își alege tema lui, din aplicația Trully de pe el.": "The theme applies to Trully on this computer and to the phone remote. Each TV picks its own theme in the Trully app on it.",
+    "Urmează · {}": "Up next · {}",
+    "Redă acum": "Play now",
+    "aplicația Trully de pe {} nu e asociată; trimit prin Chromecast": "the Trully app on {} is not paired; casting with Chromecast",
+    "Aplicația Trully · alege-l ca s-o asociezi": "Trully app · select it to pair",
+    "{} · {} s": "{} · {} s",
+    "Episodul următor · {}": "Next episode · {}",
+    "Rămân aici": "Stay here",
+    "Anulează": "Cancel",
+    "episodul următor": "next episode",
+    "genericul din {} începe la {} ({})": "end credits of {} start at {} ({})",
+    "capitol": "chapter",
+    "imagine": "picture",
+    "generic: ": "credits: ",
     "Ce ai la „{}”": "What is connected to “{}”",
     "Televizorul nu mai răspunde.": "The TV is no longer responding.",
     "fără control de volum": "no volume control",
@@ -575,14 +606,28 @@
   "Windows te întreabă dacă Trully poate folosi rețeaua: alege": "Windows may ask whether Trully can access your network. Select",
   "x264 (procesor)": "x264 (CPU)"
 });
+  const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
+  const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };
+  // celelalte limbi: în Node le încărcăm din locales/, în pagină vin prin <script> înaintea acestui fișier
+  const others = {};
+  for (const code of ['fr', 'it', 'es', 'ja']) {
+    try {
+      others[code] = typeof module !== 'undefined' && module.exports ? require('./locales/' + code + '.js')
+        : ((typeof window !== 'undefined' && window.trullyLocales) || {})[code];
+    } catch (_) { others[code] = null; }
+  }
   let language = 'ro';
 
   function setLanguage(value) {
-    language = value === 'en' ? 'en' : 'ro';
+    language = LANGUAGES.includes(value) ? value : 'ro';
   }
 
+  // un text netradus în limba aleasă apare în engleză (mai ușor de înțeles decât în română)
   function tr(message, ...args) {
-    const phrase = language === 'en' && Object.hasOwn(english, message) ? english[message] : message;
+    const table = language === 'ro' ? null : language === 'en' ? english : others[language];
+    const phrase = !table ? message
+      : Object.hasOwn(table, message) ? table[message]
+        : Object.hasOwn(english, message) ? english[message] : message;
     let index = 0;
     return args.length ? phrase.replace(/\{\}/g, () => String(args[index++])) : phrase;
   }
@@ -603,7 +648,7 @@
     }
   }
 
-  const api = { tr, setLanguage, localizeMarkup, locale: () => language === 'en' ? 'en-GB' : 'ro-RO' };
+  const api = { tr, setLanguage, localizeMarkup, locale: () => LOCALES[language] || 'ro-RO', languages: LANGUAGES, language: () => language };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else window.trullyI18n = api;
 })();

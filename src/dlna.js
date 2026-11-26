@@ -49,6 +49,8 @@ class DlnaDiscovery extends EventEmitter {
     super();
     this.log = log;
     this.devices = new Map(); // id -> device
+    this.known = new Map(); // tot ce am văzut în sesiunea asta: filmul pornit pe un televizor nu se pierde dacă
+    // acesta nu răspunde câteva minute la căutare (UDP se mai pierde)
     this.seen = new Map(); // id -> câte căutări a ratat
     this.descs = new Map(); // location -> Promise<device|null>
     this.sockets = new Map(); // adresa locală -> socket
@@ -102,6 +104,7 @@ class DlnaDiscovery extends EventEmitter {
     const known = this.devices.get(d.id);
     if (!known || known.address !== address || known.localAddress !== localAddress) {
       this.devices.set(d.id, { ...d, address, localAddress });
+      this.known.set(d.id, this.devices.get(d.id));
       this.emit('change');
     }
   }
@@ -149,7 +152,7 @@ class DlnaDiscovery extends EventEmitter {
   }
 
   list() { return [...this.devices.values()]; }
-  get(id) { return this.devices.get(id); }
+  get(id) { return this.devices.get(id) || this.known.get(id); }
 
   stop() {
     clearTimeout(this.sweep);

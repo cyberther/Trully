@@ -17,7 +17,7 @@ const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library, parse: parseName, code: epCode } = require('./library');
-const { MpvSession, mpvBinary, audioDevices } = require('./mpv-session');
+const { MpvSession, mpvBinary, audioDevices, setMpvDir, installMpv } = require('./mpv-session');
 const { TrullyTvSession, request: tvRequest } = require('./trullytv-session');
 const { Tmdb } = require('./tmdb');
 const { LocalName, LOCAL_NAME } = require('./hostname');
@@ -35,7 +35,8 @@ function installedLanguage() {
   if (app.isPackaged) {
     try {
       const file = path.join(path.dirname(process.execPath), 'installer-language.txt');
-      if (fs.readFileSync(file, 'utf8').trim() === 'en') return 'en';
+      const code = fs.readFileSync(file, 'utf8').trim();
+      if (['en', 'fr', 'it', 'es', 'ja'].includes(code)) return code;
     } catch (_) { /* older installer */ }
   }
   return 'ro';
@@ -186,9 +187,15 @@ app.on('second-instance', (_e, argv) => {
 });
 
 app.whenReady().then(async () => {
+  setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
-  if (!['ro', 'en'].includes(store.settings.language)) store.settings.language = installedLanguage();
+  // limba aleasă în installer: la prima pornire după fiecare instalare (apoi o schimbi din Setări)
+  let installedAt = null;
+  try { installedAt = app.isPackaged ? fs.statSync(path.join(path.dirname(process.execPath), 'installer-language.txt')).mtimeMs : null; } catch (_) {}
+  if (installedAt && installedAt !== store.settings.languageInstallerAt) {
+    store.setSettings({ language: installedLanguage(), languageInstallerAt: installedAt });
+  } else if (!['ro', 'en', 'fr', 'it', 'es', 'ja'].includes(store.settings.language)) store.settings.language = installedLanguage();
   setLanguage(store.settings.language);
   library = new Library(store);
   tmdb = new Tmdb({ dir: app.getPath('userData'), getKey: () => store.settings.tmdbKey, getLanguage: () => store.settings.language, log });
@@ -467,9 +474,18 @@ function localDevice() {
 }
 // „Acest calculator · sunet direct”: mpv pe tot ecranul, sunetul neschimbat spre receiverul de pe HDMI.
 function nativeDevice() {
-  if (process.platform !== 'win32' || !mpvBinary()) return null;
-  return { id: 'native', name: tr("Acest calculator · sunet direct"), model: 'native', address: '127.0.0.1', localAddress: '127.0.0.1', native: true };
+  if (process.platform !== 'win32') return null;
+  // mpv se descarcă la prima folosire (needsMpv: încă nu e pe calculator)
+  return { id: 'native', name: tr("Acest calculator · sunet direct"), model: 'native', address: '127.0.0.1', localAddress: '127.0.0.1', native: true, needsMpv: !mpvBinary() };
 }
+let mpvInstalling = null;
+ipcMain.handle('mpv:install', () => {
+  mpvInstalling ??= installMpv((p) => send('mpv:progress', p))
+    .then(() => { log(tr("mpv instalat")); send('devices', deviceList()); return true; })
+    .finally(() => { mpvInstalling = null; });
+  return mpvInstalling;
+});
+ipcMain.handle('mpv:info', () => ({ size: require('./mpv-release').SIZE, installed: !!mpvBinary() }));
 function getDevice(id) {
   if (id === 'local') return localDevice();
   if (id === 'native') return nativeDevice();
@@ -486,11 +502,12 @@ function deviceList() {
     .filter(([tvId]) => tvAppStore()[tvId] && !live.some((d) => d.trullyTv && d.tvId === tvId))
     .map(([tvId, d]) => ({ ...d, id: 'trullytv:' + tvId, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true, group: false }));
   const all = [localDevice(), nativeDevice(), ...live, ...remembered].filter(Boolean);
-  // Un televizor cu aplicația Trully asociată și cu Chromecast apare o singură dată: întâi aplicația,
-  // Chromecast doar dacă aplicația nu pornește (DLNA e deja ascuns pentru el).
+  // Un televizor cu aplicația Trully și cu Chromecast apare o singură dată: întâi aplicația,
+  // Chromecast doar dacă aplicația nu pornește (DLNA e deja ascuns pentru el). Neasociată, alegerea
+  // televizorului deschide asocierea (codul de pe ecranul lui).
   const hidden = new Set();
   for (const d of all) {
-    const c = d.trullyTv && d.paired ? castTwin(d) : null;
+    const c = d.trullyTv ? castTwin(d) : null;
     if (c) { hidden.add(c.id); d.castId = c.id; }
   }
   if (hidden.has(store.settings.lastDevice)) {
@@ -505,12 +522,20 @@ function castTwin(d) {
   return discovery.list().find((x) => !x.trullyTv && !x.dlna && !x.group && x.model !== 'manual' && x.address === d.address) || null;
 }
 // La redare: aplicația Trully dacă pornește, altfel Chromecast-ul aceluiași televizor.
+const pairAsked = new Set(); // televizoare cu aplicația neasociată pentru care am cerut deja codul
 async function pickTarget(deviceId) {
   const d = getDevice(deviceId);
-  if (!d || !d.trullyTv || !tvAppToken(d)) return deviceId;
+  if (!d || !d.trullyTv) return deviceId;
   if (cur.session && !cur.session.closed && cur.deviceId === deviceId) return deviceId;
   const cast = castTwin(d);
   if (!cast) return deviceId;
+  // aplicația e pe televizor, dar neasociată: filmul merge acum pe Chromecast, iar pe calculator
+  // apare o dată cererea codului; după asociere, data viitoare pornește în aplicație
+  if (!tvAppToken(d)) {
+    if (!pairAsked.has(d.id)) { pairAsked.add(d.id); send('tvapp:pair', { deviceId: d.id, name: d.name }); }
+    log(tr("aplicația Trully de pe {} nu e asociată; trimit prin Chromecast", d.name));
+    return cast.id;
+  }
   try {
     await tvAppReady(d);
     return deviceId;
@@ -599,6 +624,11 @@ async function ensureSession(deviceId) {
     throw new Error(tr("Asociază întâi aplicația Trully de pe televizor: scrie codul care apare pe ecranul lui."));
   }
   if (device.trullyTv) await tvAppReady(device);
+  if (device.native && !mpvBinary()) {
+    // mpv încă nu e descărcat: Trully de pe calculator întreabă utilizatorul
+    send('mpv:needed');
+    throw new Error(tr("Pentru sunet direct, Trully trebuie să descarce întâi playerul mpv. Acceptă descărcarea în Trully, pe calculator."));
+  }
   const s = device.local ? new LocalSession(send)
     : device.trullyTv ? new TrullyTvSession(device, tvAppToken(device), () => ({
       background: !!store.settings.subBackground, scale: store.settings.subSize || 1, position: store.settings.subPosition || 0 }))
@@ -662,6 +692,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
   try {
     const q = queue[index];
     if (!q) throw new Error(tr("Nimic de redat"));
+    send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pornesc…") });
     deviceId = await pickTarget(deviceId);
     attempt.signal.throwIfAborted();
     const sameFile = cur.info && cur.info.file === q.file;
@@ -674,10 +705,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       : null;
     if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
     // fișier din torrent: îl alegem pentru descărcare (și redeschidem torrentul, dacă trebuie)
-    if (q.torrent) {
-      send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pornesc…") });
-      await prepareTorrent(q);
-    }
+    if (q.torrent) await prepareTorrent(q);
     // torrent în descărcare: totul se citește prin serverul local, pe măsură ce sosesc bucățile
     const streaming = media.isStreaming(q.file);
     send('status', { state: 'LOADING', title: q.name, file: q.file,
@@ -780,7 +808,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (relaunchError) throw relaunchError;
     const session = await ensureSession(deviceId);
     attempt.signal.throwIfAborted();
-    const device = getDevice(deviceId);
+    const device = getDevice(deviceId) || session.device;
 
     // Pregătim înainte de LOAD pista selectată. Celelalte se convertesc la cerere.
     const tracks = [];
@@ -852,6 +880,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       mediaInfo.tvApp = {
         audioIndex: prepared ? 0 : audioIndex,
         embeddedSubtitle: !prepared && chosen.kind === 'image' ? chosen.index : null,
+        ...tvHeading(q.file),
       };
     }
     if (nativeTarget) {
@@ -914,6 +943,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       }
       queueIntro(q.file);
       if (queue[index + 1]) queueIntro(queue[index + 1].file);
+      queueCredits(q.file);
+      setNextPrompt(null);
+      tvPromptSent = '';
       if (autoPicked && !preparedDolby && !media.isStreaming(q.file)) {
         autoSubtitle(q.file, info, choices, token).catch((e) => log(tr("subtitrare automată: ") + e.message));
       }
@@ -1091,7 +1123,7 @@ function nowPlaying() {
     index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode, audioLabel: cur.audioLabel,
     audio: cur.info.audio, audioIndex: cur.audioIndex,
     subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
-    subOffset: cur.subOffset, video: cur.info.video, intro: introFor(cur.info.file),
+    subOffset: cur.subOffset, video: cur.info.video, intro: introFor(cur.info.file), nextPrompt: nextPromptView(),
     audioDelay: audioDelayFor(cur.deviceId), sleep: sleepState(),
   };
 }
@@ -1160,6 +1192,9 @@ function onStatus(st) {
   } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') {
     send('status', { state: 'ERROR', message: tr("Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.") });
   }
+  if (st.request) tvButtonRequest(st.request);
+  checkNextPrompt(st);
+  pushTvPrompt();
 }
 
 function savePosition(force) {
@@ -2311,7 +2346,7 @@ ipcMain.handle('subtitle:style', async () => {
 });
 
 const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
-  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks'];
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks', 'theme'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   // sunetul se alege pentru televizorul selectat
@@ -2323,6 +2358,7 @@ ipcMain.handle('settings:set', (_e, patch) => {
     delete clean.audioSystem;
   }
   if ('torrentEncryption' in clean && !['prefer', 'require', 'off'].includes(clean.torrentEncryption)) delete clean.torrentEncryption;
+  if ('theme' in clean && !['classic', 'neon', 'grid', 'galaxy'].includes(clean.theme)) delete clean.theme;
   if (['maxHeight', 'forceTranscode', 'copyVideo', 'audioSystem', 'tvCaps'].some(
     (key) => Object.hasOwn(clean, key) && clean[key] !== store.settings[key],
   )) cancelDolbyUpgrade();
@@ -2437,19 +2473,21 @@ function phoneState() {
       muted: !!(cur.volume && cur.volume.muted),
       subtitles: np.subtitles, subtitleId: np.subtitle,
       intro: intro ? { label: tr("Sari peste intro") } : null,
+      next: nextPromptView() ? { ...nextPromptView(), cancel: tr("Anulează") } : null,
       sleep: sleepState(), isEpisode: e.kind === 'episode',
       sleepTvOff: !!store.settings.sleepTvOff, canTvOff: canTvOff(cur.deviceId),
     };
   }
   return {
-    lang: store.settings.language || 'ro', version: app.getVersion(), device: device ? device.name : '', deviceId: device ? device.id : null,
+    lang: store.settings.language || 'ro', theme: store.settings.theme || 'classic', version: app.getVersion(), device: device ? device.name : '', deviceId: device ? device.id : null,
     devices: phoneDevices(), now, continue: phoneContinue(),
   };
 }
 
 // Dispozitivele pe care le poate alege telefonul (cele neasociate se asociază din Trully, de pe calculator).
 function phoneDevices() {
-  return deviceList().filter((d) => !(d.trullyTv && !d.paired)).map((d) => ({
+  return deviceList().map((d) => (d.trullyTv && !d.paired && d.castId ? { ...getDevice(d.castId), id: d.castId } : d))
+    .filter((d) => d && !(d.trullyTv && !d.paired)).map((d) => ({
     id: d.id, name: d.name,
     kind: d.local ? tr("Fereastra Trully de pe calculator") : d.native ? tr("Calculator · sunet direct spre receiver")
       : d.trullyTv ? (d.castId ? tr("Aplicația Trully · altfel Chromecast") : d.sleeping ? tr("Aplicația Trully · o pornesc la redare") : tr("Aplicația Trully de pe televizor"))
@@ -2457,7 +2495,7 @@ function phoneDevices() {
   }));
 }
 async function phoneCommand({ action, value } = {}) {
-  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'sleep',
+  const allowed = ['play', 'pause', 'skip', 'seek', 'next', 'prev', 'stop', 'volumeStep', 'mute', 'subtitle', 'playFile', 'skipIntro', 'nextNow', 'nextCancel', 'sleep',
     'sleepTvOff', 'playTorrent', 'openTorrent', 'device', 'torrentDownload'];
   if (!allowed.includes(action)) return phoneState();
   try {
@@ -2468,6 +2506,10 @@ async function phoneCommand({ action, value } = {}) {
       }
     } else if (action === 'subtitle') {
       await setSubtitle(String(value));
+    } else if (action === 'nextNow') {
+      await nextEpisodeNow();
+    } else if (action === 'nextCancel') {
+      cancelNextPrompt();
     } else if (action === 'skipIntro') {
       await skipIntro();
     } else if (action === 'device') {
@@ -2622,7 +2664,7 @@ ipcMain.handle('phone:reset', () => {
 });
 
 ipcMain.handle('settings:language', (_e, language) => {
-  if (language !== 'ro' && language !== 'en') return;
+  if (!['ro', 'en', 'fr', 'it', 'es', 'ja'].includes(language)) return;
   const previous = store.settings.language;
   store.settings.language = language;
   try {
@@ -2840,6 +2882,170 @@ async function skipIntro() {
   if (it) await control('seek', it.end);
 }
 ipcMain.handle('intro:skip', () => skipIntro());
+
+// ---------- Episodul următor (când începe genericul de final) ----------
+// Genericul: capitolul „Credits” din fișier, altfel după imagine (text pe negru, vezi intro.js).
+// Rezultatul se păstrează în credits.json. Fără generic găsit, propunerea apare în ultimele 20 s.
+const NEXT_COUNTDOWN = 10;
+let creditsData = null;
+const creditsQueue = [];
+let creditsBusy = false;
+
+function creditsStore() {
+  if (!creditsData) {
+    try { creditsData = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'credits.json'), 'utf8')); } catch (_) { creditsData = {}; }
+  }
+  return creditsData;
+}
+function saveCredits() {
+  fs.promises.writeFile(path.join(app.getPath('userData'), 'credits.json'), JSON.stringify(creditsStore())).catch((e) => log(e.message));
+}
+function creditsFor(file) {
+  const e = creditsStore()[file];
+  return e && e.start ? { start: e.start } : null;
+}
+function chapterCredits(file) {
+  return new Promise((resolve) => require('child_process').execFile(media.FFPROBE, ['-v', 'error', '-show_chapters', '-of', 'json', file],
+    { windowsHide: true, maxBuffer: 8 << 20, timeout: 20000 }, (err, out) => {
+      if (err) return resolve(null);
+      try {
+        const ch = (JSON.parse(out).chapters || []).find((c) => /credit|outro|end ?title|generic/i.test((c.tags && c.tags.title) || ''));
+        resolve(ch ? Number(ch.start_time) : null);
+      } catch (_) { resolve(null); }
+    }));
+}
+function queueCredits(file) {
+  const e = library.entry(file);
+  if (!e || e.kind !== 'episode' || media.isStreaming(file) || torrentIncomplete(file) || creditsStore()[file] || creditsQueue.includes(file)) return;
+  creditsQueue.push(file);
+  runCreditsQueue();
+}
+async function runCreditsQueue() {
+  if (creditsBusy) return;
+  creditsBusy = true;
+  try {
+    while (creditsQueue.length) {
+      const file = creditsQueue.shift();
+      if (creditsStore()[file]) continue;
+      let start = null, how = tr("capitol");
+      try {
+        start = await chapterCredits(file);
+        if (start == null) {
+          how = tr("imagine");
+          const dur = library.duration(file) || (await media.probe(file)).duration;
+          const span = Math.min(introLib.SCAN, dur);
+          const r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file), span);
+          if (r != null) start = dur - span + r;
+        }
+      } catch (e) { log(tr("generic: ") + e.message); continue; }
+      creditsStore()[file] = start != null ? { start: +start.toFixed(1), at: Date.now() } : { none: true, at: Date.now() };
+      saveCredits();
+      if (start != null) log(tr("genericul din {} începe la {} ({})", path.basename(file), fmtClock(start), how));
+    }
+  } finally {
+    creditsBusy = false;
+  }
+}
+const fmtClock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+function nextPromptView() {
+  const p = cur.nextPrompt;
+  return p ? { seconds: Math.max(0, Math.ceil(p.remaining)), label: p.label } : null;
+}
+function setNextPrompt(p) {
+  if (!p && !cur.nextPrompt) return;
+  cur.nextPrompt = p;
+  send('nextPrompt', nextPromptView());
+}
+// La fiecare stare: de la începutul genericului, „Episodul următor” cu numărătoare (10 s cât rulează filmul).
+function checkNextPrompt(st) {
+  const file = cur.info && cur.info.file;
+  const nextQ = queue[cur.index + 1];
+  const e = file && library.entry(file);
+  const dur = (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0;
+  const pos = st.currentTime || 0;
+  // cu temporizatorul „după episodul ăsta”, nu trecem mai departe
+  if (!nextQ || !e || e.kind !== 'episode' || !dur || cur.loading || (sleepTimer && sleepTimer.mode === 'episode')) return setNextPrompt(null);
+  if (!creditsStore()[file] && dur - pos < 600) queueCredits(file);
+  const c = creditsFor(file);
+  const at = c ? c.start : dur - 20;
+  if (pos < at - 2) { if (cur.nextDismissed === file) cur.nextDismissed = null; return setNextPrompt(null); }
+  if (cur.nextDismissed === file || pos >= dur - 0.5 || st.playerState === 'IDLE') return setNextPrompt(null);
+  const now = Date.now();
+  let p = cur.nextPrompt;
+  if (!p || p.file !== file) {
+    const ne = library.entry(nextQ.file);
+    p = { file, remaining: NEXT_COUNTDOWN, tick: now, label: ne && ne.kind === 'episode' ? tr("Episodul următor · {}", ne.code) : tr("Episodul următor") };
+  } else {
+    if (st.playerState === 'PLAYING') p.remaining -= (now - p.tick) / 1000;
+    p.tick = now;
+  }
+  if (p.remaining <= 0) return nextEpisodeNow();
+  setNextPrompt(p);
+}
+function nextEpisodeNow() {
+  if (!cur.info || cur.index + 1 >= queue.length) return null;
+  cur.nextDismissed = cur.info.file;
+  setNextPrompt(null);
+  store.setPosition(cur.info.file, cur.info.duration, cur.info.duration); // văzut
+  log(tr("episodul următor"));
+  return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 }).catch((e) => log(e.message));
+}
+function cancelNextPrompt() {
+  if (cur.info) cur.nextDismissed = cur.info.file;
+  setNextPrompt(null);
+  pushTvPrompt();
+}
+ipcMain.handle('next:now', () => nextEpisodeNow());
+ipcMain.handle('next:cancel', () => cancelNextPrompt());
+
+// Ce scrie sus pe ecranul televizorului: serialul și episodul (cu numele de la TMDB, dacă le știm), sau filmul.
+function tvHeading(file) {
+  const e = library.entry(file);
+  if (e.kind === 'episode') {
+    const show = tmdb && tmdb.enabled ? tmdb.cachedShow(e.series) : null;
+    const ep = show ? tmdb.cachedEpisode(show.id, e.season, e.episode) : null;
+    const name = (ep && ep.title) || e.epTitle || '';
+    return { heading: (show && show.title) || e.series, subheading: [e.code, name].filter(Boolean).join(' · ') };
+  }
+  const m = tmdb && tmdb.enabled ? tmdb.cachedMovie(e.title, e.year) : null;
+  return { heading: (m && m.year) || (e.year ? String(e.year) : ''), subheading: (m && m.title) || e.title || path.basename(file) };
+}
+
+// Aplicația de pe televizor arată singură butoanele: îi spunem doar ce și când (o dată pe schimbare).
+let tvPromptSent = '';
+function pushTvPrompt() {
+  const s = cur.session;
+  if (!s || s.closed || typeof s.prompt !== 'function') { tvPromptSent = ''; return; }
+  const it = introNow();
+  const next = nextPromptView();
+  const file = cur.info && cur.info.file;
+  const nextQ = queue[cur.index + 1];
+  const nextInfo = next && nextQ ? tvHeading(nextQ.file) : null;
+  const nextCode = nextQ && library.entry(nextQ.file).code;
+  const credits = file && creditsFor(file);
+  const want = {
+    intro: it ? { label: tr("Sari peste intro"), to: it.end } : null,
+    next: next ? {
+      label: next.label, seconds: next.seconds, cancel: tr("Rămân aici"), play: tr("Redă acum"),
+      heading: nextCode ? tr("Urmează · {}", nextCode) : tr("Urmează"),
+      title: nextInfo ? nextInfo.subheading.replace(/^S\d+E\d+ · /, '') : '',
+    } : null,
+    // pe bară: unde sunt intro-ul și genericul; butoanele ⏮ ⏭ doar când există episodul
+    marks: { intro: file ? introFor(file) : null, credits: credits ? credits.start : null },
+    nav: { prev: cur.index > 0, next: cur.index + 1 < queue.length },
+  };
+  const key = JSON.stringify(want);
+  if (key === tvPromptSent) return;
+  tvPromptSent = key;
+  s.prompt(want).catch(() => { tvPromptSent = ''; });
+}
+// apăsat pe telecomanda televizorului
+function tvButtonRequest(r) {
+  if (r === 'prev') control('prev').catch((e) => log(e.message));
+  else if (r === 'next') (cur.nextPrompt ? nextEpisodeNow() : control('next').catch((e) => log(e.message)));
+  else if (r === 'nextCancel') cancelNextPrompt();
+}
 
 async function introPrint(file) {
   if (!introPrints.has(file)) {

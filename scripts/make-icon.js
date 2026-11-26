@@ -1,49 +1,53 @@
-// Iconița folosește portretul decupat de pe coperta cărții Trully.
-// Ilustrația de bun venit folosește fotografia originală cu acvariul.
+// Iconița: Yorkie-ul pe pătratul verde-albastru (build/icon-yorkie.webp, colțuri rotunjite, transparente).
+// Unde sistemul taie altfel (cerc, dreptunghi, Android TV vechi), chipul stă în centru, mai mic,
+// iar restul se umple cu aceeași culoare de fundal. Ilustrația de bun venit folosește fotografia cu acvariul.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const zlib = require('zlib');
 
 const root = path.join(__dirname, '..');
-const FF = require('ffmpeg-static');
+const FF = fs.existsSync(path.join(root, 'vendor', 'ffmpeg', 'ffmpeg.exe')) ? path.join(root, 'vendor', 'ffmpeg', 'ffmpeg.exe') : require('ffmpeg-static');
 const SRC = path.join(root, 'build', 'icon-source.webp');
-const PORTRAIT = path.join(root, 'build', 'icon-book-portrait.webp');
+const YORKIE = path.join(root, 'build', 'icon-yorkie.webp');
+const BG = '0x014F55'; // fundalul iconiței
+const APK = path.join(root, '..', 'TrullyAPK', 'app', 'src', 'main', 'res');
+// chipul singur: fundalul verde-albastru devine transparent, ca marginea vechiului pătrat să nu se vadă
+// (colțurile transparente se umplu întâi cu fundalul, altfel colorkey le face negre)
+const FACE = `[1:v]format=rgba[src];color=c=${BG}:s=1254x1254:d=0.04,format=rgba[cbg];[cbg][src]overlay=0:0,format=rgba,colorkey=${BG}:0.12:0.08`;
 
-// ---------- PNG RGBA ----------
-const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
-const crc = (buf) => { let c = 0xffffffff; for (const v of buf) c = crcTable[(c ^ v) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
-const chunk = (type, data) => {
-  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
-  const td = Buffer.concat([Buffer.from(type), data]);
-  const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
-  return Buffer.concat([len, td, c]);
-};
-function png(rgba, S) {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(S, 0); ihdr.writeUInt32BE(S, 4); ihdr[8] = 8; ihdr[9] = 6;
-  const raw = Buffer.alloc((S * 4 + 1) * S);
-  for (let y = 0; y < S; y++) rgba.copy(raw, y * (S * 4 + 1) + 1, y * S * 4, (y + 1) * S * 4);
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+const ff = (args, opts) => execFileSync(FF, ['-v', 'error', '-y', ...args], opts);
+const out = (p) => { fs.mkdirSync(path.dirname(p), { recursive: true }); return p; };
+
+// așa cum e: pătratul rotunjit, cu colțurile transparente (Windows, fereastra Trully)
+function rounded(size, file) {
+  ff(['-i', YORKIE, '-vf', `scale=${size}:${size}:flags=lanczos,format=rgba`, '-frames:v', '1', out(file)]);
 }
 
-// Portret pătrat cu colțuri rotunjite și margini netede.
-function icon(size, out) {
-  const rgba = execFileSync(FF, ['-v', 'error', '-i', PORTRAIT, '-vf',
-    `scale=${size}:${size}:flags=lanczos,format=rgba`,
-    '-frames:v', '1', '-f', 'rawvideo', '-'], { maxBuffer: 64 << 20 });
-  const r = size * 0.22, ss = 4;
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    let cov = 0;
-    for (let sy = 0; sy < ss; sy++) for (let sx = 0; sx < ss; sx++) {
-      const fx = x + (sx + 0.5) / ss, fy = y + (sy + 0.5) / ss;
-      const cx = Math.min(Math.max(fx, r), size - r), cy = Math.min(Math.max(fy, r), size - r);
-      if ((fx - cx) ** 2 + (fy - cy) ** 2 <= r * r) cov++;
-    }
-    rgba[(y * size + x) * 4 + 3] = Math.round((cov / (ss * ss)) * 255);
-  }
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, png(rgba, size));
+// pătrat plin, fără transparență: chipul la scale din latură, în centru, restul în culoarea fundalului
+function filled(size, scale, file) {
+  const inner = Math.round(size * scale);
+  ff(['-f', 'lavfi', '-i', `color=c=${BG}:s=${size}x${size}:d=0.04`, '-i', YORKIE, '-filter_complex',
+    `${FACE},scale=${inner}:${inner}:flags=lanczos[f];[0:v][f]overlay=(W-w)/2:(H-h)/2,format=rgb24`,
+    '-frames:v', '1', out(file)]);
+}
+
+// Android (adaptive icon): planul din față e transparent, cu iconița plină în zona sigură (66% din 108 dp);
+// sistemul pune dedesubt fundalul de aceeași culoare și taie forma pe care o vrea (cerc, pătrat, picătură)
+function adaptiveForeground(size, file) {
+  const inner = Math.round(size * 0.62);
+  ff(['-f', 'lavfi', '-i', `color=c=black@0:s=${size}x${size}:d=0.04,format=rgba`, '-i', YORKIE,
+    '-filter_complex', `${FACE},scale=${inner}:${inner}:flags=lanczos[f];[0:v][f]overlay=(W-w)/2:(H-h)/2,format=rgba`,
+    '-frames:v', '1', out(file)]);
+}
+
+// bannerul Android TV (16:9): fundal plin, chipul în stânga și numele în dreapta
+function banner(w, h, file) {
+  const face = Math.round(h * 0.8);
+  const font = 'segoeuib.ttf'; // din C:/Windows/Fonts (ffmpeg rulează acolo, ca drumul să nu aibă „:”)
+  ff(['-f', 'lavfi', '-i', `color=c=${BG}:s=${w}x${h}:d=0.04`, '-i', YORKIE, '-filter_complex',
+    `${FACE},scale=${face}:${face}:flags=lanczos[f];[0:v][f]overlay=${Math.round(h * 0.08)}:(H-h)/2,` +
+    `drawtext=fontfile=${font}:text=Trully:fontcolor=0xF8DDB0:fontsize=${Math.round(h * 0.27)}:x=${Math.round(h * 0.08 + face + h * 0.05)}:y=(h-text_h)/2-${Math.round(h * 0.03)},format=rgb24`,
+    '-frames:v', '1', out(file)], { cwd: 'C:/Windows/Fonts' });
 }
 
 // Scena: acvariul (stânga sus, ~0..495 × 0..470 în poza de 1600×900) devine un televizor pe același dulap.
@@ -64,7 +68,21 @@ function tvScene(out) {
     '-map', '[o]', '-frames:v', '1', '-q:v', '3', out]);
 }
 
-icon(512, path.join(root, 'build', 'icon.png'));
-icon(256, path.join(root, 'src', 'renderer', 'icon.png'));
+// Windows (installer, scurtătură, bara de activități) și fereastra Trully
+rounded(512, path.join(root, 'build', 'icon.png'));
+rounded(256, path.join(root, 'src', 'renderer', 'icon.png'));
+// telecomanda de pe telefon (iOS / Android taie singure colțurile; „maskable” cere chipul în cercul de 80%)
+filled(192, 0.8, path.join(root, 'src', 'remote', 'icon-192.png'));
+filled(512, 0.8, path.join(root, 'src', 'remote', 'icon-512.png'));
+// aplicația de pe televizor, dacă proiectul e alături
+if (fs.existsSync(APK)) {
+  filled(96, 0.88, path.join(APK, 'mipmap-xhdpi', 'ic_launcher.png'));
+  filled(144, 0.88, path.join(APK, 'mipmap-xxhdpi', 'ic_launcher.png'));
+  filled(192, 0.88, path.join(APK, 'mipmap-xxxhdpi', 'ic_launcher.png'));
+  adaptiveForeground(216, path.join(APK, 'mipmap-xhdpi', 'ic_launcher_foreground.png'));
+  adaptiveForeground(432, path.join(APK, 'mipmap-xxxhdpi', 'ic_launcher_foreground.png'));
+  banner(320, 180, path.join(APK, 'drawable', 'banner.png'));
+  banner(640, 360, path.join(APK, 'drawable-xhdpi', 'banner.png'));
+}
 tvScene(path.join(root, 'src', 'renderer', 'art', 'tv-scene.jpg'));
 console.log('iconița și scena gata');

@@ -2,8 +2,19 @@
 :root {
   --ground: #0B0B0F; --raised: #131217; --surface: #17161D; --surface-2: #201E27; --line: #2A2731;
   --text: #EDE9E3; --text-2: #B9B2A8; --text-3: #8A847C; --amber: #F2A65A; --amber-ink: #1B1209; --err: #FF7A6B;
+  --amber-hover: #F6B675; --accent-rgb: 242 166 90; --text-rgb: 237 233 227; --ground-rgb: 11 11 15;
   color-scheme: dark;
 }
+/* tema aleasă în Trully pe calculator (doar culorile; scrisul rămâne al telefonului) */
+html[data-theme="neon"] { --ground: #0D0620; --raised: #14092E; --surface: #1E1040; --surface-2: #2A1858; --line: #3A2670;
+  --text: #FFF1F8; --text-2: #C9B8E8; --text-3: #A595CC; --amber: #FF3EA5; --amber-ink: #1A0614; --amber-hover: #FF6CBB;
+  --accent-rgb: 255 62 165; --text-rgb: 255 241 248; --ground-rgb: 13 6 32; }
+html[data-theme="grid"] { --ground: #02060A; --raised: #06121A; --surface: #0A1A24; --surface-2: #0F2633; --line: #163D50;
+  --text: #E8FCFF; --text-2: #9CC2CE; --text-3: #6F95A2; --amber: #18E1FF; --amber-ink: #02060A; --amber-hover: #6FF0FF;
+  --accent-rgb: 24 225 255; --text-rgb: 232 252 255; --ground-rgb: 2 6 10; }
+html[data-theme="galaxy"] { --ground: #05040C; --raised: #0B0A18; --surface: #12102A; --surface-2: #1B1838; --line: #2A2650;
+  --text: #F4E6C0; --text-2: #BDB8D4; --text-3: #918EAE; --amber: #E8C15A; --amber-ink: #1A1406; --amber-hover: #F4D98A;
+  --accent-rgb: 232 193 90; --text-rgb: 244 230 192; --ground-rgb: 5 4 12; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior-y: none; }
 html, body { margin: 0; background: var(--ground); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -54,6 +65,10 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px;
 .pill.on { border-color: var(--amber); color: var(--amber); }
 .stop { width: 100%; margin-top: 16px; color: var(--text-2); }
 .intro { width: 100%; height: 54px; border-radius: 14px; border: 0; background: var(--text); color: var(--ground); font-weight: 700; font-size: 16px; margin-top: 8px; }
+.next-row { display: flex; gap: 8px; margin-top: 8px; }
+.next-row[hidden] { display: none; }
+.next-row .intro.next { flex: 1; margin-top: 0; --p: 0%; background: linear-gradient(90deg, var(--amber-hover) var(--p), var(--amber) var(--p)); color: var(--amber-ink); font-variant-numeric: tabular-nums; }
+.next-cancel { height: 54px; padding: 0 16px; border-radius: 14px; border: 1px solid rgb(var(--text-rgb) / .2); background: transparent; color: inherit; font-weight: 600; font-size: 15px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field span { font-size: 12.5px; color: var(--text-2); font-weight: 600; }
 .field.gap { margin-top: 14px; }
@@ -67,7 +82,7 @@ select { height: 50px; border-radius: 14px; border: 1px solid var(--line); backg
 .cont small { color: var(--text-3); }
 .err { margin: 0 20px 20px; padding: 12px 14px; border-radius: 12px; background: rgb(255 122 107 / .12); color: var(--err); }
 /* file jos: Acum / Bibliotecă */
-.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 1fr 1fr; background: rgb(11 11 15 / .94); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); backdrop-filter: blur(12px); z-index: 5; }
+.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr 1fr 1fr; background: rgb(var(--ground-rgb) / .94); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); backdrop-filter: blur(12px); z-index: 5; }
 .tab { height: 58px; border: 0; background: none; color: var(--text-3); font-weight: 650; font-size: 14px; }
 .tab.on { color: var(--amber); }
 body { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
@@ -112,7 +127,7 @@ body { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
 .ep-wrap { display: flex; gap: 6px; align-items: stretch; margin-bottom: 6px; }
 .ep-wrap .ep { margin-bottom: 0; flex: 1; min-width: 0; }
 .ep-dl { flex: none; width: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); color: var(--text-2); font-size: 18px; font-weight: 700; }
-.ep-dl.on { color: var(--amber); border-color: rgb(242 166 90 / .45); }
+.ep-dl.on { color: var(--amber); border-color: rgb(var(--accent-rgb) / .45); }
 .ep-dl:active { background: var(--surface-2); }
 .install { position: fixed; left: 12px; right: 12px; bottom: calc(70px + env(safe-area-inset-bottom)); max-width: 496px; margin: 0 auto; padding: 12px 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-start; box-shadow: 0 -10px 30px rgb(0 0 0 / .5); }
 .install p { margin: 0; flex: 1; font-size: 13.5px; color: var(--text-2); }

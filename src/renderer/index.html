@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*">
   <title>Trully</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="themes.css">
 </head>
 <body>
   <!-- Pictogramele: un singur set desenat, linie de 1.75 -->
@@ -216,6 +217,10 @@
       <div id="pvStage" class="pv-stage">
         <video id="pv" crossorigin="anonymous" playsinline></video>
         <button id="pvSkipIntro" class="btn pv-skip" hidden>Sari peste intro</button>
+        <div id="pvNext" class="pv-next" hidden>
+          <button class="btn ghost-on-media" id="pvNextCancel">Anulează</button>
+          <button class="btn next-btn" id="pvNextBtn"><svg class="ic"><use href="#i-next"/></svg><span></span></button>
+        </div>
         <div id="pvWait" class="pv-wait" hidden><span class="spinner"></span><span id="pvWaitText">Se încarcă…</span></div>
         <div class="pv-top">
           <button class="btn small ghost-on-media" id="pvBack"><svg class="ic"><use href="#i-chev-l"/></svg>Înapoi</button>
@@ -255,6 +260,10 @@
     </div>
     <div class="player-end">
       <button class="btn small primary" id="skipIntroBtn" hidden>Sari peste intro</button>
+      <span id="nextEp" class="next-ep" hidden>
+        <button class="btn small next-btn" id="nextEpBtn"><svg class="ic"><use href="#i-next"/></svg><span></span></button>
+        <button class="icon-btn" id="nextEpCancel" title="Rămân aici" aria-label="Rămân aici"><svg class="ic"><use href="#i-close"/></svg></button>
+      </span>
       <button class="btn small" id="quickStereoBtn" hidden>Pornește acum în stereo</button>
       <button class="icon-btn sleep-btn" id="sleepBtn" title="Temporizator de oprire" aria-label="Temporizator de oprire" aria-haspopup="true"><svg class="ic"><use href="#i-moon"/></svg><span id="sleepLeft"></span></button>
       <button class="icon-btn" id="avBtn" title="Sunet și subtitrare" aria-label="Sunet și subtitrare" aria-haspopup="true"><svg class="ic"><use href="#i-cc"/></svg></button>
@@ -289,10 +298,36 @@
     <div class="sheet-head"><h2>Setări</h2><button class="icon-btn" id="settingsClose" aria-label="Închide setările"><svg class="ic"><use href="#i-close"/></svg></button></div>
     <div class="sheet-body">
       <section>
+        <h3>Aspect</h3>
+        <div class="theme-grid" id="sTheme" role="group" aria-label="Tema">
+          <button type="button" class="theme-card tc-classic" data-theme="classic" aria-pressed="false">
+            <span class="tc-art" aria-hidden="true"><span class="tc-title">Trully</span><span class="tc-dots"><i style="background:#F2A65A"></i><i style="background:#EDE9E3"></i></span></span>
+            <span class="tc-name">Clasic<small>Camera întunecată, chihlimbar</small></span>
+          </button>
+          <button type="button" class="theme-card tc-neon" data-theme="neon" aria-pressed="false">
+            <span class="tc-art" aria-hidden="true"><span class="tc-title">Trully</span><span class="tc-dots"><i style="background:#FF3EA5"></i><i style="background:#2DE2E6"></i></span></span>
+            <span class="tc-name">Neon '86<small>Noapte pe plajă, roz și cyan</small></span>
+          </button>
+          <button type="button" class="theme-card tc-grid" data-theme="grid" aria-pressed="false">
+            <span class="tc-art" aria-hidden="true"><span class="tc-title">TRULLY</span><span class="tc-dots"><i style="background:#18E1FF"></i><i style="background:#FF8A1F"></i></span></span>
+            <span class="tc-name">Grilă<small>Linii de lumină pe negru</small></span>
+          </button>
+          <button type="button" class="theme-card tc-galaxy" data-theme="galaxy" aria-pressed="false">
+            <span class="tc-art" aria-hidden="true"><span class="tc-title">Trully</span><span class="tc-dots"><i style="background:#E8C15A"></i><i style="background:#9CC9FF"></i></span></span>
+            <span class="tc-name">Galaxie<small>Spațiu adânc, stele, auriu</small></span>
+          </button>
+        </div>
+        <p class="hint">Tema e pentru Trully de pe acest calculator și pentru telecomanda de pe telefon. Fiecare televizor își alege tema lui, din aplicația Trully de pe el.</p>
+      </section>
+      <section>
         <label class="field"><span>Limbă / Language</span>
           <select id="sLanguage">
             <option value="ro">Română</option>
             <option value="en">English</option>
+            <option value="fr">Français</option>
+            <option value="it">Italiano</option>
+            <option value="es">Español</option>
+            <option value="ja">日本語</option>
           </select>
         </label>
       </section>
@@ -468,6 +503,10 @@
   <div id="dropOverlay" class="drop-overlay" hidden><div><svg class="ic xl"><use href="#i-plus"/></svg><p>Lasă aici ca să adaugi în bibliotecă</p></div></div>
   <div id="toast" class="toast" role="status" hidden></div>
 
+  <script src="locales/fr.js"></script>
+  <script src="locales/it.js"></script>
+  <script src="locales/es.js"></script>
+  <script src="locales/ja.js"></script>
   <script src="i18n.js"></script>
   <script src="../../node_modules/hls.js/dist/hls.min.js"></script>
   <script src="app.js"></script>

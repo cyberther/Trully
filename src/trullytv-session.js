@@ -49,6 +49,7 @@ class TrullyTvSession extends EventEmitter {
       playerState: st.playerState, currentTime: st.currentTime || 0, idleReason: st.idleReason || undefined,
       volume: st.volume, activeTrackIds: this.activeTrackIds,
       media: st.duration ? { duration: st.duration } : undefined, audioFormat: st.audioFormat,
+      request: st.request || undefined, // un buton apăsat pe telecomanda televizorului („Episodul următor”)
     };
     return this.last;
   }
@@ -66,6 +67,7 @@ class TrullyTvSession extends EventEmitter {
       autoplay: opts.autoplay !== false,
       style: this.getStyle(),
       audioIndex: t.audioIndex ?? -1,
+      heading: t.heading || '', subheading: t.subheading || '', // ce scrie sus pe ecranul televizorului
       externalSubs: (media.tracks || []).map((x) => ({ id: String(x.trackId), url: x.trackContentId, mime: 'text/vtt', label: x.name, lang: x.language || '' })),
       subtitle: ext ? { kind: 'external', id: String(ext) }
         : t.embeddedSubtitle != null ? { kind: 'embedded', index: t.embeddedSubtitle } : { kind: 'none' },
@@ -98,6 +100,9 @@ class TrullyTvSession extends EventEmitter {
     await this._cmd('style', this.getStyle());
     return this._cmd('subtitle', value);
   }
+
+  // butoanele de pe ecranul televizorului: { intro: { label, to }, next: { label, seconds, cancel } }
+  prompt(value) { return this._cmd('prompt', value); }
 
   async setVolume(level) { const st = await this._cmd('volume', Math.max(0, Math.min(1, level))); return st.volume; }
   async setMuted(muted) { const st = await this._cmd('mute', !!muted); return st.volume; }

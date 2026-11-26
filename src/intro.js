@@ -11,6 +11,7 @@ const BANDS = 12;            // benzi logaritmice între ~100 Hz și ~3,5 kHz �
 const SECONDS = 420;         // căutăm în primele 7 minute
 const MIN_INTRO = 15;        // secunde: mai scurt nu e intro
 const MAX_INTRO = 150;
+const MIN_CREDITS = 20;      // secunde: genericul de final are măcar atât
 const FRAME_S = HOP / RATE;
 const WINDOW = 62;           // cadre (~2 s) pe care măsurăm cât de des se potrivesc
 const DENSITY = 0.3;         // la întâmplare ~11% (3 biți din 11); același sunet trece de 50%
@@ -102,7 +103,7 @@ const popcount = (x) => { let c = 0; while (x) { x &= x - 1; c++; } return c; };
 // Cea mai lungă zonă comună: votăm decalajul din potrivirile exacte, apoi, pe fiecare decalaj bun,
 // marcăm cadrele asemănătoare (cel mult 3 biți diferiți) și păstrăm zona în care, pe ferestre de ~2 s,
 // cel puțin DENSITY din cadre se potrivesc.
-function commonSegment(a, b) {
+function commonSegment(a, b, { min = MIN_INTRO, max = MAX_INTRO } = {}) {
   const index = new Map();
   for (let j = 0; j < b.length; j++) {
     if (b[j] < 0) continue;
@@ -148,11 +149,62 @@ function commonSegment(a, b) {
   }
   if (!best) return null;
   const len = (best.a1 - best.a0) * FRAME_S;
-  if (len < MIN_INTRO || len > MAX_INTRO) return null;
+  if (len < min || len > max) return null;
   return {
     a: { start: +(best.a0 * FRAME_S).toFixed(1), end: +(best.a1 * FRAME_S).toFixed(1) },
     b: { start: +(best.b0 * FRAME_S).toFixed(1), end: +(best.b1 * FRAME_S).toFixed(1) },
   };
 }
 
-module.exports = { decode, fingerprint, commonSegment, SECONDS };
+// Genericul de final: melodia diferă des de la un episod la altul, deci îl căutăm după imagine: luminozitatea medie a ultimelor minute, un cadru la 2 s.
+// Genericul e text pe fundal negru: luminozitate aproape de negru (16), câteva zeci de secunde la rând.
+const SCAN = 360;
+function brightness(ffmpeg, input, signal) {
+  return new Promise((resolve, reject) => {
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-sseof', String(-SCAN), '-i', input, '-an', '-sn', '-dn',
+      '-vf', 'fps=0.5,scale=96:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'];
+    const proc = spawn(ffmpeg, args, { windowsHide: true });
+    let out = '';
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.once('error', reject);
+    const abort = () => proc.kill('SIGKILL');
+    signal?.addEventListener('abort', abort, { once: true });
+    proc.on('close', (code) => {
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) return reject(signal.reason);
+      const samples = [];
+      let t = null;
+      for (const line of out.split(/\r?\n/)) {
+        const m = /pts_time:([\d.]+)/.exec(line);
+        if (m) t = +m[1];
+        const y = /YAVG=([\d.]+)/.exec(line);
+        if (y && t != null) { samples.push({ t, y: +y[1] }); t = null; }
+      }
+      if (!samples.length) return reject(new Error('ffmpeg ' + code));
+      resolve(samples);
+    });
+  });
+}
+
+// începutul genericului (secunde de la începutul zonei citite), sau null.
+// Zona întunecată cea mai lungă care ține până aproape de final (logoul studioului de la sfârșit e permis).
+function creditsFromBrightness(samples, span) {
+  const dark = samples.map((s) => s.y <= 24);
+  let best = null;
+  // capătul zonei: orice cadru întunecat din ultimele 45 s (după el poate veni logoul studioului, luminos)
+  for (let e = dark.length - 1; e >= 0 && span - samples[e].t <= 45; e--) {
+    if (!dark[e]) continue;
+    // înapoi cât timp, de la i la capăt, cel puțin 85% din cadre sunt întunecate
+    let darkCount = 0, start = -1;
+    for (let i = e; i >= 0; i--) {
+      if (dark[i]) darkCount++;
+      const ratio = darkCount / (e - i + 1);
+      if (dark[i] && ratio >= 0.85) start = i;
+      else if (e - i >= 5 && ratio < 0.6) break;
+    }
+    if (start >= 0 && samples[e].t - samples[start].t >= MIN_CREDITS && (best == null || start < best)) best = start;
+  }
+  return best == null ? null : samples[best].t;
+}
+
+module.exports = { decode, fingerprint, commonSegment, brightness, creditsFromBrightness, SCAN, SECONDS };

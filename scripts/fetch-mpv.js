@@ -8,9 +8,7 @@ const crypto = require('crypto');
 const os = require('os');
 const { execFileSync } = require('child_process');
 
-const VERSION = '20261111-git-bcde6b93cc';
-const URL = `https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-x86_64-${VERSION}.7z`;
-const SHA256 = 'f259b5fd4b5c395617c948a4fadcdf55bba1c5282fb7c13e88626b3f71072baf';
+const { VERSION, URL, SHA256, LICENSE, KEEP } = require('../src/mpv-release');
 
 const out = path.join(__dirname, '..', 'vendor', 'mpv');
 const stamp = path.join(out, 'VERSION');
@@ -37,19 +35,13 @@ const stamp = path.join(out, 'VERSION');
     fs.mkdirSync(out, { recursive: true });
     // doar playerul și licențele; fără installerul de asocieri de fișiere și fără actualizatorul lui
     for (const name of fs.readdirSync(x)) {
-      if (/^(mpv\.exe|mpv\.com|.*\.dll|licen[cs]e.*|copying.*)$/i.test(name)) fs.copyFileSync(path.join(x, name), path.join(out, name));
+      if (KEEP.test(name)) fs.copyFileSync(path.join(x, name), path.join(out, name));
     }
     const doc = path.join(x, 'doc');
     if (fs.existsSync(doc)) for (const name of fs.readdirSync(doc)) if (/licen|copying/i.test(name)) fs.copyFileSync(path.join(doc, name), path.join(out, name));
     if (!fs.existsSync(path.join(out, 'mpv.exe'))) throw new Error('mpv.exe lipsește din arhivă');
     // arhiva nu are textul licenței: notăm licența și unde e codul sursă
-    fs.writeFileSync(path.join(out, 'LICENSE.txt'), [
-      'mpv media player, build ' + VERSION + ' (shinchiro/mpv-winbuild-cmake)',
-      'Licensed under the GNU General Public License, version 2 or later (GPL-2.0-or-later).',
-      'Full license text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html',
-      'Source code: https://github.com/mpv-player/mpv and https://github.com/shinchiro/mpv-winbuild-cmake',
-      '',
-    ].join('\n'));
+    fs.writeFileSync(path.join(out, 'LICENSE.txt'), LICENSE);
     fs.writeFileSync(stamp, VERSION + '\n');
     console.log(`mpv ${VERSION} pus în vendor/mpv (SHA-256 verificat)`);
   } finally {

@@ -8,8 +8,12 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 
+// mpv nu vine cu installerul: îl descarcă Trully la prima folosire, în folderul lui de date (setMpvDir).
+// Instalările vechi îl au în resources/mpv; copia de dezvoltare, în vendor/mpv.
+let mpvDir = null;
+function setMpvDir(dir) { mpvDir = dir; }
 function mpvBinary() {
-  const dirs = [process.resourcesPath && path.join(process.resourcesPath, 'mpv'), path.join(__dirname, '..', 'vendor', 'mpv')];
+  const dirs = [mpvDir, process.resourcesPath && path.join(process.resourcesPath, 'mpv'), path.join(__dirname, '..', 'vendor', 'mpv')];
   for (const dir of dirs.filter(Boolean)) {
     const p = path.join(dir, 'mpv.exe');
     if (fs.existsSync(p)) return p;
@@ -267,4 +271,48 @@ class MpvSession extends EventEmitter {
   }
 }
 
-module.exports = { MpvSession, mpvBinary, audioDevices };
+// Descarcă mpv (versiunea fixă din mpv-release.js), verifică SHA-256 și îl pune în mpvDir.
+// onProgress(fracție 0..1). Doar după ce utilizatorul a acceptat descărcarea.
+async function installMpv(onProgress = () => {}) {
+  const rel = require('./mpv-release');
+  if (!mpvDir) throw new Error('mpvDir lipsește');
+  const os = require('os');
+  const crypto = require('crypto');
+  const { execFile } = require('child_process');
+  const res = await fetch(rel.URL);
+  if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+  const total = Number(res.headers.get('content-length')) || rel.SIZE;
+  const chunks = [];
+  let got = 0;
+  for await (const c of res.body) {
+    chunks.push(c);
+    got += c.length;
+    onProgress(Math.min(0.95, got / total));
+  }
+  const buf = Buffer.concat(chunks);
+  const sum = crypto.createHash('sha256').update(buf).digest('hex');
+  if (sum !== rel.SHA256) throw new Error('amprenta SHA-256 nu se potrivește; arhiva nu e folosită');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-mpv-'));
+  try {
+    const archive = path.join(work, 'mpv.7z');
+    fs.writeFileSync(archive, buf);
+    const x = path.join(work, 'x');
+    const sevenZip = require('7zip-bin').path7za.replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+    await new Promise((resolve, reject) => execFile(sevenZip, ['x', '-y', '-o' + x, archive], { windowsHide: true }, (e) => (e ? reject(e) : resolve())));
+    const tmp = mpvDir + '.new';
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.mkdirSync(tmp, { recursive: true });
+    for (const name of fs.readdirSync(x)) if (rel.KEEP.test(name)) fs.copyFileSync(path.join(x, name), path.join(tmp, name));
+    if (!fs.existsSync(path.join(tmp, 'mpv.exe'))) throw new Error('mpv.exe lipsește din arhivă');
+    fs.writeFileSync(path.join(tmp, 'LICENSE.txt'), rel.LICENSE);
+    fs.writeFileSync(path.join(tmp, 'VERSION'), rel.VERSION + '\n');
+    fs.rmSync(mpvDir, { recursive: true, force: true });
+    fs.renameSync(tmp, mpvDir);
+    onProgress(1);
+    return path.join(mpvDir, 'mpv.exe');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+module.exports = { MpvSession, mpvBinary, audioDevices, setMpvDir, installMpv };

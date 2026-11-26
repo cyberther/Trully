@@ -1,7 +1,7 @@
 {
   "name": "trully",
   "productName": "Trully",
-  "version": "0.18.3",
+  "version": "0.21.2",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Trully",
@@ -20,7 +20,8 @@
     "node-forge": "^1.4.4",
     "qrcode-generator": "^2.0.4",
     "tesseract.js": "^6.0.1",
-    "webtorrent": "^3.0.21"
+    "webtorrent": "^3.0.21",
+    "7zip-bin": "~5.2.0"
   },
   "devDependencies": {
     "@electron/fuses": "^2.1.3",
@@ -38,11 +39,31 @@
     "files": [
       "src/**/*",
       "!src/selftest.js",
-      "package.json"
+      "package.json",
+      "!**/*.map",
+      "!**/*.d.ts",
+      "!**/*.d.mts",
+      "!**/*.d.cts",
+      "!**/*.bare",
+      "!**/node_modules/hls.js/src/**",
+      "!**/node_modules/hls.js/dist/hls-demo.js",
+      "!**/node_modules/hls.js/dist/hls.js",
+      "!**/node_modules/hls.js/dist/hls.mjs",
+      "!**/node_modules/hls.js/dist/hls.min.mjs",
+      "!**/node_modules/hls.js/dist/hls.light*",
+      "!**/node_modules/hls.js/dist/hls.worker.js",
+      "!**/node_modules/tesseract.js-core/*.wasm.js",
+      "!**/node_modules/tesseract.js-core/tesseract-core.{js,wasm}",
+      "!**/node_modules/tesseract.js-core/tesseract-core-simd.{js,wasm}",
+      "!**/node_modules/tesseract.js/dist/**",
+      "!**/node_modules/tesseract.js/docs/**",
+      "!**/node_modules/7zip-bin/{linux,mac}/**",
+      "!**/node_modules/7zip-bin/win/{arm64,ia32}/**"
     ],
     "asarUnpack": [
       "node_modules/tesseract.js/**",
-      "node_modules/tesseract.js-core/**"
+      "node_modules/tesseract.js-core/**",
+      "node_modules/7zip-bin/win/x64/**"
     ],
     "win": {
       "target": "nsis",
@@ -58,7 +79,11 @@
       "include": "build/installer.nsh",
       "installerLanguages": [
         "ro_RO",
-        "en_US"
+        "en_US",
+        "fr_FR",
+        "it_IT",
+        "es_ES",
+        "ja_JP"
       ],
       "language": "1048",
       "multiLanguageInstaller": true,
@@ -75,19 +100,13 @@
           "LICENSE.txt",
           "VERSION"
         ]
-      },
-      {
-        "from": "vendor/mpv",
-        "to": "mpv",
-        "filter": [
-          "mpv.exe",
-          "*.dll",
-          "LICENSE.txt",
-          "VERSION"
-        ]
       }
     ],
-    "afterPack": "scripts/after-pack.js"
+    "afterPack": "scripts/after-pack.js",
+    "electronLanguages": [
+      "ro",
+      "en-US"
+    ]
   },
   "allowScripts": {
     "electron@33.4.11": true,

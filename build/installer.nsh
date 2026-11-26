@@ -10,21 +10,53 @@
 
 LangString TrullyMagnetTitle 1048 "Linkuri magnet"
 LangString TrullyMagnetTitle 1033 "Magnet links"
+LangString TrullyMagnetTitle 1036 "Liens magnet"
+LangString TrullyMagnetTitle 1040 "Link magnet"
+LangString TrullyMagnetTitle 3082 "Enlaces magnet"
+LangString TrullyMagnetTitle 1041 "マグネットリンク"
 LangString TrullyMagnetSub 1048 "Ce deschide un link magnet din browser."
 LangString TrullyMagnetSub 1033 "What opens a magnet link from your browser."
+LangString TrullyMagnetSub 1036 "Ce qui ouvre un lien magnet depuis le navigateur."
+LangString TrullyMagnetSub 1040 "Cosa apre un link magnet dal browser."
+LangString TrullyMagnetSub 3082 "Qué abre un enlace magnet desde el navegador."
+LangString TrullyMagnetSub 1041 "ブラウザーのマグネットリンクを開くアプリ。"
 LangString TrullyMagnetText 1048 "Deschide linkurile magnet cu Trully"
 LangString TrullyMagnetText 1033 "Open magnet links with Trully"
+LangString TrullyMagnetText 1036 "Ouvrir les liens magnet avec Trully"
+LangString TrullyMagnetText 1040 "Apri i link magnet con Trully"
+LangString TrullyMagnetText 3082 "Abrir los enlaces magnet con Trully"
+LangString TrullyMagnetText 1041 "マグネットリンクを Trully で開く"
 LangString TrullyMagnetHint 1048 "Un clic pe un link magnet în browser deschide torrentul direct în Trully. Se poate schimba oricând din Trully, la Setări → Torrente."
 LangString TrullyMagnetHint 1033 "Clicking a magnet link in your browser opens the torrent straight in Trully. You can change this any time in Trully, under Settings → Torrents."
+LangString TrullyMagnetHint 1036 "Un clic sur un lien magnet dans le navigateur ouvre le torrent directement dans Trully. Modifiable à tout moment dans Trully, sous Réglages → Torrents."
+LangString TrullyMagnetHint 1040 "Un clic su un link magnet nel browser apre il torrent direttamente in Trully. Si può cambiare in qualsiasi momento in Trully, in Impostazioni → Torrent."
+LangString TrullyMagnetHint 3082 "Un clic en un enlace magnet en el navegador abre el torrent directamente en Trully. Se puede cambiar en cualquier momento en Trully, en Ajustes → Torrents."
+LangString TrullyMagnetHint 1041 "ブラウザーでマグネットリンクをクリックすると、トレントが Trully で直接開きます。Trully の 設定 → トレント でいつでも変更できます。"
 
 LangString TrullyFinishTitle 1048 "Trully e instalat"
 LangString TrullyFinishTitle 1033 "Trully is installed"
+LangString TrullyFinishTitle 1036 "Trully est installé"
+LangString TrullyFinishTitle 1040 "Trully è installato"
+LangString TrullyFinishTitle 3082 "Trully está instalado"
+LangString TrullyFinishTitle 1041 "Trully をインストールしました"
 LangString TrullyFinishText 1048 "Poți trimite acum filmele de pe calculator pe televizor.$\r$\n$\r$\nDacă Windows cere acces la rețea, alege Rețele private ca televizorul să poată citi filmul."
 LangString TrullyFinishText 1033 "You can now cast movies from your PC to your TV.$\r$\n$\r$\nIf Windows asks for network access, allow Private networks so your TV can access the movie."
+LangString TrullyFinishText 1036 "Tu peux maintenant envoyer les films de l'ordinateur vers le téléviseur.$\r$\n$\r$\nSi Windows demande l'accès au réseau, choisis Réseaux privés pour que le téléviseur puisse lire le film."
+LangString TrullyFinishText 1040 "Ora puoi inviare i film dal computer al televisore.$\r$\n$\r$\nSe Windows chiede l'accesso alla rete, scegli Reti private perché il televisore possa leggere il film."
+LangString TrullyFinishText 3082 "Ya puedes enviar las películas del ordenador al televisor.$\r$\n$\r$\nSi Windows pide acceso a la red, elige Redes privadas para que el televisor pueda leer la película."
+LangString TrullyFinishText 1041 "パソコンの映画をテレビに送れるようになりました。$\r$\n$\r$\nWindows がネットワークへのアクセスを確認したら、テレビが映画を読み込めるよう「プライベート ネットワーク」を選んでください。"
 LangString TrullyDesktopText 1048 "Pune o iconiță pe Desktop"
 LangString TrullyDesktopText 1033 "Create a desktop shortcut"
+LangString TrullyDesktopText 1036 "Créer une icône sur le bureau"
+LangString TrullyDesktopText 1040 "Crea un collegamento sul desktop"
+LangString TrullyDesktopText 3082 "Crear un acceso directo en el escritorio"
+LangString TrullyDesktopText 1041 "デスクトップにショートカットを作成"
 LangString TrullyStartText 1048 "Pornește Trully"
 LangString TrullyStartText 1033 "Launch Trully"
+LangString TrullyStartText 1036 "Lancer Trully"
+LangString TrullyStartText 1040 "Avvia Trully"
+LangString TrullyStartText 3082 "Iniciar Trully"
+LangString TrullyStartText 1041 "Trully を起動"
 
 !macro customFinishPage
   !define MUI_FINISHPAGE_TITLE "$(TrullyFinishTitle)"
@@ -99,6 +131,16 @@ FunctionEnd
   ${IfNot} ${Errors}
     ${If} $LANGUAGE == 1033
       FileWrite $0 "en"
+    ${ElseIf} $LANGUAGE == 1036
+      FileWrite $0 "fr"
+    ${ElseIf} $LANGUAGE == 1040
+      FileWrite $0 "it"
+    ${ElseIf} $LANGUAGE == 1034
+      FileWrite $0 "es"
+    ${ElseIf} $LANGUAGE == 3082
+      FileWrite $0 "es"
+    ${ElseIf} $LANGUAGE == 1041
+      FileWrite $0 "ja"
     ${Else}
       FileWrite $0 "ro"
     ${EndIf}

@@ -1,0 +1,100 @@
+/* Temele Trully. Clasic e style.css așa cum e; celelalte schimbă variabilele de culoare și fontul titlurilor,
+   plus câteva detalii proprii (logoul, strălucirea, fundalul). Fonturile sunt în fonts/ (licențele lângă ele). */
+
+@font-face { font-family: "Yellowtail"; src: url("fonts/Yellowtail-Regular.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "Kanit"; font-style: italic; font-weight: 600; src: url("fonts/Kanit-SemiBoldItalic.ttf") format("truetype"); }
+@font-face { font-family: "Kanit"; font-style: italic; font-weight: 800; src: url("fonts/Kanit-ExtraBoldItalic.ttf") format("truetype"); }
+@font-face { font-family: "Orbitron"; font-weight: 500; src: url("fonts/Orbitron-Medium.ttf") format("truetype"); }
+@font-face { font-family: "Orbitron"; font-weight: 700; src: url("fonts/Orbitron-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Orbitron"; font-weight: 800; src: url("fonts/Orbitron-ExtraBold.ttf") format("truetype"); }
+@font-face { font-family: "Cinzel"; font-weight: 600; src: url("fonts/Cinzel-SemiBold.ttf") format("truetype"); }
+@font-face { font-family: "Cinzel"; font-weight: 700; src: url("fonts/Cinzel-Bold.ttf") format("truetype"); }
+
+/* ---------- Neon '86: noapte pe plajă, roz și cyan ---------- */
+html[data-theme="neon"] {
+  --ground: #0D0620; --raised: #14092E; --surface: #1E1040; --surface-2: #2A1858;
+  --line: #3A2670; --line-2: #4A3388;
+  --text: #FFF1F8; --text-2: #C9B8E8; --text-3: #A595CC;
+  --amber: #FF3EA5; --amber-ink: #1A0614; --amber-hover: #FF6CBB; --blue: #2DE2E6;
+  --glow: 255 62 165; --accent-rgb: 255 62 165; --text-rgb: 255 241 248; --ground-rgb: 13 6 32; --panel-rgb: 20 9 46;
+  --font-display: "Kanit", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+}
+html[data-theme="neon"] :is(h1, h2, h3) { font-style: italic; font-weight: 800; letter-spacing: 0; }
+html[data-theme="neon"] .brand span { font-family: "Yellowtail", cursive; font-weight: 400; font-size: 30px; line-height: 1; color: var(--amber);
+  text-shadow: 0 0 10px rgb(var(--accent-rgb) / .8), 0 0 26px rgb(var(--accent-rgb) / .45); }
+html[data-theme="neon"] .hero h1 { background: linear-gradient(180deg, #FFE08A 0%, #FF9A3C 45%, #FF3EA5 100%); -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 14px rgb(var(--accent-rgb) / .45)); padding-right: .1em; }
+html[data-theme="neon"] .btn.primary { box-shadow: 0 0 20px rgb(var(--accent-rgb) / .55); }
+html[data-theme="neon"] .tab[aria-selected="true"] { background: rgb(45 226 230 / .12); color: var(--blue); box-shadow: inset 0 0 0 1px rgb(45 226 230 / .5); }
+html[data-theme="neon"] .hero-progress i, html[data-theme="neon"] .tile .progress i { background: linear-gradient(90deg, #FF9A3C, #FF3EA5); box-shadow: 0 0 10px #FF3EA5; }
+
+/* ---------- Grilă: linii de lumină pe negru ---------- */
+html[data-theme="grid"] {
+  --ground: #02060A; --raised: #06121A; --surface: #0A1A24; --surface-2: #0F2633;
+  --line: #163D50; --line-2: #1E5470;
+  --text: #E8FCFF; --text-2: #9CC2CE; --text-3: #6F95A2;
+  --amber: #18E1FF; --amber-ink: #02060A; --amber-hover: #6FF0FF; --blue: #FF8A1F;
+  --glow: 24 225 255; --accent-rgb: 24 225 255; --text-rgb: 232 252 255; --ground-rgb: 2 6 10; --panel-rgb: 6 18 26;
+  --r-lg: 8px; --r-md: 5px; --r-sm: 4px;
+  --font-display: "Orbitron", "Segoe UI", sans-serif;
+}
+html[data-theme="grid"] body {
+  background:
+    linear-gradient(rgb(24 225 255 / .035) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(90deg, rgb(24 225 255 / .035) 1px, transparent 1px) 0 0 / 48px 48px,
+    radial-gradient(900px 420px at 28% -8%, rgb(var(--glow) / .12), transparent 70%),
+    var(--ground);
+}
+html[data-theme="grid"] :is(h1, h2, h3) { font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+html[data-theme="grid"] .hero h1 { font-weight: 800; letter-spacing: .08em; text-shadow: 0 0 16px rgb(var(--accent-rgb) / .7); }
+html[data-theme="grid"] .brand span { font-family: "Orbitron", sans-serif; font-weight: 800; letter-spacing: .22em; text-transform: uppercase; font-size: 15px;
+  text-shadow: 0 0 10px rgb(var(--accent-rgb) / .9); }
+html[data-theme="grid"] :is(.btn, .tab, .tabs, .icon-btn, .seg, .seg-btn, .device-chip) { border-radius: 4px; }
+html[data-theme="grid"] .btn.primary { box-shadow: 0 0 16px rgb(var(--accent-rgb) / .6); }
+html[data-theme="grid"] .tab[aria-selected="true"] { background: transparent; color: var(--amber); box-shadow: inset 0 -2px 0 var(--amber); }
+
+/* ---------- Galaxie: spațiu adânc, stele, auriu ---------- */
+html[data-theme="galaxy"] {
+  --ground: #05040C; --raised: #0B0A18; --surface: #12102A; --surface-2: #1B1838;
+  --line: #2A2650; --line-2: #3A3568;
+  --text: #F4E6C0; --text-2: #BDB8D4; --text-3: #918EAE;
+  --amber: #E8C15A; --amber-ink: #1A1406; --amber-hover: #F4D98A; --blue: #9CC9FF;
+  --glow: 120 110 220; --accent-rgb: 232 193 90; --text-rgb: 244 230 192; --ground-rgb: 5 4 12; --panel-rgb: 11 10 24;
+  --font-display: "Cinzel", Georgia, serif;
+}
+html[data-theme="galaxy"] body {
+  background:
+    radial-gradient(1.5px 1.5px at 8% 12%, #fff 60%, transparent), radial-gradient(1px 1px at 22% 34%, #cfe3ff 60%, transparent),
+    radial-gradient(1px 1px at 37% 9%, #fff 60%, transparent), radial-gradient(1.5px 1.5px at 53% 26%, #fff 60%, transparent),
+    radial-gradient(1px 1px at 68% 15%, #fff4d6 60%, transparent), radial-gradient(1.5px 1.5px at 83% 8%, #fff 60%, transparent),
+    radial-gradient(1px 1px at 93% 31%, #cfe3ff 60%, transparent), radial-gradient(1px 1px at 76% 44%, #fff 60%, transparent),
+    radial-gradient(1px 1px at 13% 52%, #fff 60%, transparent), radial-gradient(1px 1px at 47% 61%, #fff 60%, transparent),
+    radial-gradient(1px 1px at 88% 72%, #fff4d6 60%, transparent), radial-gradient(1px 1px at 29% 84%, #fff 60%, transparent),
+    radial-gradient(ellipse 55% 40% at 80% 15%, rgb(80 70 160 / .35), transparent 70%),
+    var(--ground);
+  background-attachment: fixed;
+}
+html[data-theme="galaxy"] :is(h1, h2, h3) { font-weight: 700; letter-spacing: .04em; }
+html[data-theme="galaxy"] .hero h1 { letter-spacing: .06em; text-shadow: 0 0 22px rgb(var(--accent-rgb) / .35); }
+html[data-theme="galaxy"] .brand span { font-family: "Cinzel", serif; font-weight: 700; letter-spacing: .12em; font-size: 17px; color: var(--amber); }
+html[data-theme="galaxy"] .btn.primary { box-shadow: 0 0 22px rgb(var(--accent-rgb) / .4); }
+
+/* ---------- Setări → Aspect ---------- */
+.theme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.theme-card { padding: 0; border: 1.5px solid var(--line); border-radius: var(--r-md); background: transparent; color: inherit; text-align: left; overflow: hidden; display: flex; flex-direction: column; }
+.theme-card[aria-pressed="true"] { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.theme-card:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.theme-card .tc-art { height: 88px; padding: 12px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; position: relative; overflow: hidden; }
+.theme-card .tc-title { font-size: 20px; line-height: 1; }
+.theme-card .tc-dots { display: flex; gap: 6px; }
+.theme-card .tc-dots i { display: block; width: 14px; height: 14px; border-radius: 7px; }
+.theme-card .tc-name { padding: 8px 12px 10px; font-weight: 600; font-size: 13px; display: flex; flex-direction: column; gap: 1px; }
+.theme-card .tc-name small { font-weight: 400; color: var(--text-2); font-size: 12px; }
+.tc-classic .tc-art { background: #0B0B0F; }
+.tc-classic .tc-title { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 700; color: #EDE9E3; }
+.tc-neon .tc-art { background: #1E1040; }
+.tc-neon .tc-title { font-family: "Kanit", sans-serif; font-style: italic; font-weight: 800; background: linear-gradient(180deg, #FFE08A, #FF9A3C 45%, #FF3EA5); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.tc-grid .tc-art { background: #02060A linear-gradient(rgb(24 225 255 / .12) 1px, transparent 1px) 0 0 / 16px 16px; }
+.tc-grid .tc-title { font-family: "Orbitron", sans-serif; font-weight: 800; letter-spacing: .1em; color: #E8FCFF; text-shadow: 0 0 10px #18E1FF; }
+.tc-galaxy .tc-art { background: radial-gradient(1px 1px at 20% 30%, #fff 60%, transparent), radial-gradient(1px 1px at 70% 20%, #fff 60%, transparent), radial-gradient(1px 1px at 85% 60%, #cfe3ff 60%, transparent), radial-gradient(ellipse 70% 60% at 75% 25%, rgb(80 70 160 / .45), transparent 70%), #05040C; }
+.tc-galaxy .tc-title { font-family: "Cinzel", serif; font-weight: 700; letter-spacing: .06em; color: #F4E6C0; }

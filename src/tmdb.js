@@ -34,7 +34,7 @@ class Tmdb {
     }, 1000);
   }
 
-  lang() { return this.getLanguage() === 'en' ? 'en-US' : 'ro-RO'; }
+  lang() { return { en: 'en-US', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' }[this.getLanguage()] || 'ro-RO'; }
 
   async get(pathname, params = {}) {
     const key = (this.getKey() || '').trim();
