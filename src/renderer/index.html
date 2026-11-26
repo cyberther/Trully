@@ -155,15 +155,18 @@
 
     <!-- SERIAL -->
     <section id="view-series" class="view" hidden>
-      <div class="series-head">
-        <button class="icon-btn" id="seriesBack" aria-label="Înapoi"><svg class="ic"><use href="#i-chev-l"/></svg></button>
-        <div class="series-title">
+      <div class="t-hero" id="seriesHero">
+        <div class="t-hero-media"><img id="seriesBackdrop" alt=""></div>
+        <button class="icon-btn t-back" id="seriesBack" aria-label="Înapoi"><svg class="ic"><use href="#i-chev-l"/></svg></button>
+        <div class="t-hero-body">
           <h1 id="seriesTitle"></h1>
-          <p id="seriesSub" class="muted"></p>
-        </div>
-        <div class="row-actions">
-          <button class="btn" id="seriesMark"><svg class="ic"><use href="#i-check"/></svg><span>Marchează sezonul văzut</span></button>
-          <button class="btn primary" id="seriesPlay"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+          <p id="seriesFacts" class="t-facts"></p>
+          <p id="seriesOverview" class="t-overview"></p>
+          <p id="seriesSub" class="t-sub"></p>
+          <div class="row-actions">
+            <button class="btn primary" id="seriesPlay"><svg class="ic"><use href="#i-play"/></svg><span>Continuă</span></button>
+            <button class="btn" id="seriesMark"><svg class="ic"><use href="#i-check"/></svg><span>Marchează sezonul văzut</span></button>
+          </div>
         </div>
       </div>
       <div id="seasonTabs" class="seg seasons" role="tablist" aria-label="Sezon"></div>

@@ -565,10 +565,26 @@ function renderLibrary() {
 function renderSeries() {
   const s = state.library.series.find((x) => x.key === state.seriesKey);
   if (!s) { go('library'); return; }
-  $('seriesTitle').textContent = s.title;
-  // lumina camerei vine din episodul care urmează din serialul deschis
+  const m = s.meta;
+  $('seriesTitle').textContent = (m && m.title) || s.title;
+  // imaginea serialului (TMDB) sus, ca pe pagina unui torrent; ea luminează și camera
+  $('seriesHero').classList.toggle('has-art', !!(m && m.image));
+  const bd = $('seriesBackdrop');
+  if (m && m.image) {
+    if (bd.dataset.want === 'tmdb|' + m.image) { if (bd.classList.contains('ready')) glowFrom(bd); }
+    else loadTmdbImg(bd, m.image, null, glowFrom);
+  } else { bd.removeAttribute('src'); bd.dataset.want = ''; bd.classList.remove('ready'); }
+  const facts = $('seriesFacts');
+  facts.innerHTML = '';
+  if (m) {
+    const parts = [m.year, (m.genres || []).join(', ')].filter(Boolean).map(esc);
+    if (m.rating) parts.push(`<span class="star">★</span> ${esc(m.rating.toLocaleString(locale()))}`);
+    facts.innerHTML = parts.join('  ·  ');
+  }
+  $('seriesOverview').textContent = (m && m.overview) || '';
+  // fără imagine TMDB: lumina camerei vine din episodul care urmează
   const lightFrom = s.next || s.episodes[0];
-  if (renderSeries.lit !== lightFrom.file) {
+  if (!(m && m.image) && renderSeries.lit !== lightFrom.file) {
     renderSeries.lit = lightFrom.file;
     frameUrl(lightFrom.file, null, 480).then((url) => {
       if (!url) return;
