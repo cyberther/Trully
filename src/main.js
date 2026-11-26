@@ -1,5 +1,5 @@
 // Procesul principal Trully: leagă descoperirea, serverul media, transcodarea și controlul Cast.
-const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -16,10 +16,11 @@ const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
-const { Library, parse: parseName, code: epCode } = require('./library');
+const { Library, parse: parseName, code: epCode, isNetwork, hostOf, reachable } = require('./library');
 const { MpvSession, mpvBinary, audioDevices, setMpvDir, installMpv } = require('./mpv-session');
 const { TrullyTvSession, request: tvRequest } = require('./trullytv-session');
 const { Tmdb } = require('./tmdb');
+const { MediaServers, isRemote } = require('./mediaservers');
 const { LocalName, LOCAL_NAME } = require('./hostname');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
@@ -99,8 +100,45 @@ const log = (msg) => { console.log('[trully]', msg); send('log', String(msg)); }
 
 // ---------- Fereastra ----------
 
+let quitting = false; // Ieșire din meniul de lângă ceas (sau Windows se închide): atunci chiar ne oprim
+let tray = null;
+// pornit de Windows la logare: fără fereastră, doar lângă ceas
+let hiddenStart = process.argv.includes('--hidden');
+
+function showWindow() {
+  if (closing) return;
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function createTray() {
+  if (tray || process.platform !== 'win32') return;
+  const img = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip('Trully');
+  const menu = () => Menu.buildFromTemplate([
+    { label: tr("Deschide Trully"), click: showWindow },
+    { type: 'separator' },
+    { label: tr("Ieșire"), click: () => { quitting = true; if (win && !win.isDestroyed()) win.close(); else app.quit(); } },
+  ]);
+  tray.setContextMenu(menu());
+  tray.on('click', showWindow);
+  tray.on('double-click', showWindow);
+  tray.refreshMenu = () => tray.setContextMenu(menu());
+}
+
+// Pornire odată cu Windows (doar în aplicația instalată), fără fereastră
+function applyOpenAtLogin() {
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  try { app.setLoginItemSettings({ openAtLogin: !!store.settings.openAtLogin, args: ['--hidden'] }); }
+  catch (e) { log('login: ' + e.message); }
+}
+
 function createWindow() {
   win = new BrowserWindow({
+    show: !hiddenStart,
     width: 1280, height: 820, minWidth: 940, minHeight: 620,
     backgroundColor: '#0B0B0F', title: 'Trully', autoHideMenuBar: true,
     // bară de titlu proprie; butoanele de fereastră rămân cele native ale Windows
@@ -110,6 +148,20 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.once('closed', () => { win = null; closing = true; });
+  hiddenStart = false;
+  // X: Trully rămâne pornit lângă ceas (telecomanda de pe telefon merge mai departe)
+  win.on('close', (e) => {
+    if (quitting || store.settings.keepInTray === false || !tray) return;
+    e.preventDefault();
+    win.hide();
+    if (!store.settings.trayHintShown) {
+      store.setSettings({ trayHintShown: true });
+      try {
+        tray.displayBalloon({ iconType: 'info', title: 'Trully',
+          content: tr("Trully rămâne pornit aici, lângă ceas, ca telecomanda de pe telefon să meargă. Ieșire: clic dreapta pe iconiță.") });
+      } catch (_) {}
+    }
+  });
   win.on('enter-full-screen', () => send('fullscreen', true));
   win.on('leave-full-screen', () => send('fullscreen', false));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -178,10 +230,7 @@ app.on('second-instance', (_e, argv) => {
     relaunchFiles.push(...files);
     return;
   }
-  if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
+  showWindow();
   if (files.length) addToLibrary(files);
   openExternalTorrents(torrentsIn);
 });
@@ -198,6 +247,9 @@ app.whenReady().then(async () => {
   } else if (!['ro', 'en', 'fr', 'it', 'es', 'ja'].includes(store.settings.language)) store.settings.language = installedLanguage();
   setLanguage(store.settings.language);
   library = new Library(store);
+  servers = new MediaServers({ dir: app.getPath('userData'), secret, version: app.getVersion(), log });
+  library.remoteAvailable = (f) => servers.available(f);
+  applyRemote();
   tmdb = new Tmdb({ dir: app.getPath('userData'), getKey: () => store.settings.tmdbKey, getLanguage: () => store.settings.language, log });
   fillDurations();
   opensubs = new OpenSubtitles(store, secret, app.getVersion());
@@ -219,7 +271,15 @@ app.whenReady().then(async () => {
     send('encoder', e);
   });
   createWindow();
+  createTray();
+  applyOpenAtLogin();
   setTimeout(() => enrichLibrary(), 4000);
+  // folderele din rețea: acum, apoi la 10 minute (episoade noi pe NAS)
+  setTimeout(refreshNetwork, 1500);
+  setInterval(refreshNetwork, 10 * 60 * 1000);
+  // Jellyfin / Plex: lista de filme, acum și la 10 minute
+  setTimeout(refreshRemote, 2500);
+  setInterval(refreshRemote, 10 * 60 * 1000);
   if (process.env.TRULLY_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
   // fișiere deschise cu „Deschide cu Trully”
   const args = launchArgs(process.argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
@@ -243,8 +303,11 @@ function migrateFromZbor() {
   } catch (e) { console.log(tr("[trully] preluarea datelor din Zbor a eșuat:"), e.message); }
 }
 
+app.on('before-quit', () => { quitting = true; });
+
 app.on('window-all-closed', async () => {
   closing = true;
+  if (tray) { tray.destroy(); tray = null; }
   cur.loadAbort?.abort();
   await stopPlayback(true).catch(() => {});
   discovery && discovery.stop();
@@ -310,8 +373,176 @@ function addToLibrary(paths) {
   sendLibrary(true);
   fillDurations();
   enrichLibrary();
+  if (paths.some(isNetwork)) refreshNetwork();
   return added;
 }
+
+// ---------- Jellyfin și Plex ----------
+let servers = null;
+
+// filmele serverelor intră în bibliotecă; durata o știm de la server. „Văzut” îl preluăm o singură
+// dată, la prima apariție a filmului (după aceea contează ce bifezi în Trully).
+function applyRemote() {
+  const files = servers.files();
+  const imported = new Set(store.data.remoteImported || []);
+  let dirty = false;
+  for (const f of files) {
+    if (f.duration && library.duration(f.file) == null) library.setDuration(f.file, f.duration);
+    if (!imported.has(f.file)) {
+      imported.add(f.file);
+      dirty = true;
+      if (f.watched && !store.data.watched[f.file]) store.data.watched[f.file] = Date.now();
+    }
+  }
+  if (dirty) { store.data.remoteImported = [...imported]; store.save(); }
+  library.setRemote(files.map((f) => f.file));
+}
+
+let remoteScan = null;
+function refreshRemote() {
+  if (!servers || !servers.sources.length) return Promise.resolve();
+  if (remoteScan) return remoteScan;
+  remoteScan = servers.syncAll()
+    .then(() => { applyRemote(); sendLibrary(true); enrichLibrary(); })
+    .catch((e) => log('servere media: ' + e.message))
+    .finally(() => { remoteScan = null; });
+  return remoteScan;
+}
+
+function serverError(e, url) {
+  if (e.code === 'AUTH') return tr("Utilizator sau parolă greșită.");
+  if (['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', 'ECONNRESET', 'EAI_AGAIN'].includes(e.code)) return tr("Nu răspunde nimic la {}. Verifică adresa (Jellyfin: de obicei http://IP:8096) și că serverul e pornit.", url);
+  if (e.code === 'BADJSON' || e.code === 'HTTP') return tr("La {} nu răspunde un server Jellyfin.", url);
+  if (e instanceof TypeError) return tr("Adresa nu e bună. Scrie-o așa: http://192.168.1.10:8096");
+  return e.message;
+}
+
+// înainte de redare: filmul de pe Jellyfin / Plex se citește prin serverul local, ca un torrent
+async function prepareRemote(file) {
+  let src;
+  try { src = await servers.source(file); }
+  catch (e) {
+    const s = servers.sourceOf(file);
+    const name = s ? s.name : 'Jellyfin / Plex';
+    if (e.code === 'AUTH') throw new Error(tr("Trully nu mai are acces la {}. Conectează din nou serverul, din Bibliotecă.", name));
+    if (e.code === 'MISSING' || e.code === 'HTTP') throw new Error(tr("Filmul nu mai e pe {}. Caută episoade noi, din Bibliotecă.", name));
+    throw new Error(tr("{} nu răspunde, iar filmul e pe el. Verifică să fie pornit și conectat la rețea.", name));
+  }
+  media.setInput(file, server.addStream(file, { length: src.length, open: src.open }));
+  infoCache.delete(file);
+}
+
+ipcMain.handle('srv:discover', () => servers.discover());
+ipcMain.handle('srv:jellyfin', async (_e, { url, user, pass } = {}) => {
+  try {
+    const s = await servers.loginJellyfin(url, String(user || ''), String(pass || ''));
+    applyRemote(); sendLibrary(true); enrichLibrary();
+    return { name: s.name, count: (s.items || []).length };
+  } catch (e) { throw new Error(serverError(e, String(url || ''))); }
+});
+ipcMain.handle('srv:plexStart', async () => {
+  const pin = await servers.startPlex().catch(() => { throw new Error(tr("Nu pot ajunge la plex.tv. Verifică internetul.")); });
+  shell.openExternal(pin.url);
+  return pin.id;
+});
+ipcMain.handle('srv:plexCheck', async (_e, id) => {
+  const r = await servers.finishPlex(id).catch(() => null);
+  if (!r) return { pending: true };
+  applyRemote(); sendLibrary(true); enrichLibrary();
+  return { added: r.added.map((s) => ({ name: s.name, count: (s.items || []).length })), unreachable: r.unreachable };
+});
+ipcMain.handle('srv:remove', (_e, id) => { servers.remove(id); applyRemote(); sendLibrary(true); });
+
+// Citește din nou folderele din rețea (în fundal), apoi actualizează biblioteca.
+let netScan = null;
+function refreshNetwork() {
+  if (!library || !library.roots.some(isNetwork)) return Promise.resolve();
+  if (netScan) return netScan;
+  netScan = library.scanNetwork()
+    .then(() => { sendLibrary(true); fillDurations(); enrichLibrary(); })
+    .catch((e) => log(tr("folderele din rețea: ") + e.message))
+    .finally(() => { netScan = null; });
+  return netScan;
+}
+
+const withTimeout = (p, ms, err) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(err), { code: 'ETIMEDOUT' })), ms))]);
+const run = (cmd, args, timeout = 15000) => new Promise((resolve) => require('child_process').execFile(cmd, args,
+  { windowsHide: true, timeout }, (e, out, errOut) => resolve({ ok: !e, out: String(out || ''), err: String(errOut || '') })));
+
+// \\NAS\Filme, NAS\Filme sau //NAS/Filme → \\NAS\Filme (fără bară la final)
+function networkPath(input) {
+  let p = String(input || '').trim().replace(/\//g, '\\').replace(/\\+$/, '');
+  p = '\\\\' + p.replace(/^\\+/, '');
+  if (!/^\\\\[^\\/:*?"<>|\s][^\\/:*?"<>|]*(\\[^\\/:*?"<>|]+)+$/.test(p)) return null;
+  return p;
+}
+
+// Utilizatorul și parola pentru NAS, păstrate de Windows (Manager de acreditări), nu de Trully
+async function saveNetCredential(host, user, pass) {
+  await run('net', ['use', '\\\\' + host + '\\IPC$', '/delete', '/y'], 8000); // o conexiune veche, cu alt cont
+  const r = await run('cmdkey', ['/add:' + host, '/user:' + user, '/pass:' + pass]);
+  if (!r.ok) throw new Error(tr("Windows nu a putut salva utilizatorul și parola pentru {}.", host));
+}
+
+function netError(e, host, p) {
+  if (e.code === 'EACCES' || e.code === 'EPERM') return tr("Acces refuzat la {}. Scrie utilizatorul și parola contului de pe NAS.", p);
+  if (e.code === 'ETIMEDOUT') return tr("{} nu răspunde. Verifică să fie pornit și conectat la rețea.", host);
+  if (['ENOENT', 'ENOTDIR', 'EINVAL', 'UNKNOWN'].includes(e.code)) return tr("Nu găsesc folderul {}. Verifică numele folderului partajat.", p);
+  return e.message;
+}
+
+ipcMain.handle('net:add', async (_e, { folder, user, pass } = {}) => {
+  const p = networkPath(folder);
+  if (!p) throw new Error(tr("Scrie adresa așa: \\\\NAS\\Filme"));
+  const host = hostOf(p);
+  if (!(await reachable(host, 4000))) throw new Error(tr("{} nu răspunde. Verifică numele (sau scrie adresa IP) și că e pornit.", host));
+  if (user) await saveNetCredential(host, String(user), String(pass || ''));
+  try { await withTimeout(fs.promises.readdir(p), 20000, 'timeout'); }
+  catch (e) { throw new Error(netError(e, host, p)); }
+  const added = addToLibrary([p]);
+  return { added, folder: p };
+});
+
+// NAS-urile din rețea care se anunță singure (Synology, QNAP, Mac-uri, multe routere cu disc)
+ipcMain.handle('net:discover', () => new Promise((resolve) => {
+  const found = new Map();
+  let b = null;
+  try {
+    const { Bonjour } = require('bonjour-service');
+    b = new Bonjour();
+    b.find({ type: 'smb' }, (svc) => {
+      const host = String(svc.host || '').replace(/\.$/, '');
+      if (host) found.set(host.toLowerCase(), { name: svc.name || host, host });
+    });
+  } catch (e) { log('smb: ' + e.message); }
+  setTimeout(() => { try { b && b.destroy(); } catch (_) {} resolve([...found.values()]); }, 3000);
+}));
+
+// Folderele partajate ale unui NAS (după ce știm utilizatorul și parola, dacă cere)
+ipcMain.handle('net:shares', async (_e, { host, user, pass } = {}) => {
+  host = String(host || '').trim().replace(/^\\+/, '').split(/[\\/]/)[0];
+  if (!host || /[\s"*?<>|]/.test(host)) throw new Error(tr("Scrie numele sau adresa IP a NAS-ului."));
+  if (!(await reachable(host, 4000))) throw new Error(tr("{} nu răspunde. Verifică numele (sau scrie adresa IP) și că e pornit.", host));
+  if (user) await saveNetCredential(host, String(user), String(pass || ''));
+  const r = await run('net', ['view', '\\\\' + host]);
+  if (!r.ok) {
+    if (/\b5\b/.test(r.err) || /denied|refuzat/i.test(r.err)) throw new Error(tr("Acces refuzat la {}. Scrie utilizatorul și parola contului de pe NAS.", host));
+    return { host, shares: [] }; // unele NAS-uri nu-și arată folderele: le scrii de mână
+  }
+  // tabelul lui „net view”: după linia cu liniuțe, numele e prima coloană; fără cele ascunse ($)
+  const lines = r.out.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^-{8,}/.test(l.trim()));
+  const shares = [];
+  for (const l of lines.slice(start + 1)) {
+    if (!/\S\s{2,}\S/.test(l)) continue;
+    const [name, type] = l.split(/\s{2,}/);
+    if (!name || name.endsWith('$') || /print|imprim|ipc/i.test(type || '')) continue;
+    shares.push(name.trim());
+  }
+  return { host, shares };
+});
+
+ipcMain.handle('net:remove', (_e, p) => { library.removeRoot(p); sendLibrary(true); });
 
 // ---------- TMDB: imagini, descrieri, titluri de episoade ----------
 let tmdb = null;
@@ -320,6 +551,7 @@ let enriching = false;
 // Biblioteca, cu ce știm deja de la TMDB (fără rețea).
 function libraryView() {
   const v = library.view();
+  v.servers = servers ? servers.view() : [];
   if (!tmdb || !tmdb.enabled) return v;
   const movieMeta = (m) => tmdb.cachedMovie(m.title, m.year);
   const episodeMeta = (show, e) => {
@@ -693,6 +925,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const q = queue[index];
     if (!q) throw new Error(tr("Nimic de redat"));
     send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pornesc…") });
+    if (isNetwork(q.file) && !(await reachable(hostOf(q.file), 4000))) {
+      throw new Error(tr("{} nu răspunde, iar filmul e pe el. Verifică să fie pornit și conectat la rețea.", hostOf(q.file)));
+    }
     deviceId = await pickTarget(deviceId);
     attempt.signal.throwIfAborted();
     const sameFile = cur.info && cur.info.file === q.file;
@@ -706,10 +941,11 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (extraSubs == null) extraSubs = sameFile ? cur.extraSubs || [] : [];
     // fișier din torrent: îl alegem pentru descărcare (și redeschidem torrentul, dacă trebuie)
     if (q.torrent) await prepareTorrent(q);
+    if (isRemote(q.file)) await prepareRemote(q.file);
     // torrent în descărcare: totul se citește prin serverul local, pe măsură ce sosesc bucățile
     const streaming = media.isStreaming(q.file);
     send('status', { state: 'LOADING', title: q.name, file: q.file,
-      message: preparedDolby ? tr("Trec la sunet Dolby…") : streaming ? tr("Caut surse pentru torrent…") : undefined });
+      message: preparedDolby ? tr("Trec la sunet Dolby…") : streaming && q.torrent ? tr("Caut surse pentru torrent…") : undefined });
     const since = () => ((Date.now() - cur.loadStartedAt) / 1000).toFixed(1);
     if (streaming && q.torrent) {
       await waitForTorrentStart(q, attempt.signal);
@@ -718,9 +954,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     let info;
     try {
       info = await getInfo(q.file);
-      if (streaming) log(tr("torrent: informațiile filmului citite după {} s", since()));
+      if (streaming && q.torrent) log(tr("torrent: informațiile filmului citite după {} s", since()));
     } catch (e) {
-      if (!streaming) throw e;
+      if (!streaming || !q.torrent) throw e;
       log(tr("torrent: ") + e.message);
       throw new Error(tr("Nu am primit destule date din torrent ca să pornesc filmul. Sursele sunt prea puține sau prea lente."));
     }
@@ -1257,7 +1493,7 @@ ipcMain.handle('library:pick', async (_e, { folder } = {}) => {
 });
 ipcMain.handle('library:hide', (_e, files) => { library.hide(files || []); sendLibrary(true); });
 ipcMain.handle('library:removeRoot', (_e, p) => { library.removeRoot(p); sendLibrary(true); });
-ipcMain.handle('library:rescan', () => { library.scan(); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
+ipcMain.handle('library:rescan', async () => { library.scan(); await Promise.all([refreshNetwork(), refreshRemote()]); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
 ipcMain.handle('library:watched', (_e, { files, watched }) => {
   for (const f of files || []) { library.markWatched(f, watched); if (watched) store.clearPosition(f); }
   sendLibrary(true);
@@ -2346,7 +2582,7 @@ ipcMain.handle('subtitle:style', async () => {
 });
 
 const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
-  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks', 'theme'];
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   // sunetul se alege pentru televizorul selectat
@@ -2365,6 +2601,7 @@ ipcMain.handle('settings:set', (_e, patch) => {
   const saved = store.setSettings(clean);
   if (torrents && ('torrentEncryption' in clean || 'torrentStealth' in clean)) torrents.configure(torrentPrivacy()).catch((e) => log(e.message));
   if ('magnetLinks' in clean) applyMagnetHandler();
+  if ('openAtLogin' in clean) applyOpenAtLogin();
   return publicSettings(saved);
 });
 ipcMain.handle('vpn:status', () => activeVpn());

@@ -1,10 +1,48 @@
 // Biblioteca: folderele și fișierele adăugate (păstrate între porniri), grupate în seriale și filme,
 // plus ce ai văzut și ce urmează.
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 
 const VIDEO_EXT = ['.mp4', '.m4v', '.mkv', '.avi', '.mov', '.webm', '.ts', '.m2ts', '.mts', '.wmv', '.flv', '.mpg', '.mpeg', '.vob', '.3gp', '.ogv', '.divx', '.rmvb'];
 const JUNK = /\b(2160p|1080p|720p|480p|4k|uhd|bluray|blu-ray|brrip|bdrip|web-?dl|webrip|web|hdtv|x264|x265|h\.?264|h\.?265|hevc|av1|dvdrip|xvid|remux|hdr10?|dv|dolby|atmos|ddp?5\.1|dd\+?|aac|ac3|dts|proper|repack|amzn|nf|dsnp|hmax|atvp|multi|ro|eng)\b.*$/i;
+
+// Foldere din rețea (NAS sau alt calculator): \\NAS\Filme. Nu le citim niciodată pe loc (sincron):
+// cât e oprit NAS-ul, Windows așteaptă zeci de secunde și Trully ar îngheța. Le citim în fundal,
+// după ce vedem că serverul răspunde, și ținem minte lista ca biblioteca să apară imediat la pornire.
+const isNetwork = (p) => /^\\\\[^\\]+\\[^\\]+/.test(p || '');
+const hostOf = (p) => String(p).replace(/^\\\\/, '').split('\\')[0];
+// răspunde serverul pe portul SMB (445)?
+function reachable(host, ms = 2500) {
+  return new Promise((res) => {
+    const sock = net.connect({ host, port: 445 });
+    const done = (ok) => { sock.destroy(); res(ok); };
+    sock.setTimeout(ms, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+const isVideo = (name) => VIDEO_EXT.includes(path.extname(name).toLowerCase()) && !/sample/i.test(name);
+// toate filmele dintr-un folder din rețea, citit în fundal (miniaturile Synology @eaDir și #recycle sărite)
+async function walkNetwork(root) {
+  const out = [];
+  const walk = async (p, depth, top) => {
+    let entries;
+    try { entries = await fs.promises.readdir(p, { withFileTypes: true }); } catch (e) {
+      if (top && e.code === 'ENOTDIR' && isVideo(p)) { out.push(p); return; }
+      if (top) throw e;
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name.startsWith('#') || e.name.startsWith('@')) continue;
+      const full = path.join(p, e.name);
+      if (e.isDirectory()) { if (depth < 6) await walk(full, depth + 1, false); }
+      else if (isVideo(e.name)) out.push(full);
+    }
+  };
+  await walk(root, 0, true);
+  return out.sort();
+}
 
 const tidy = (s) => s.replace(/[._]+/g, ' ').replace(/\s*[-–]\s*$/, '').replace(/\s+/g, ' ').trim();
 
@@ -33,6 +71,10 @@ class Library {
     if (!store.data.library) store.data.library = { roots: [] };
     if (!store.data.watched) store.data.watched = {};
     if (!store.data.durations) store.data.durations = {};
+    if (!store.data.library.netFiles) store.data.library.netFiles = {};
+    this.netState = {}; // folder din rețea → ok | offline | denied (până la prima verificare: checking)
+    this.remote = []; // filmele de pe serverele Jellyfin / Plex (căi trully:\…)
+    this.remoteAvailable = () => false;
     this.files = [];
     this.scan();
   }
@@ -42,7 +84,7 @@ class Library {
   addRoots(paths) {
     let added = 0;
     for (const p of paths) {
-      if (!this.roots.includes(p) && fs.existsSync(p)) { this.roots.push(p); added++; }
+      if (!this.roots.includes(p) && (isNetwork(p) || fs.existsSync(p))) { this.roots.push(p); added++; }
     }
     this.store.save();
     this.scan();
@@ -51,6 +93,8 @@ class Library {
 
   removeRoot(p) {
     this.store.data.library.roots = this.roots.filter((r) => r !== p);
+    delete this.store.data.library.netFiles[p];
+    delete this.netState[p];
     this.store.save();
     this.scan();
   }
@@ -83,9 +127,42 @@ class Library {
         out.push(p);
       }
     };
-    for (const r of this.roots) walk(r, 0);
+    const net = this.store.data.library.netFiles;
+    for (const r of this.roots) {
+      if (isNetwork(r)) out.push(...(net[r] || []));
+      else walk(r, 0);
+    }
+    out.push(...this.remote);
     this.files = [...new Set(out)].filter((f) => !hidden.has(f));
     return this.files;
+  }
+
+  setRemote(files) { this.remote = files; this.scan(); }
+
+  // Citește în fundal folderele din rețea. true = s-a schimbat ceva în listă.
+  async scanNetwork() {
+    const net = this.store.data.library.netFiles;
+    let changed = false;
+    for (const r of this.roots.filter(isNetwork)) {
+      if (!(await reachable(hostOf(r)))) { this.netState[r] = 'offline'; continue; }
+      try {
+        const files = await walkNetwork(r);
+        this.netState[r] = 'ok';
+        if (JSON.stringify(files) !== JSON.stringify(net[r] || [])) { net[r] = files; changed = true; }
+      } catch (e) {
+        this.netState[r] = e.code === 'EACCES' || e.code === 'EPERM' ? 'denied' : 'offline';
+      }
+    }
+    for (const k of Object.keys(net)) if (!this.roots.includes(k)) { delete net[k]; changed = true; }
+    if (changed) { this.store.save(); this.scan(); }
+    return changed;
+  }
+
+  // fișierul se poate citi acum? (cele din rețea doar cât serverul lor răspunde)
+  available(file) {
+    if (file.startsWith('trully:\\')) return this.remoteAvailable(file);
+    const r = this.roots.find((x) => isNetwork(x) && (file === x || file.startsWith(x + '\\')));
+    return !r || this.netState[r] === 'ok';
   }
 
   duration(file) {
@@ -98,7 +175,7 @@ class Library {
     this.store.save();
   }
 
-  missingDurations() { return this.files.filter((f) => this.duration(f) == null); }
+  missingDurations() { return this.files.filter((f) => this.duration(f) == null && !f.startsWith('trully:\\') && this.available(f)); }
 
   markWatched(file, watched) {
     if (watched) this.store.data.watched[file] = Date.now();
@@ -142,7 +219,11 @@ class Library {
     });
     list.sort((a, b) => b.lastActivity - a.lastActivity || a.title.localeCompare(b.title));
     movies.sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0) || a.title.localeCompare(b.title));
-    return { series: list, movies, continue: this.continueItem(list, movies), roots: this.roots };
+    const rootInfo = this.roots.map((r) => ({
+      path: r, network: isNetwork(r), state: isNetwork(r) ? this.netState[r] || 'checking' : 'ok',
+      count: this.files.filter((f) => f === r || f.startsWith(r + path.sep)).length,
+    }));
+    return { series: list, movies, continue: this.continueItem(list, movies), roots: this.roots, rootInfo };
   }
 
   // Episodul de continuat într-un serial: unul început, altfel primul nevăzut după ultimul văzut.
@@ -183,4 +264,4 @@ class Library {
   }
 }
 
-module.exports = { Library, parse, code, VIDEO_EXT };
+module.exports = { Library, parse, code, VIDEO_EXT, isNetwork, hostOf, reachable };

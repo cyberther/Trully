@@ -567,3 +567,24 @@ body:not(.has-player) .toast { bottom: 32px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .pv-wait .spinner { animation: pvspin 3s linear infinite !important; }
 }
+
+/* folder din rețea */
+.net-dialog { width: min(560px, 94vw); }
+.net-dialog form { display: flex; flex-direction: column; gap: 14px; }
+.net-dialog .chips { margin-top: 0; min-height: 0; }
+.net-dialog .chips:empty { display: none; }
+.net-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); margin-bottom: -8px; }
+.net-chip { cursor: pointer; border: 0; font: inherit; font-size: 12.5px; font-weight: 600; }
+.net-chip:hover, .net-chip:focus-visible { background: rgb(var(--accent-rgb) / .22); color: var(--text); outline: none; }
+.net-chip.on { background: var(--amber); color: rgb(var(--ground-rgb)); }
+.net-login summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); width: max-content; }
+.net-login-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 6px; }
+.net-dialog .err:empty { display: none; }
+.net-dialog .row-actions { justify-content: flex-end; }
+.roots li .root-state { flex: none; font-size: 12px; font-style: normal; color: var(--text-2); }
+.roots li .root-state.warn { color: var(--err); }
+
+/* Jellyfin / Plex */
+.srv-pane { display: flex; flex-direction: column; gap: 14px; }
+.srv-pane .net-login-row { margin: 0; }
+#srvDialog .seg { align-self: flex-start; }

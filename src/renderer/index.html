@@ -33,6 +33,8 @@
       <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
       <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
+      <symbol id="i-nas" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.75"/><rect x="4" y="13" width="16" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.75"/><circle cx="8" cy="7.5" r="1" fill="currentColor"/><circle cx="8" cy="16.5" r="1" fill="currentColor"/><path d="M12 7.5h4.5M12 16.5h4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+      <symbol id="i-media" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M10 9.2v5.6a.6.6 0 0 0 .9.5l4.4-2.8a.6.6 0 0 0 0-1l-4.4-2.8a.6.6 0 0 0-.9.5Z" fill="currentColor"/></symbol>
       <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8L14 3.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11m0-11-11 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
@@ -130,6 +132,8 @@
         <h1>Bibliotecă</h1>
         <div class="row-actions">
           <button class="btn" id="rescanBtn"><svg class="ic"><use href="#i-refresh"/></svg>Caută episoade noi</button>
+          <button class="btn" id="srvAddBtn"><svg class="ic"><use href="#i-media"/></svg>Jellyfin / Plex</button>
+          <button class="btn" id="netAddBtn"><svg class="ic"><use href="#i-nas"/></svg>Din rețea (NAS)</button>
           <button class="btn primary" data-pick="folder"><svg class="ic"><use href="#i-plus"/></svg>Adaugă folder</button>
         </div>
       </div>
@@ -332,6 +336,13 @@
         </label>
       </section>
       <section>
+        <h3>Pornire</h3>
+        <label class="switch"><input type="checkbox" id="sTray"><span>Rămâi pornit lângă ceas când închid fereastra</span></label>
+        <p class="hint">Așa telecomanda de pe telefon merge și cu fereastra închisă. Ieșire: clic dreapta pe iconița Trully de lângă ceas.</p>
+        <label class="switch"><input type="checkbox" id="sLogin"><span>Pornește odată cu Windows</span></label>
+        <p class="hint">Trully pornește fără fereastră, doar lângă ceas, gata pentru telefon.</p>
+      </section>
+      <section>
         <h3>Sunet</h3>
         <label class="field"><span id="sAudioFor">Ce ai la televizor</span>
           <select id="sAudio">
@@ -484,6 +495,58 @@
       <p id="osMsg" class="muted small"></p>
       <ul id="osResults" class="results"></ul>
       <p id="osQuota" class="muted small"></p>
+    </form>
+  </dialog>
+
+  <!-- FOLDER DIN REȚEA -->
+  <dialog id="netDialog" class="dialog net-dialog">
+    <form method="dialog" id="netForm">
+      <div class="dialog-head"><h2>Folder din rețea</h2><button value="close" class="icon-btn" formnovalidate aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <p class="muted small">Un folder partajat de pe NAS sau de pe alt calculator din casă. Trully redă filmele direct de acolo, fără să le copieze.</p>
+      <p class="net-label" id="netFoundLabel">Caut în rețea…</p>
+      <div class="chips" id="netFound"></div>
+      <div class="chips" id="netShares" hidden></div>
+      <label class="field"><span>Adresa folderului</span>
+        <input id="netPath" placeholder="\\NAS\Filme" spellcheck="false" autocomplete="off" required></label>
+      <details class="net-login" id="netLogin">
+        <summary>Utilizator și parolă (dacă NAS-ul cere)</summary>
+        <div class="net-login-row">
+          <label class="field"><span>Utilizator</span><input id="netUser" spellcheck="false" autocomplete="off"></label>
+          <label class="field"><span>Parolă</span><input id="netPass" type="password" autocomplete="off"></label>
+        </div>
+        <p class="hint">Le păstrează Windows, în Managerul de acreditări, nu Trully.</p>
+      </details>
+      <p class="err small" id="netErr" role="alert"></p>
+      <div class="row-actions"><button class="btn primary" id="netOk" value="add">Adaugă</button></div>
+    </form>
+  </dialog>
+
+  <!-- JELLYFIN / PLEX -->
+  <dialog id="srvDialog" class="dialog net-dialog">
+    <form method="dialog" id="srvForm">
+      <div class="dialog-head"><h2>Jellyfin sau Plex</h2><button value="close" class="icon-btn" formnovalidate aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <p class="muted small">Filmele și serialele de pe serverul tău de acasă apar în bibliotecă și se redau pe televizor ca oricare altele.</p>
+      <div class="seg" role="tablist" aria-label="Serverul">
+        <button type="button" class="seg-btn" data-srv="jellyfin" aria-selected="true">Jellyfin</button>
+        <button type="button" class="seg-btn" data-srv="plex" aria-selected="false">Plex</button>
+      </div>
+      <div id="srvJellyfin" class="srv-pane">
+        <p class="net-label" id="srvFoundLabel">Caut în rețea…</p>
+        <div class="chips" id="srvFound"></div>
+        <label class="field"><span>Adresa serverului</span>
+          <input id="srvUrl" placeholder="http://192.168.1.10:8096" spellcheck="false" autocomplete="off"></label>
+        <div class="net-login-row">
+          <label class="field"><span>Utilizator</span><input id="srvUser" spellcheck="false" autocomplete="off"></label>
+          <label class="field"><span>Parolă</span><input id="srvPass" type="password" autocomplete="off"></label>
+        </div>
+        <p class="hint">Contul tău de Jellyfin. Parola nu se păstrează: Trully primește de la server o cheie de acces, păstrată criptată.</p>
+      </div>
+      <div id="srvPlex" class="srv-pane" hidden>
+        <p class="hint">Te conectezi cu contul Plex, în browser: confirmi acolo, iar Trully adaugă singur serverele tale. Trully nu vede parola.</p>
+        <p class="muted small" id="srvPlexMsg" role="status"></p>
+      </div>
+      <p class="err small" id="srvErr" role="alert"></p>
+      <div class="row-actions"><button class="btn primary" id="srvOk" value="go">Conectează</button></div>
     </form>
   </dialog>
 

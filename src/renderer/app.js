@@ -514,10 +514,16 @@ function renderLibrary() {
   $('libNone').textContent = q ? tr("Nimic nu se potrivește căutării.") : '';
   const roots = $('rootList');
   roots.innerHTML = '';
+  const infoOf = new Map((lib.rootInfo || []).map((x) => [x.path, x]));
   for (const r of lib.roots) {
     const li = h('li');
-    li.appendChild(icon('folder'));
+    const info = infoOf.get(r);
+    li.appendChild(icon(info && info.network ? 'nas' : 'folder'));
     li.appendChild(h('span', null, r));
+    if (info && info.network) {
+      const label = { ok: tr("în rețea · {} fișiere", info.count), offline: tr("nu răspunde"), denied: tr("acces refuzat"), checking: tr("se verifică…") }[info.state] || '';
+      li.appendChild(h('em', 'root-state' + (info.state === 'offline' || info.state === 'denied' ? ' warn' : ''), label));
+    }
     const x = h('button', 'icon-btn sm');
     x.title = tr("Nu mai urmări acest folder");
     x.setAttribute('aria-label', tr("Nu mai urmări acest folder"));
@@ -526,7 +532,21 @@ function renderLibrary() {
     li.appendChild(x);
     roots.appendChild(li);
   }
-  if (!lib.roots.length) roots.appendChild(h('li', null, tr("Niciun folder încă.")));
+  for (const sv of lib.servers || []) {
+    const li = h('li');
+    li.appendChild(icon('media'));
+    li.appendChild(h('span', null, sv.name + ' · ' + (sv.kind === 'plex' ? 'Plex' : 'Jellyfin')));
+    const label = { ok: tr("{} titluri", sv.count), offline: tr("nu răspunde"), denied: tr("fără acces: conectează din nou"), checking: tr("se verifică…") }[sv.state] || '';
+    li.appendChild(h('em', 'root-state' + (sv.state === 'offline' || sv.state === 'denied' ? ' warn' : ''), label));
+    const x = h('button', 'icon-btn sm');
+    x.title = tr("Scoate serverul din bibliotecă");
+    x.setAttribute('aria-label', tr("Scoate serverul din bibliotecă"));
+    x.appendChild(icon('close'));
+    x.onclick = () => api.invoke('srv:remove', sv.id);
+    li.appendChild(x);
+    roots.appendChild(li);
+  }
+  if (!lib.roots.length && !(lib.servers || []).length) roots.appendChild(h('li', null, tr("Niciun folder încă.")));
 }
 
 // ---------- serial ----------
@@ -1623,6 +1643,8 @@ function renderSettings() {
   $('sTorVpn').checked = !!s.torrentVpnOnly;
   $('sTorClean').checked = !!s.torrentCleanOnQuit;
   $('sMagnet').checked = s.magnetLinks !== false;
+  $('sTray').checked = s.keepInTray !== false;
+  $('sLogin').checked = !!s.openAtLogin;
   api.invoke('torrent:folder').then(renderTorDir).catch(() => {});
   api.invoke('vpn:status').then((name) => {
     $('sTorVpnState').textContent = name ? tr("VPN pornit acum: {}.", name) : tr("Nu văd niciun VPN pornit acum.");
@@ -1666,6 +1688,8 @@ $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth')
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
 $('sTorClean').onchange = () => saveSetting({ torrentCleanOnQuit: $('sTorClean').checked });
 $('sMagnet').onchange = () => saveSetting({ magnetLinks: $('sMagnet').checked });
+$('sTray').onchange = () => saveSetting({ keepInTray: $('sTray').checked });
+$('sLogin').onchange = () => saveSetting({ openAtLogin: $('sLogin').checked });
 function renderTorDir(f) {
   if (!f) return;
   $('sTorDir').textContent = f.path;
@@ -1862,3 +1886,155 @@ api.on('queue', () => {});
     $('sLanguage').focus();
   }
 })();
+
+// ---------- folder din rețea (NAS) ----------
+function netChip(label, iconName, onClick) {
+  const b = h('button', 'chip net-chip');
+  b.type = 'button';
+  if (iconName) b.appendChild(icon(iconName));
+  b.appendChild(document.createTextNode(label));
+  b.onclick = onClick;
+  return b;
+}
+async function netShowShares(host) {
+  const box = $('netShares');
+  box.hidden = false;
+  box.innerHTML = '';
+  box.appendChild(h('span', 'muted small', tr("Caut folderele de pe {}…", host)));
+  $('netErr').textContent = '';
+  try {
+    const r = await api.invoke('net:shares', { host, user: $('netUser').value.trim(), pass: $('netPass').value });
+    box.innerHTML = '';
+    if (!r.shares.length) { box.appendChild(h('span', 'muted small', tr("Scrie numele folderului după {}.", '\\\\' + host + '\\'))); return; }
+    for (const sh of r.shares) {
+      box.appendChild(netChip(sh, 'folder', () => {
+        $('netPath').value = '\\\\' + host + '\\' + sh;
+        box.querySelectorAll('.net-chip').forEach((c) => c.classList.toggle('on', c.textContent === sh));
+      }));
+    }
+  } catch (e) {
+    box.innerHTML = '';
+    $('netErr').textContent = cleanErr(e);
+    if (/refuzat|denied|parol/i.test($('netErr').textContent)) { $('netLogin').open = true; $('netUser').focus(); }
+  }
+}
+async function openNetDialog() {
+  $('netErr').textContent = '';
+  $('netShares').hidden = true;
+  $('netFound').innerHTML = '';
+  $('netFoundLabel').textContent = tr("Caut în rețea…");
+  $('netDialog').showModal();
+  $('netPath').focus();
+  const found = await api.invoke('net:discover').catch(() => []);
+  $('netFoundLabel').textContent = found.length ? tr("Găsite în rețea") : tr("Nu am găsit singur niciun NAS. Scrie adresa lui mai jos.");
+  for (const d of found) {
+    $('netFound').appendChild(netChip(d.name, 'nas', () => {
+      $('netFound').querySelectorAll('.net-chip').forEach((c) => c.classList.toggle('on', c.textContent === d.name));
+      $('netPath').value = '\\\\' + d.host + '\\';
+      netShowShares(d.host);
+    }));
+  }
+}
+$('netAddBtn').onclick = openNetDialog;
+['netPath', 'netUser', 'netPass'].forEach((id) => $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('netOk').click(); } }));
+$('netForm').addEventListener('submit', async (e) => {
+  if (!e.submitter || e.submitter.value !== 'add') return;
+  e.preventDefault();
+  const ok = $('netOk');
+  ok.disabled = true;
+  ok.textContent = tr("Verific…");
+  $('netErr').textContent = '';
+  try {
+    const r = await api.invoke('net:add', { folder: $('netPath').value, user: $('netUser').value.trim(), pass: $('netPass').value });
+    $('netPass').value = '';
+    $('netDialog').close();
+    toast(r.added ? tr("Am adăugat {}. Caut filmele în fundal.", r.folder) : tr("Era deja în bibliotecă."), 'info', 4000);
+  } catch (err) {
+    $('netErr').textContent = cleanErr(err);
+    if (/refuzat|denied|parol/i.test($('netErr').textContent)) { $('netLogin').open = true; $('netUser').focus(); }
+  } finally {
+    ok.disabled = false;
+    ok.textContent = tr("Adaugă");
+  }
+});
+
+// ---------- Jellyfin / Plex ----------
+let srvKind = 'jellyfin';
+let plexPoll = null;
+function setSrvKind(kind) {
+  srvKind = kind;
+  document.querySelectorAll('[data-srv]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.srv === kind)));
+  $('srvJellyfin').hidden = kind !== 'jellyfin';
+  $('srvPlex').hidden = kind !== 'plex';
+  $('srvOk').textContent = kind === 'plex' ? tr("Conectează cu Plex") : tr("Conectează");
+  $('srvErr').textContent = '';
+}
+document.querySelectorAll('[data-srv]').forEach((b) => { b.onclick = () => setSrvKind(b.dataset.srv); });
+async function openSrvDialog() {
+  clearInterval(plexPoll);
+  $('srvErr').textContent = '';
+  $('srvPlexMsg').textContent = '';
+  $('srvFound').innerHTML = '';
+  $('srvFoundLabel').textContent = tr("Caut în rețea…");
+  setSrvKind(srvKind);
+  $('srvDialog').showModal();
+  const found = await api.invoke('srv:discover').catch(() => []);
+  const jelly = found.filter((f) => f.kind === 'jellyfin');
+  const plex = found.filter((f) => f.kind === 'plex');
+  $('srvFoundLabel').textContent = jelly.length ? tr("Găsite în rețea") : tr("Nu am găsit singur niciun server Jellyfin. Scrie adresa lui mai jos.");
+  for (const d of jelly) {
+    $('srvFound').appendChild(netChip(d.name, 'media', () => {
+      $('srvFound').querySelectorAll('.net-chip').forEach((c) => c.classList.toggle('on', c.textContent === d.name));
+      $('srvUrl').value = d.url;
+      $('srvUser').focus();
+    }));
+  }
+  if (!jelly.length && plex.length && srvKind === 'jellyfin') setSrvKind('plex');
+  if (plex.length) $('srvPlexMsg').textContent = tr("Am găsit în rețea: {}.", plex.map((p) => p.name).join(', '));
+}
+$('srvAddBtn').onclick = openSrvDialog;
+$('srvDialog').addEventListener('close', () => clearInterval(plexPoll));
+['srvUrl', 'srvUser', 'srvPass'].forEach((id) => $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('srvOk').click(); } }));
+$('srvForm').addEventListener('submit', async (e) => {
+  if (!e.submitter || e.submitter.value !== 'go') return;
+  e.preventDefault();
+  const ok = $('srvOk');
+  $('srvErr').textContent = '';
+  if (srvKind === 'plex') {
+    ok.disabled = true;
+    try {
+      const id = await api.invoke('srv:plexStart');
+      $('srvPlexMsg').textContent = tr("Confirmă în browser, apoi revino aici. Aștept…");
+      const started = Date.now();
+      clearInterval(plexPoll);
+      plexPoll = setInterval(async () => {
+        if (Date.now() - started > 5 * 60 * 1000) { clearInterval(plexPoll); ok.disabled = false; $('srvPlexMsg').textContent = ''; $('srvErr').textContent = tr("Nu a venit confirmarea de la Plex. Încearcă din nou."); return; }
+        const r = await api.invoke('srv:plexCheck', id).catch(() => ({ pending: true }));
+        if (r.pending) return;
+        clearInterval(plexPoll);
+        ok.disabled = false;
+        if (!r.added.length) {
+          $('srvPlexMsg').textContent = '';
+          $('srvErr').textContent = r.unreachable.length ? tr("Nu pot ajunge la {} din rețeaua asta.", r.unreachable.join(', ')) : tr("Contul Plex nu are niciun server.");
+          return;
+        }
+        $('srvDialog').close();
+        toast(tr("Am adăugat {}.", r.added.map((s) => s.name + ' (' + tr("{} titluri", s.count) + ')').join(', ')), 'info', 5000);
+      }, 2000);
+    } catch (err) { ok.disabled = false; $('srvErr').textContent = cleanErr(err); }
+    return;
+  }
+  ok.disabled = true;
+  ok.textContent = tr("Mă conectez…");
+  try {
+    const r = await api.invoke('srv:jellyfin', { url: $('srvUrl').value, user: $('srvUser').value.trim(), pass: $('srvPass').value });
+    $('srvPass').value = '';
+    $('srvDialog').close();
+    toast(tr("Am adăugat {} ({} titluri).", r.name, r.count), 'info', 5000);
+  } catch (err) {
+    $('srvErr').textContent = cleanErr(err);
+  } finally {
+    ok.disabled = false;
+    ok.textContent = tr("Conectează");
+  }
+});

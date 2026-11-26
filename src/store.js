@@ -21,6 +21,9 @@ const DEFAULTS = {
   torrentDir: '', // folderul descărcărilor; gol = Videos\Trully Torrents
   torrentCleanOnQuit: false, // la închidere șterge filmele descărcate din torrente
   magnetLinks: true,          // linkurile magnet din browser se deschid cu Trully
+  keepInTray: true,           // închiderea ferestrei lasă Trully pornit lângă ceas (telecomanda merge mai departe)
+  openAtLogin: false,         // pornește odată cu Windows, fără fereastră
+  trayHintShown: false,
   theme: 'classic',           // tema Trully de pe calculator (și a telecomenzii): classic | neon | grid | galaxy
   sleepTvOff: false, // temporizatorul stinge și televizorul (prin telecomanda Android TV)
   subPosition: 0, // subtitrarea mai sus față de marginea de jos (fracțiune din înălțime)
