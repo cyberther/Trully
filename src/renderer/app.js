@@ -356,13 +356,25 @@ const seriesKeyOf = (e) => {
   return s ? s.key : null;
 };
 // Un serial venit dintr-un torrent se deschide pe pagina torrentului, unde sunt toate episoadele
-// (în Bibliotecă ajung doar cele descărcate).
+// (în Bibliotecă ajung doar cele descărcate). Dintre torrentele serialului îl alegem pe cel cu cele
+// mai multe episoade (sezonul întreg, nu un episod descărcat separat); dacă Biblioteca are mai multe
+// episoade decât oricare torrent (din mai multe surse), deschidem pagina serialului din Bibliotecă.
+const seriesKeyNorm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 function torrentOfSeries(key) {
   const s = (state.library.series || []).find((x) => x.key === key);
   if (!s) return null;
   const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
   const files = new Set(s.episodes.map((e) => norm(e.file)));
-  return (state.torrents || []).find((t) => t.items.some((it) => files.has(norm(it.file)))) || null;
+  let best = null;
+  let bestCount = 0;
+  for (const t of state.torrents || []) {
+    const eps = new Set(t.items
+      .filter((it) => files.has(norm(it.file)) || (it.kind === 'episode' && seriesKeyNorm(it.series) === key))
+      .map((it) => it.code || it.file));
+    if (eps.size > bestCount) { best = t; bestCount = eps.size; }
+  }
+  const inLibrary = new Set(s.episodes.map((e) => e.code || e.file)).size;
+  return best && bestCount >= inLibrary ? best : null;
 }
 function openSeries(key) {
   const t = torrentOfSeries(key);
