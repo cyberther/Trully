@@ -1159,9 +1159,35 @@ function renderTorrents() {
   $('torDetail').hidden = !state.torrentOpen;
   if (state.torrentOpen) { renderTorrentDetail(list.find((t) => t.infoHash === state.torrentOpen)); return; }
   const box = $('torCards');
-  box.innerHTML = '';
   $('torNone').hidden = list.length > 0;
-  for (const t of list) box.appendChild(torrentPoster(t));
+  // Cât se descarcă ceva, lista vine din nou în fiecare secundă. Păstrăm fiecare poster (același element)
+  // și schimbăm în el doar ce s-a schimbat; altfel posterul de sub mouse era înlocuit la fiecare secundă
+  // și „pâlpâia” (efectul de mărire la hover pornea mereu de la capăt).
+  const old = new Map([...box.children].map((el) => [el.dataset.hash, el]));
+  const want = list.map((t) => {
+    const fresh = torrentPoster(t);
+    fresh.dataset.hash = t.infoHash;
+    fresh.dataset.sig = fresh.className + '|' + fresh.innerHTML;
+    const el = old.get(t.infoHash);
+    if (!el) return fresh;
+    if (el.dataset.sig !== fresh.dataset.sig) {
+      el.className = fresh.className;
+      el.replaceChildren(...fresh.childNodes);
+      el.dataset.sig = fresh.dataset.sig;
+      el.setAttribute('aria-label', fresh.getAttribute('aria-label') || '');
+    } else {
+      // imaginea (păstrată, aceeași pentru poster) a fost mutată în posterul nou: o punem la loc
+      const img = fresh.querySelector('img');
+      const frame = el.querySelector('.p-frame');
+      if (img && frame && !frame.contains(img)) frame.prepend(img);
+    }
+    el.onclick = fresh.onclick;
+    el.oncontextmenu = fresh.oncontextmenu;
+    return el;
+  });
+  // ordinea sau numărul s-au schimbat: abia atunci rearanjăm
+  const same = want.length === box.children.length && want.every((el, i) => box.children[i] === el);
+  if (!same) box.replaceChildren(...want);
 }
 
 function torrentPoster(t) {
@@ -1340,7 +1366,7 @@ function renderTorrentDetail(t) {
   const shown = seasons.length > 1 ? t.items.filter((x) => x.kind !== 'episode' || x.season === state.torSeason) : t.items;
 
   const rows = $('torRows');
-  rows.innerHTML = '';
+  const freshRows = [];
   for (const it of shown) {
     const r = h('div', 'ep-row');
     r.setAttribute('role', 'row');
@@ -1400,9 +1426,28 @@ function renderTorrentDetail(t) {
         ...(it.downloaded > 0 ? [[tr("Arată în folder"), () => api.invoke('library:reveal', it.file)]] : []),
       ]);
     };
-    rows.appendChild(r);
+    r.dataset.key = it.file;
+    freshRows.push(r);
   }
+  keepUnchanged(rows, freshRows);
   $('torName').textContent = t.name && t.name !== t.title ? t.name : '';
+}
+
+// Lista vine din nou în fiecare secundă cât se descarcă ceva. Rândurile neschimbate rămân aceleași elemente
+// (fără pâlpâit sub mouse și fără să se reîncarce imaginile); doar cele schimbate se înlocuiesc.
+function keepUnchanged(box, fresh) {
+  const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
+  const want = fresh.map((el) => {
+    el.dataset.sig = el.className + '|' + el.innerHTML;
+    const prev = old.get(el.dataset.key);
+    if (!prev || prev.dataset.sig !== el.dataset.sig) return el;
+    // imaginea păstrată a fost mutată în rândul nou: o punem la loc în cel vechi
+    const img = el.querySelector('img');
+    if (img && !prev.contains(img)) { const slot = prev.querySelector('.ep-thumb'); if (slot) slot.prepend(img); }
+    return prev;
+  });
+  const same = want.length === box.children.length && want.every((el, i) => box.children[i] === el);
+  if (!same) box.replaceChildren(...want);
 }
 
 async function refreshTorrents() {
