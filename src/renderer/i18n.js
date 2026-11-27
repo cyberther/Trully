@@ -2,6 +2,9 @@
 // French, Italian, Spanish and Japanese live in locales/<lang>.js (same keys).
 (() => {
   const english = Object.freeze({
+    "Trimit prin Chromecast: acest calculator nu e asociat cu aplicația Trully de pe {}. Ca să meargă prin aplicație, alege televizorul din colțul de sus și scrie codul de pe ecranul lui.": "Sending via Chromecast: this computer isn’t paired with the Trully app on {}. To use the app, pick the TV in the top corner and type the code shown on its screen.",
+    "indexez cadrele filmului în fundal; până atunci îl convertesc, ca să pornească acum": "indexing the movie’s frames in the background; converting it meanwhile so it starts now",
+    "cadrele filmului sunt indexate: data viitoare pornește fără conversie": "movie frames indexed: next time it starts without conversion",
     "subtitrarea „{}” se pregătește; pornesc filmul și o adaug când e gata": "subtitle “{}” is still being prepared; starting the movie and adding it when ready",
     "subtitrarea „{}” adăugată după {} s": "subtitle “{}” added after {} s",
     "subtitrarea episodului următor e gata ({} s)": "next episode subtitle ready ({} s)",

@@ -3,6 +3,9 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = t;
   else (window.trullyLocales = window.trullyLocales || {})["ja"] = t;
 })({
+  "Trimit prin Chromecast: acest calculator nu e asociat cu aplicația Trully de pe {}. Ca să meargă prin aplicație, alege televizorul din colțul de sus și scrie codul de pe ecranul lui.": "Chromecast で送信します: このパソコンは {} の Trully アプリとペアリングされていません。アプリを使うには、右上でテレビを選び、画面のコードを入力してください。",
+  "indexez cadrele filmului în fundal; până atunci îl convertesc, ca să pornească acum": "映画のフレームをバックグラウンドで索引中。すぐ始まるよう、それまでは変換します",
+  "cadrele filmului sunt indexate: data viitoare pornește fără conversie": "フレームの索引が完了: 次回は変換なしで開始します",
   "subtitrarea „{}” se pregătește; pornesc filmul și o adaug când e gata": "字幕「{}」を準備中。映画を先に開始し、準備ができたら追加します",
   "subtitrarea „{}” adăugată după {} s": "字幕「{}」を {} 秒後に追加しました",
   "subtitrarea episodului următor e gata ({} s)": "次のエピソードの字幕の準備ができました ({} 秒)",

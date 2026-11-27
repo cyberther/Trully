@@ -556,10 +556,16 @@ function canCopyVideo(info, opts) {
 }
 
 const kfCache = new Map();
+// același fișier cerut de două ori cât se indexează: o singură citire
+const kfJobs = new Map();
 async function keyframeIndex(file, cacheDir) {
   const st = await fsp.stat(file);
   const key = `${file}|${st.size}|${st.mtimeMs}`;
   if (kfCache.has(key)) return kfCache.get(key);
+  if (!kfJobs.has(key)) kfJobs.set(key, keyframeIndexNow(file, cacheDir, key).finally(() => kfJobs.delete(key)));
+  return kfJobs.get(key);
+}
+async function keyframeIndexNow(file, cacheDir, key) {
   const crypto = require('crypto');
   const cacheFile = cacheDir && path.join(cacheDir, crypto.createHash('sha1').update(key).digest('hex') + '.json');
   if (cacheFile) {

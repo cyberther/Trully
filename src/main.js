@@ -922,6 +922,7 @@ async function pickTarget(deviceId) {
   // apare o dată cererea codului; după asociere, data viitoare pornește în aplicație
   if (!tvAppToken(d)) {
     if (!pairAsked.has(d.id)) { pairAsked.add(d.id); send('tvapp:pair', { deviceId: d.id, name: d.name }); }
+    else send('toast', tr("Trimit prin Chromecast: acest calculator nu e asociat cu aplicația Trully de pe {}. Ca să meargă prin aplicație, alege televizorul din colțul de sus și scrie codul de pe ecranul lui.", d.name));
     log(tr("aplicația Trully de pe {} nu e asociată; trimit prin Chromecast", d.name));
     return cast.id;
   }
@@ -1172,10 +1173,15 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (!direct && !dlnaTarget && !quickStereo && !streaming && burn == null && media.canCopyVideo(info, settings)) {
       send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc fișierul…") });
       try {
-        const kf = await media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
-        if (media.CopyHlsSession.usable(kf, info)) keyframes = kf;
+        const indexing = media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
+        const kf = await Promise.race([indexing, new Promise((r) => setTimeout(() => r(LATE), 4000))]);
+        attempt.signal.throwIfAborted();
+        if (kf === LATE) {
+          log(tr("indexez cadrele filmului în fundal; până atunci îl convertesc, ca să pornească acum"));
+          indexing.then(() => log(tr("cadrele filmului sunt indexate: data viitoare pornește fără conversie")), () => {});
+        } else if (media.CopyHlsSession.usable(kf, info)) keyframes = kf;
         else log(tr("cadrele cheie sunt prea rare pentru copiere; transcodez"));
-      } catch (e) { log(tr("indexarea cadrelor cheie a eșuat: ") + e.message); }
+      } catch (e) { attempt.signal.throwIfAborted(); log(tr("indexarea cadrelor cheie a eșuat: ") + e.message); }
     }
     const mode = nativeTarget ? 'native' : surround ? 'surround' : direct ? 'direct' : dlnaTarget ? 'ts' : keyframes ? 'copy' : 'hls';
 
@@ -2086,7 +2092,7 @@ const PREFETCH_SECONDS = 15 * 60;
 function prewarmNextSubtitle(st) {
   const next = queue[cur.index + 1];
   if (!next || next.torrent || cur.loading || isRemote(next.file) || media.isStreaming(next.file)) return;
-  if (cur.prewarmed === next.file || (st.currentTime || 0) < 60) return;
+  if (cur.prewarmed === next.file || !cur.loadStartedAt || Date.now() - cur.loadStartedAt < 90000) return;
   cur.prewarmed = next.file;
   (async () => {
     const info = await getInfo(next.file);
@@ -2651,7 +2657,7 @@ async function tvAppReady(device) {
   const info = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
   if (info) {
     // pornită, dar acoperită de altă aplicație (de exemplu după Chromecast): o aducem pe ecran
-    if (info.foreground === false) await tvAppToFront(device);
+    if (info.foreground === false && !versionAtLeast(info.version, '0.2.6')) await tvAppToFront(device);
     return;
   }
   send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
@@ -2687,6 +2693,15 @@ async function tvAppReady(device) {
   throw new Error(notPaired
     ? tr("Ca Trully să poată aprinde televizorul și deschide aplicația, asociază telecomanda: Setări → Sunet → Asociază televizorul. Până atunci, deschide aplicația Trully de pe televizor.")
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
+}
+
+function versionAtLeast(v, min) {
+  const a = String(v || '0').split('.').map(Number);
+  const b = String(min).split('.').map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return true;
 }
 
 async function tvAppToFront(device) {

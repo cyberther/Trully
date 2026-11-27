@@ -3,6 +3,9 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = t;
   else (window.trullyLocales = window.trullyLocales || {})["it"] = t;
 })({
+  "Trimit prin Chromecast: acest calculator nu e asociat cu aplicația Trully de pe {}. Ca să meargă prin aplicație, alege televizorul din colțul de sus și scrie codul de pe ecranul lui.": "Invio tramite Chromecast: questo computer non è associato all’app Trully su {}. Per usare l’app, scegli il televisore in alto e scrivi il codice mostrato sullo schermo.",
+  "indexez cadrele filmului în fundal; până atunci îl convertesc, ca să pornească acum": "indicizzo i fotogrammi in background; nel frattempo lo converto per avviarlo subito",
+  "cadrele filmului sunt indexate: data viitoare pornește fără conversie": "fotogrammi indicizzati: la prossima volta parte senza conversione",
   "subtitrarea „{}” se pregătește; pornesc filmul și o adaug când e gata": "sottotitolo “{}” in preparazione; avvio il film e lo aggiungo appena pronto",
   "subtitrarea „{}” adăugată după {} s": "sottotitolo “{}” aggiunto dopo {} s",
   "subtitrarea episodului următor e gata ({} s)": "sottotitolo del prossimo episodio pronto ({} s)",
