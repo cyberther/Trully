@@ -1219,6 +1219,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         if (c.kind === 'ocr') {
           return fs.promises.readFile(ocrCachePath(q.file, c.index), 'utf8');
         }
+        // doar pentru teste, în versiunea de dezvoltare: simulează un disc lent (TRULLY_TEST_SLOW_SUBS=milisecunde)
+        if (!app.isPackaged && process.env.TRULLY_TEST_SLOW_SUBS) await new Promise((r) => setTimeout(r, +process.env.TRULLY_TEST_SLOW_SUBS));
         return media.cachedSubtitleVtt(q.file, c, subtitleCache);
       };
       let prepared;
@@ -1241,6 +1243,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
 
     let initialTrack = chosen.trackId;
+    let lateTrack = null; // subtitrarea încă se pregătește: o pornim când e gata, cu filmul deja pornit
     if (initialTrack) {
       send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc subtitrarea…") });
       let cancellation;
@@ -1248,7 +1251,14 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         const interrupted = new Promise((_, reject) => {
           cancellation = addAbortListener(attempt.signal, () => reject(attempt.signal.reason));
         });
-        await Promise.race([item.subs.get(initialTrack)(), interrupted]);
+        const ready = item.subs.get(initialTrack)();
+        const waitFor = item.ts && item.ts.burnText ? ready : Promise.race([ready, new Promise((r) => setTimeout(() => r(LATE), 2500))]);
+        if (await Promise.race([waitFor, interrupted]) === LATE) {
+          lateTrack = initialTrack;
+          initialTrack = null;
+          log(tr("subtitrarea „{}” se pregătește; pornesc filmul și o adaug când e gata", chosen.label));
+          ready.catch(() => {});
+        }
       } catch (e) {
         attempt.signal.throwIfAborted();
         log(tr("Nu am putut pregăti subtitrarea „{}”.", chosen.label) + ' ' + e.message);
@@ -1337,7 +1347,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       attempt.signal.throwIfAborted();
       const previousToken = cur.token;
       Object.assign(cur, {
-        token, item, info, index, audioIndex, subtitle: chosen.trackId && !initialTrack ? 'none' : chosen.id, mode, choices, audioLabel,
+        token, item, info, index, audioIndex, subtitle: chosen.trackId && !initialTrack ? 'none' : chosen.id, mode, choices, audioLabel, subtitlePicked: false,
         extraSubs, subOffset: offset, subPositionLoaded: store.settings.subPosition || 0,
       });
       if (previousToken) discardStream(previousToken);
@@ -1357,6 +1367,18 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       tvPromptSent = '';
       if (autoPicked && !preparedDolby && !media.isStreaming(q.file)) {
         autoSubtitle(q.file, info, choices, token).catch((e) => log(tr("subtitrare automată: ") + e.message));
+      }
+      if (lateTrack) {
+        const started = Date.now();
+        item.subs.get(lateTrack)().then(async () => {
+          // tot același film, iar subtitrarea n-a fost schimbată între timp
+          if (cur.token !== token || cur.session !== session || cur.subtitle !== 'none' || cur.subtitlePicked) return;
+          await session.setTracks([lateTrack], textTrackStyle());
+          if (cur.token !== token) return;
+          cur.subtitle = chosen.id;
+          log(tr("subtitrarea „{}” adăugată după {} s", chosen.label, ((Date.now() - started) / 1000).toFixed(1)));
+          send('nowPlaying', nowPlaying());
+        }).catch((e) => log(tr("Nu am putut pregăti subtitrarea „{}”.", chosen.label) + ' ' + e.message));
       }
       if (initialTrack && !(item.ts && item.ts.burnText) && !loaded?.activeTrackIds?.includes(initialTrack)) {
         session.setTracks([initialTrack], textTrackStyle()).catch((e) => {
@@ -1570,6 +1592,7 @@ async function stopPlayback(disconnect) {
   await pruneSurroundCache(surroundCacheFolder(), []).catch((e) => log(e.message));
 }
 
+const LATE = Symbol('late');
 let lastSentStatus = null;
 function onStatus(st) {
   if (!st) return;
@@ -1591,6 +1614,7 @@ function onStatus(st) {
       log(tr("redarea a pornit după {} s", ((Date.now() - cur.loadStartedAt) / 1000).toFixed(1)));
     }
     prefetchNextEpisode(st);
+    prewarmNextSubtitle(st);
   }
   if (st.playerState === 'IDLE' && st.idleReason === 'FINISHED' && !cur.loading) {
     if (cur.info) store.setPosition(cur.info.file, cur.info.duration, cur.info.duration);
@@ -2057,6 +2081,28 @@ ipcMain.handle('torrent:stopDownload', (_e, args) => stopTorrentFile(args));
 // În ultimele 15 minute ale unui episod din torrent, începem să descărcăm episodul următor,
 // ca să pornească imediat, fără să așteptăm după el.
 const PREFETCH_SECONDS = 15 * 60;
+// Subtitrarea episodului următor, scoasă din fișier în fundal după primul minut din episodul curent:
+// așa episodul următor pornește imediat cu ea (prima scoatere citește tot fișierul și durează).
+function prewarmNextSubtitle(st) {
+  const next = queue[cur.index + 1];
+  if (!next || next.torrent || cur.loading || isRemote(next.file) || media.isStreaming(next.file)) return;
+  if (cur.prewarmed === next.file || (st.currentTime || 0) < 60) return;
+  cur.prewarmed = next.file;
+  (async () => {
+    const info = await getInfo(next.file);
+    const choices = subtitleChoices(info, []);
+    // aceeași alegere ca la pornire: externă, altfel română, altfel cea implicită, altfel prima din fișier
+    const embedded = choices.filter((c) => c.kind === 'embedded');
+    const lang = (c) => (info.subtitles[c.index] || {}).language || '';
+    const pick = choices.find((c) => c.kind === 'external') || embedded.find((c) => /^(ro|rum|ron)$/i.test(lang(c)))
+      || embedded.find((c) => info.subtitles[c.index].default || info.subtitles[c.index].forced) || embedded[0];
+    if (!pick) return;
+    const t0 = Date.now();
+    await media.cachedSubtitleVtt(next.file, pick, path.join(app.getPath('userData'), 'text-subtitles'));
+    log(tr("subtitrarea episodului următor e gata ({} s)", ((Date.now() - t0) / 1000).toFixed(1)));
+  })().catch((e) => log(tr("subtitrarea episodului următor: ") + e.message));
+}
+
 function prefetchNextEpisode(st) {
   const q = queue[cur.index];
   const next = queue[cur.index + 1];
@@ -2740,6 +2786,7 @@ async function setSubtitle(id) {
     return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition() });
   }
   const { session, token, item } = cur;
+  cur.subtitlePicked = true;
   if (next.trackId) await item.subs.get(next.trackId)();
   if (cur.session !== session || cur.token !== token || cur.loading) return;
   await session.setTracks(next.trackId ? [next.trackId] : [], textTrackStyle());

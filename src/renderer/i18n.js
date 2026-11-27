@@ -2,6 +2,10 @@
 // French, Italian, Spanish and Japanese live in locales/<lang>.js (same keys).
 (() => {
   const english = Object.freeze({
+    "subtitrarea „{}” se pregătește; pornesc filmul și o adaug când e gata": "subtitle “{}” is still being prepared; starting the movie and adding it when ready",
+    "subtitrarea „{}” adăugată după {} s": "subtitle “{}” added after {} s",
+    "subtitrarea episodului următor e gata ({} s)": "next episode subtitle ready ({} s)",
+    "subtitrarea episodului următor: ": "next episode subtitle: ",
     "Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.": "Windows currently opens magnet links with {}. Choose Trully in Windows Settings, under “magnet”.",
     "Alege Trully în Windows": "Choose Trully in Windows",
     "În Setările Windows, la „magnet”, alege Trully.": "In Windows Settings, under “magnet”, choose Trully.",

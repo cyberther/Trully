@@ -3,6 +3,10 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = t;
   else (window.trullyLocales = window.trullyLocales || {})["es"] = t;
 })({
+  "subtitrarea „{}” se pregătește; pornesc filmul și o adaug când e gata": "subtítulo «{}» en preparación; inicio la película y lo añado cuando esté listo",
+  "subtitrarea „{}” adăugată după {} s": "subtítulo «{}» añadido tras {} s",
+  "subtitrarea episodului următor e gata ({} s)": "subtítulo del siguiente episodio listo ({} s)",
+  "subtitrarea episodului următor: ": "subtítulo del siguiente episodio: ",
   "Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.": "Ahora Windows abre los enlaces magnet con {}. Elige Trully en la Configuración de Windows, en «magnet».",
   "Alege Trully în Windows": "Elegir Trully en Windows",
   "În Setările Windows, la „magnet”, alege Trully.": "En la Configuración de Windows, en «magnet», elige Trully.",
