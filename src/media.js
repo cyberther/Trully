@@ -426,14 +426,33 @@ class HlsSession {
 // Televizoarele DLNA nu redau HLS: primesc un singur flux, convertit din mers. Derularea
 // pornește un flux nou din momentul cerut (adresa are ?t=secunde).
 
+// Subtitrarea text desenată în imagine (libass). Fluxul pornește de la `start`, cu ceasul de la 0: îl mutăm
+// la poziția reală doar pentru subtitrare, ca replicile să apară la momentul lor. Mărimea, înălțimea și
+// fundalul vin din setările Trully, ca pe celelalte televizoare.
+// ffmpeg rulează din folderul subtitrării (vezi pipe): în filtru intră doar numele simplu al fișierului,
+// așa că un drum cu „:”, apostrof sau spații (numele contului Windows) nu poate strica filtrul.
+function burnTextFilter({ file, scale = 1, position = 0, background = false }, start = 0) {
+  const p = path.basename(String(file)).replace(/[^\w.-]/g, '_');
+  const style = [
+    'FontName=Segoe UI', `FontSize=${Math.round(20 * Math.min(2.5, Math.max(0.5, scale)))}`,
+    'PrimaryColour=&H00FFFFFF', 'OutlineColour=&H00000000',
+    background ? 'BorderStyle=4,BackColour=&H55000000,Outline=1,Shadow=0' : 'BorderStyle=1,Outline=2,Shadow=1',
+    `MarginV=${Math.round(18 + Math.min(0.4, Math.max(0, position)) * 288)}`,
+  ].join(',');
+  return [`setpts=PTS+${Math.max(0, start)}/TB`, `subtitles=filename='${p}':force_style='${style}'`, 'setpts=PTS-STARTPTS'];
+}
+
 class TsStream {
-  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, copyVideo, log, audioDelay = 0 }) {
+  // burnText: { file, scale, position, background } = subtitrare text (SRT) desenată în imagine,
+  // pentru televizoarele DLNA care ignoră subtitrarea trimisă separat
+  constructor({ info, audioIndex, burnSubtitle, burnText, maxHeight, encoder, copyVideo, log, audioDelay = 0 }) {
     this.info = info;
     this.audioIndex = audioIndex || 0;
     this.burnSubtitle = burnSubtitle;
+    this.burnText = burnText || null;
     this.maxHeight = maxHeight || 1080;
     this.encoder = encoder;
-    this.copyVideo = !!copyVideo && burnSubtitle == null;
+    this.copyVideo = !!copyVideo && burnSubtitle == null && !this.burnText;
     this.log = log || (() => {});
     this.audioDelay = audioDelay || 0;
     this.proc = null;
@@ -458,7 +477,7 @@ class TsStream {
       } else {
         const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
         const vf = [...(v.interlaced ? ['yadif=0:-1:1'] : []), `scale=-2:'min(${this.maxHeight},ih)':flags=bicubic`,
-          v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`].join(',');
+          v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`, ...(this.burnText ? burnTextFilter(this.burnText, start) : [])].join(',');
         if (this.burnSubtitle != null) args.push('-filter_complex', `[0:v:0][0:s:${this.burnSubtitle}]overlay=eof_action=pass,${vf}[v]`, '-map', '[v]');
         else args.push('-map', '0:v:0', '-vf', vf);
         args.push(...ENCODERS[this.encoder], '-g', '60');
@@ -476,21 +495,27 @@ class TsStream {
     res.writeHead(200, headers);
     if (req.method === 'HEAD') return res.end();
     this.kill();
-    const proc = spawn(FFMPEG, this.args(start), { windowsHide: true });
+    const proc = spawn(FFMPEG, this.args(start), { windowsHide: true, ...(this.burnText ? { cwd: path.dirname(this.burnText.file) } : {}) });
     this.proc = proc;
-    this.log(tr("flux DLNA de la {} s ({})", Math.round(start), this.copyVideo ? tr("video copiat") : this.encoder));
+    this.log(tr("flux DLNA de la {} s ({})", Math.round(start), this.copyVideo ? tr("video copiat") : this.encoder) + (this.burnText ? tr(", subtitrarea în imagine") : ''));
     let err = '';
     proc.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    // pipe() închide singur răspunsul când stdout se termină; dacă televizorul închide primul, ne oprim
     proc.stdout.pipe(res);
+    proc.stdout.on('error', () => {});
+    res.on('error', () => {});
+    proc.on('error', (e) => { this.log(tr("ffmpeg a eșuat: ") + e.message); if (!res.writableEnded) res.end(); });
     proc.on('exit', (code) => {
       if (this.proc === proc) this.proc = null;
       if (code && !proc.killedByUs) {
         this.log(tr("ffmpeg a eșuat: ") + err.trim());
         if (!this.copyVideo && this.encoder !== 'libx264') { this.log('trec pe encoderul software libx264'); this.encoder = 'libx264'; }
       }
-      res.end();
     });
-    res.on('close', () => { if (proc.exitCode == null) { proc.killedByUs = true; try { proc.kill('SIGKILL'); } catch (_) {} } });
+    res.on('close', () => {
+      proc.stdout.unpipe(res);
+      if (proc.exitCode == null) { proc.killedByUs = true; try { proc.kill('SIGKILL'); } catch (_) {} }
+    });
   }
 
   kill() {

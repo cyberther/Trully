@@ -151,7 +151,8 @@ class TorrentEngine extends EventEmitter {
       .map((f, index) => ({ index, name: f.name, path: f.path, length: f.length, video: VIDEO.test(f.name) }))
       .filter((f) => f.video)
       .sort((a, b) => b.length - a.length);
-    return { infoHash: torrent.infoHash, name: torrent.name, length: torrent.length, single: torrent.files.length === 1, files };
+    return { infoHash: torrent.infoHash, name: torrent.name, length: torrent.length, single: torrent.files.length === 1, files,
+      allPaths: torrent.files.map((f) => f.path) };
   }
 
   async torrent(infoHash) {
@@ -232,6 +233,29 @@ class TorrentEngine extends EventEmitter {
       down: t.downloadSpeed, up: t.uploadSpeed, peers: t.numPeers,
       done: f ? (f.done || f.progress >= 1) : t.done,
     };
+  }
+
+  // Cât din începutul fișierului a sosit: bucățile (pieces) care acoperă primii `need` octeți.
+  // Torrentele mari au bucăți de 16–32 MB: una se verifică abia când sosește toată, așa că numărăm și
+  // octeții primiți din bucățile încă neterminate. ready = toate bucățile de început sunt verificate.
+  async startProgress(infoHash, index, need) {
+    const t = await this.torrent(infoHash).catch(() => null);
+    if (!t) return null;
+    const f = t.files[index];
+    if (!f) return null;
+    const piece = t.pieceLength;
+    const first = Math.floor(f.offset / piece);
+    const last = Math.floor((f.offset + Math.max(1, Math.min(need, f.length)) - 1) / piece);
+    let have = 0, total = 0, ready = true;
+    for (let i = first; i <= last; i++) {
+      const len = i === t.pieces.length - 1 ? (t.length - i * piece) : piece;
+      total += len;
+      if (t.bitfield && t.bitfield.get(i)) { have += len; continue; }
+      ready = false;
+      const p = t.pieces[i];
+      if (p && typeof p.missing === 'number') have += Math.max(0, len - p.missing);
+    }
+    return { have, total, ready: ready || !!(f.done || f.progress >= 1), peers: t.numPeers, down: t.downloadSpeed };
   }
 
   async list() {

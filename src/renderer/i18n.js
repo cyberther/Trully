@@ -2,6 +2,7 @@
 // French, Italian, Spanish and Japanese live in locales/<lang>.js (same keys).
 (() => {
   const english = Object.freeze({
+    ", subtitrarea în imagine": ", subtitles burned in",
     "Utilizator sau parolă greșită.": "Wrong username or password.",
     "Nu răspunde nimic la {}. Verifică adresa (Jellyfin: de obicei http://IP:8096) și că serverul e pornit.": "Nothing answers at {}. Check the address (Jellyfin: usually http://IP:8096) and that the server is on.",
     "La {} nu răspunde un server Jellyfin.": "There is no Jellyfin server at {}.",

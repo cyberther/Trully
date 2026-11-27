@@ -207,19 +207,38 @@ function render() {
 
 // ---------- pornire ----------
 // La clic, bara de jos apare pe loc cu filmul ales („Pornesc…”), până răspunde Trully.
-function showStarting(file, title) {
-  state.status = { state: 'LOADING', title: title || file.split(/[\\/]/).pop(), file, message: tr("Pornesc…") };
+let pvStarting = false; // am deschis playerul la clic, iar filmul încă n-a sosit
+// pornirea s-a oprit (eroare, Stop, refuz): închidem playerul deschis degeaba
+function abandonStart() {
+  if (!pvStarting) return;
+  pvStarting = false;
+  $('pvWait').hidden = true;
+  if (state.view === 'player') leavePlayer();
+}
+function showStarting(file, title, deviceId) {
+  const name = title || file.split(/[\\/]/).pop();
+  state.status = { state: 'LOADING', title: name, file, message: tr("Pornesc…") };
   renderPlayer();
   syncRowPlayButtons();
   if (state.view === 'home') renderHero();
+  // pe acest calculator: deschidem playerul pe loc, cu „Pornesc…” și apoi progresul torrentului pe el,
+  // ca filmul să apară acolo (nu în spatele paginii pe care ai ajuns între timp)
+  if (deviceId === 'local') {
+    pvStarting = true;
+    if (pv.ended || pv.paused) pvReset(); // filmul de dinainte nu mai rulează în spate
+    $('pvTitle').textContent = name;
+    $('pvWaitText').textContent = tr("Pornesc…");
+    $('pvWait').hidden = false;
+    if (state.view !== 'player') go('player');
+  }
 }
 async function playFile(file, fromStart = false) {
   const d = currentDevice();
   if (!d) { toast(tr("Alege mai întâi televizorul, din colțul de sus."), 'err'); openDevicePop(); return; }
   const before = state.status;
-  showStarting(file);
+  showStarting(file, null, d.id);
   try { await api.invoke('play:file', { file, deviceId: d.id, fromStart }); }
-  catch (e) { if (state.status.state === 'LOADING' && state.status.file === file) { state.status = before; renderPlayer(); } toast(cleanErr(e), 'err'); }
+  catch (e) { if (state.status.state === 'LOADING' && state.status.file === file) { state.status = before; renderPlayer(); } abandonStart(); toast(cleanErr(e), 'err'); }
 }
 
 // ---------- Acasă ----------
@@ -969,8 +988,12 @@ $('subPlus').onclick = () => state.np && api.invoke('subtitle:offset', state.np.
 const thumbs = { pending: false, want: null, last: null };
 async function pumpThumb() {
   if (thumbs.pending || thumbs.want == null) return;
-  const t = thumbs.want; thumbs.want = null; thumbs.pending = true;
-  try { const url = await api.invoke('thumb', t); if (url && !$('preview').hidden) $('previewImg').src = url; } catch (_) {}
+  const want = thumbs.want; thumbs.want = null; thumbs.pending = true;
+  try {
+    const url = await api.invoke('thumb', want);
+    // răspunsul vine pentru filmul cerut; dacă între timp s-a schimbat filmul, nu-l arătăm
+    if (url && !$('preview').hidden && state.np && state.np.file === want.file) $('previewImg').src = url;
+  } catch (_) {}
   thumbs.pending = false; pumpThumb();
 }
 function showPreview(clientX) {
@@ -982,8 +1005,13 @@ function showPreview(clientX) {
   p.hidden = false;
   p.style.left = `${Math.min(r.width - 112, Math.max(112, 7 + frac * (r.width - 14)))}px`;
   $('previewTime').textContent = fmt(t);
-  const key = Math.round(t / 2) * 2;
-  if (key !== thumbs.last) { thumbs.last = key; thumbs.want = key; pumpThumb(); }
+  const sec = Math.round(t / 2) * 2;
+  const key = state.np.file + '|' + sec;
+  if (key !== thumbs.last) {
+    // alt film: scoatem imaginea veche până sosește cadrul filmului ăstuia
+    if (!thumbs.last || !thumbs.last.startsWith(state.np.file + '|')) $('previewImg').removeAttribute('src');
+    thumbs.last = key; thumbs.want = { file: state.np.file, t: sec }; pumpThumb();
+  }
 }
 seek.addEventListener('mousemove', (e) => showPreview(e.clientX));
 seek.addEventListener('mouseleave', () => { if (!state.seeking) $('preview').hidden = true; });
@@ -1105,9 +1133,9 @@ async function playTorrent(t, item, fromStart = false) {
   const d = currentDevice();
   if (!d) { toast(tr("Alege mai întâi televizorul, din colțul de sus."), 'err'); openDevicePop(); return; }
   const before = state.status;
-  if (item.file) showStarting(item.file, item.name);
+  if (item.file) showStarting(item.file, item.name, d.id);
   try { await api.invoke('torrent:play', { infoHash: t.infoHash, index: item.index, deviceId: d.id, fromStart }); }
-  catch (e) { if (state.status.state === 'LOADING' && state.status.file === item.file) { state.status = before; renderPlayer(); } toast(cleanErr(e), 'err'); }
+  catch (e) { if (state.status.state === 'LOADING' && state.status.file === item.file) { state.status = before; renderPlayer(); } abandonStart(); toast(cleanErr(e), 'err'); }
 }
 
 const pctOf = (x) => Math.floor((x || 0) * 100);
@@ -1470,6 +1498,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 api.on('local:load', ({ seq, media, opts }) => {
+  pvStarting = false;
   pvSeq = seq;
   pvReset();
   $('pvTitle').textContent = (media.metadata && media.metadata.title) || '';
@@ -1577,7 +1606,17 @@ function leavePlayer() {
   go(back.view || 'home');
   $('views').scrollTop = back.scroll || 0;
 }
-$('pvBack').onclick = leavePlayer;
+// „Înapoi” de pe film (butonul din player sau butonul „înapoi” al mouse-ului): filmul de pe acest calculator
+// se pune pe pauză, ca să nu ruleze mai departe nevăzut. Îl reiei din bara de jos (clic pe titlu, apoi ▶).
+function backFromPlayer() {
+  if (state.np && state.np.device === tr("Acest calculator") && !pv.paused) {
+    api.invoke('control', { action: 'pause' }).catch(() => {});
+    pv.pause();
+  }
+  leavePlayer();
+}
+$('pvBack').onclick = backFromPlayer;
+window.addEventListener('mouseup', (e) => { if (e.button === 3 && state.view === 'player') { e.preventDefault(); backFromPlayer(); } });
 // din bara de jos, înapoi la film când rulează pe calculator
 $('npTitle').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
 $('npImg').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
@@ -1870,6 +1909,12 @@ for (const id of ['nextEpCancel', 'pvNextCancel']) $(id).onclick = (e) => { e.st
 api.on('nowPlaying', (np) => { state.np = np; renderPlayer(); renderSleep(); renderDevices(); if (!$('avPop').hidden) renderAv(); if (state.view === 'torrents') refreshTorrents(); else render(); });
 api.on('status', (st) => {
   const prev = state.status.state;
+  if (state.view === 'player' && !$('pvWait').hidden) {
+    if (st.state === 'LOADING' && st.message) $('pvWaitText').textContent = st.message;
+    // n-a pornit nimic: înapoi de unde ai pornit, eroarea apare jos
+    if (st.state === 'ERROR' && pv.readyState === 0) { $('pvWait').hidden = true; leavePlayer(); }
+  }
+  if (pvStarting && (st.state === 'ERROR' || st.state === 'IDLE')) abandonStart();
   state.status = { ...state.status, message: undefined, canStartStereo: false, ...st };
   if (st.state === 'ERROR' || st.state === 'DISCONNECTED') { if (st.message) toast(st.message, 'err'); }
   if (st.state === 'IDLE' && !state.np) state.status = { state: 'IDLE' };

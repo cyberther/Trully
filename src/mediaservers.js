@@ -58,12 +58,19 @@ function rangeStream(url, start, end, headers = {}) {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 4) { res.resume(); return go(new URL(res.headers.location, u).href, hops + 1); }
       if (res.statusCode >= 400) { res.resume(); return out.destroy(new Error('HTTP ' + res.statusCode)); }
       // serverul a ignorat Range și trimite tot: sărim peste început
-      if (res.statusCode === 200 && start > 0) {
+      // serverul a trimis tot fișierul (200): sărim peste început și ne oprim la end
+      if (res.statusCode === 200) {
         let skip = start;
+        let left = end - start + 1;
         res.on('data', (c) => {
+          if (left <= 0) return;
           if (skip >= c.length) { skip -= c.length; return; }
-          if (!out.write(skip ? c.subarray(skip) : c)) res.pause();
+          let part = skip ? c.subarray(skip) : c;
           skip = 0;
+          if (part.length > left) part = part.subarray(0, left);
+          left -= part.length;
+          if (!out.write(part)) res.pause();
+          if (left <= 0) { out.end(); req.destroy(); }
         });
         out.on('drain', () => res.resume());
         res.on('end', () => out.end());
@@ -79,14 +86,15 @@ function rangeStream(url, start, end, headers = {}) {
 }
 
 // lungimea și dacă serverul răspunde (o cerere de un octet)
-function probeLength(url, headers = {}, timeout = 5000) {
+function probeLength(url, headers = {}, timeout = 5000, hops = 0) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const mod = u.protocol === 'https:' ? https : http;
     const req = mod.get(u, { headers: { ...headers, Range: 'bytes=0-0' }, timeout }, (res) => {
       res.resume();
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return probeLength(new URL(res.headers.location, u).href, headers, timeout).then(resolve, reject);
+        if (hops >= 4) return reject(Object.assign(new Error('prea multe redirecționări'), { code: 'HTTP' }));
+        return probeLength(new URL(res.headers.location, u).href, headers, timeout, hops + 1).then(resolve, reject);
       }
       if (res.statusCode === 401 || res.statusCode === 403) return reject(Object.assign(new Error('unauthorized'), { code: 'AUTH' }));
       if (res.statusCode >= 400) return reject(Object.assign(new Error('HTTP ' + res.statusCode), { code: 'HTTP' }));

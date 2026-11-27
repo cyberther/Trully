@@ -26,6 +26,18 @@ const { LocalName, LOCAL_NAME } = require('./hostname');
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
 if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', process.env.TRULLY_USERDATA);
 if (!app.requestSingleInstanceLock()) app.quit();
+// Filmul din fereastra Trully: fără planul video hardware al Windows (DirectComposition overlay). Acela rămânea
+// uneori la mărimea de dinainte de ecranul complet, cu imaginea comprimată sus (mai ales cu filmul pe pauză).
+app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
+const STREAM_ERRORS = /ERR_STREAM_WRITE_AFTER_END|ERR_STREAM_DESTROYED|ERR_STREAM_PREMATURE_CLOSE|ECONNRESET|EPIPE|ECONNABORTED/;
+process.on('uncaughtException', (e) => {
+  const msg = (e && (e.code || '') + ' ' + (e.stack || e.message)) || String(e);
+  try { console.log('[trully] eroare prinsă:', msg); } catch (_) {}
+  try { if (typeof send === 'function') send('log', 'eroare prinsă: ' + String(e && e.message)); } catch (_) {}
+  // o conexiune închisă de televizor nu e un motiv de oprire; orice altceva îl doar jurnalizăm
+  if (!STREAM_ERRORS.test(msg)) try { require('electron').dialog.showErrorBox('Trully', String(e && e.message || e)); } catch (_) {}
+});
+process.on('unhandledRejection', (e) => { try { console.log('[trully] promisiune respinsă:', e && (e.stack || e.message || e)); } catch (_) {} });
 
 let win = null;
 let closing = false;
@@ -102,6 +114,7 @@ const log = (msg) => { console.log('[trully]', msg); send('log', String(msg)); }
 
 let quitting = false; // Ieșire din meniul de lângă ceas (sau Windows se închide): atunci chiar ne oprim
 let tray = null;
+const winShape = { maximized: false, bounds: null, busy: false }; // forma ferestrei înainte de ecranul complet
 // pornit de Windows la logare: fără fereastră, doar lângă ceas
 let hiddenStart = process.argv.includes('--hidden');
 
@@ -162,8 +175,38 @@ function createWindow() {
       } catch (_) {}
     }
   });
-  win.on('enter-full-screen', () => send('fullscreen', true));
-  win.on('leave-full-screen', () => send('fullscreen', false));
+  // Cum era fereastra înainte de ecranul complet (maximizată sau mărimea ei), ținut la zi cât nu e pe tot
+  // ecranul; așa revine corect și când intri cu F11 sau butonul din player.
+  const keepShape = () => {
+    if (!win || win.isDestroyed() || win.isFullScreen() || win.isMinimized() || winShape.busy) return;
+    const max = win.isMaximized();
+    const bounds = win.getBounds();
+    // cât intră sau iese din ecranul complet, fereastra are o clipă mărimea ecranului: nu o ținem minte
+    const scr = require('electron').screen.getDisplayMatching(bounds).bounds;
+    if (!max && bounds.width >= scr.width && bounds.height >= scr.height) return;
+    winShape.maximized = max;
+    if (!max) winShape.bounds = bounds;
+  };
+  ['resize', 'move', 'maximize', 'unmaximize', 'show'].forEach((ev) => win.on(ev, keepShape));
+  keepShape();
+  win.on('enter-full-screen', () => { winShape.busy = false; send('fullscreen', true); });
+  // La ieșire refacem forma după ce Windows chiar a terminat ieșirea (nu după un timp fix, care uneori era
+  // prea scurt și lăsa fereastra mai mică, cu filmul comprimat), apoi mai verificăm o dată puțin mai târziu.
+  win.on('leave-full-screen', () => {
+    send('fullscreen', false);
+    const restore = () => {
+      if (!win || win.isDestroyed() || win.isFullScreen()) return;
+      if (winShape.maximized) { if (!win.isMaximized()) win.maximize(); }
+      else if (winShape.bounds && !win.isMaximized()) {
+        const b = win.getBounds(), w = winShape.bounds;
+        if (b.width !== w.width || b.height !== w.height || b.x !== w.x || b.y !== w.y) win.setBounds(w);
+      }
+      win.webContents.invalidate();
+    };
+    winShape.busy = true;
+    setTimeout(restore, 60);
+    setTimeout(() => { restore(); winShape.busy = false; }, 450);
+  });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Doar pentru dezvoltare: TRULLY_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
   // TRULLY_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
@@ -629,6 +672,10 @@ async function fillDurations() {
 
 // Redă un fișier din bibliotecă; după el urmează restul episoadelor serialului.
 async function playFile({ file, deviceId, fromStart = false }) {
+  if (torrentIncomplete(file)) {
+    const ref = torrentRef(file);
+    if (ref) return playTorrent({ infoHash: ref.infoHash, index: ref.index, deviceId, fromStart });
+  }
   queue.length = 0;
   library.upNext(file).forEach((f) => queue.push({ file: f, name: path.basename(f) }));
   if (fromStart) store.clearPosition(file);
@@ -1005,7 +1052,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       }
       send('status', { state: 'LOADING', title: q.name, file: q.file });
     }
-    const direct = nativeTarget || !!surround || (tvApp && !noDirect) || (!noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
+    // DLNA: multe televizoare (LG, Samsung mai vechi) ignoră subtitrarea trimisă separat, așa că o desenăm în imagine
+    const dlnaBurn = dlnaTarget && burn == null && chosen.id !== 'none' && !!chosen.cast;
+    const direct = nativeTarget || !!surround || (tvApp && !noDirect) || (!noDirect && burn == null && !dlnaBurn && media.canDirectPlay(info, audioIndex, settings));
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
@@ -1027,6 +1076,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (dlnaTarget) item.dlna = true;
     if (mode === 'ts') {
       item.ts = new media.TsStream({
+        burnText: dlnaBurn ? { file: path.join(TMP, token + '-sub.srt'), scale: store.settings.subSize || 1,
+          position: store.settings.subPosition || 0, background: !!store.settings.subBackground } : null,
         info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
         copyVideo: !quickStereo && media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(deviceId) / 1000,
       });
@@ -1097,6 +1148,18 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         cancellation?.[Symbol.dispose]();
       }
       attempt.signal.throwIfAborted();
+      if (initialTrack && item.ts && item.ts.burnText) {
+        try {
+          const vtt = await media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles'))
+            .catch(() => (chosen.kind === 'ocr' ? fs.promises.readFile(ocrCachePath(q.file, chosen.index), 'utf8') : Promise.reject(new Error('vtt'))));
+          await fs.promises.mkdir(TMP, { recursive: true });
+          await fs.promises.writeFile(item.ts.burnText.file, media.vttToSrt(media.shiftVtt(vtt, offset)), 'utf8');
+        } catch (e) {
+          log(tr("Nu am putut pregăti subtitrarea „{}”.", chosen.label) + ' ' + e.message);
+          item.ts.burnText = null;
+          item.ts.copyVideo = !quickStereo && media.canCopyVideo(info, settings);
+        }
+      }
     }
 
     const mediaInfo = {
@@ -1147,7 +1210,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     try {
       loaded = await session.load(mediaInfo, {
         autoplay, currentTime: startAt,
-        activeTrackIds: initialTrack ? [initialTrack] : [],
+        activeTrackIds: initialTrack && !(item.ts && item.ts.burnText) ? [initialTrack] : [],
       });
       if (loaded?.playerState === 'IDLE' && loaded.idleReason === 'ERROR') {
         throw new Error(tr("Televizorul nu a acceptat fluxul."));
@@ -1185,7 +1248,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       if (autoPicked && !preparedDolby && !media.isStreaming(q.file)) {
         autoSubtitle(q.file, info, choices, token).catch((e) => log(tr("subtitrare automată: ") + e.message));
       }
-      if (initialTrack && !loaded?.activeTrackIds?.includes(initialTrack)) {
+      if (initialTrack && !(item.ts && item.ts.burnText) && !loaded?.activeTrackIds?.includes(initialTrack)) {
         session.setTracks([initialTrack], textTrackStyle()).catch((e) => {
           if (cur.token === token) send('toast', tr("Televizorul nu a activat subtitrarea: ") + e.message);
         });
@@ -1711,16 +1774,32 @@ ipcMain.handle('torrent:folderReset', () => setTorrentDir(''));
 
 // Șterge filmele descărcate din torrentele din listă (doar fișierele lor, nimic altceva din folder).
 // Torrentele rămân în listă și se pot descărca din nou.
+// Șterge fișierele descărcate ale unui torrent: doar fișierele lui, una câte una, apoi folderele lui
+// rămase goale. Nu șterge niciodată un folder întreg: în el pot fi și fișierele tale, cu același nume.
+async function deleteTorrentFiles(e) {
+  const dir = path.resolve(torrentDir());
+  const inside = (p) => path.resolve(p).startsWith(dir + path.sep);
+  const rel = Array.isArray(e.allPaths) && e.allPaths.length ? e.allPaths : (e.files || []).map((f) => f.path);
+  let removed = 0;
+  const folders = new Set();
+  for (const r of rel) {
+    const p = path.join(torrentDir(), r);
+    if (!inside(p)) continue;
+    try { await fs.promises.unlink(p); removed++; } catch (err) { if (err.code !== 'ENOENT') { log(err.message); continue; } }
+    for (let d = path.dirname(p); inside(d); d = path.dirname(d)) folders.add(d);
+  }
+  // cele mai adânci întâi; rmdir merge doar pe foldere goale
+  for (const d of [...folders].sort((a, b) => b.length - a.length)) { try { fs.rmdirSync(d); } catch (_) {} }
+  for (const f of (e.files || []).map((x) => path.join(torrentDir(), x.path))) if (library.roots.includes(f)) library.removeRoot(f);
+  return removed;
+}
+
 async function deleteTorrentDownloads() {
   const dir = path.resolve(torrentDir());
   let removed = 0;
   for (const e of savedTorrents()) {
-    const files = (e.files || []).map((f) => path.join(torrentDir(), f.path));
-    const target = e.single ? files[0] : e.name && path.join(torrentDir(), e.name);
-    if (!target || !path.resolve(target).startsWith(dir + path.sep) || !fs.existsSync(target)) continue;
-    await fs.promises.rm(target, { recursive: true, force: true }).then(() => { removed++; }, (err) => log(err.message));
-    for (const f of files) if (library.roots.includes(f)) library.removeRoot(f);
-    e.progress = {};
+    const n = await deleteTorrentFiles(e);
+    if (n) { removed++; e.progress = {}; }
   }
   store.save();
   // folderul implicit, rămas gol, îl scoatem și pe el
@@ -1870,13 +1949,15 @@ function prefetchNextEpisode(st) {
 }
 
 async function waitForTorrentStart(q, signal) {
-  const end = Date.now() + 120000;
+  let end = Date.now() + 120000;
+  let lastHave = -1;
   const need = Math.min(q.torrent.length, 3 << 20);
   for (;;) {
     signal.throwIfAborted();
-    const st = await torrentEngine().stats(q.torrent.infoHash, q.torrent.index).catch(() => null);
+    const st = await torrentEngine().startProgress(q.torrent.infoHash, q.torrent.index, need).catch(() => null);
     if (!st) throw new Error(tr("Torrentul a fost oprit."));
-    if (st.done || st.downloaded >= need) return;
+    if (st.ready) return;
+    if (st.have > lastHave) { lastHave = st.have; end = Math.max(end, Date.now() + 120000); }
     if (Date.now() > end) {
       throw new Error(st.peers
         ? tr("Sursele torrentului nu trimit date ({} surse găsite, dar niciuna nu trimite). Încearcă mai târziu sau alt torrent.", st.peers)
@@ -1884,7 +1965,7 @@ async function waitForTorrentStart(q, signal) {
     }
     send('status', { state: 'LOADING', title: q.name, file: q.file,
       message: st.peers
-        ? tr("Descarc începutul filmului: {} MB din {} · {} surse · {} MB/s", (st.downloaded / 1e6).toFixed(1), (need / 1e6).toFixed(0), st.peers, (st.down / 1e6).toFixed(1))
+        ? tr("Descarc începutul filmului: {} MB din {} · {} surse · {} MB/s", (st.have / 1e6).toFixed(1), (st.total / 1e6).toFixed(0), st.peers, (st.down / 1e6).toFixed(1))
         : tr("Caut surse pentru torrent…") });
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -1907,6 +1988,7 @@ function rememberTorrent(t, source) {
   e.length = t.length;
   e.single = !!t.single;
   e.files = t.files.map(({ index, name, path: p, length }) => ({ index, name, path: p, length }));
+  if (Array.isArray(t.allPaths)) e.allPaths = t.allPaths; // toate fișierele (și subtitrări, imagini), pentru ștergere
   if (typeof source === 'string' && /^magnet:/i.test(source.trim())) e.magnet = source.trim();
   if (t.torrentFile) {
     try {
@@ -2180,12 +2262,7 @@ ipcMain.handle('torrent:forget', async (_e, { infoHash, deleteFiles }) => {
   store.save();
   fs.promises.rm(torrentMetaFile(infoHash), { force: true }).catch(() => {});
   if (deleteFiles && e) {
-    const files = (e.files || []).map((f) => path.join(torrentDir(), f.path));
-    const target = e.single ? files[0] : e.name && path.join(torrentDir(), e.name);
-    if (target && path.resolve(target).startsWith(path.resolve(torrentDir()) + path.sep)) {
-      await fs.promises.rm(target, { recursive: true, force: true }).catch((err) => log(err.message));
-    }
-    for (const f of files) if (library.roots.includes(f)) library.removeRoot(f);
+    await deleteTorrentFiles(e);
     library.scan();
     sendLibrary(true);
   }
@@ -2331,18 +2408,13 @@ ipcMain.handle('track:subtitle', (_e, id) => setSubtitle(id));
 
 // Ecran complet pentru toată fereastra (nu doar pentru film), ca bara de comenzi să rămână la îndemână.
 // La ieșire, fereastra revine maximizată dacă era maximizată înainte.
-let wasMaximized = false;
+// (forma ferestrei se reface în evenimentul leave-full-screen, din createWindow)
 ipcMain.handle('window:fullscreen', (_e, on) => {
   if (!win || win.isDestroyed()) return false;
   const want = typeof on === 'boolean' ? on : !win.isFullScreen();
   if (want === win.isFullScreen()) return want;
-  if (want) {
-    wasMaximized = win.isMaximized();
-    win.setFullScreen(true);
-  } else {
-    win.setFullScreen(false);
-    if (wasMaximized) setTimeout(() => { if (win && !win.isDestroyed() && !win.isFullScreen()) win.maximize(); }, 80);
-  }
+  if (want) { winShape.busy = true; setTimeout(() => { if (win && !win.isDestroyed() && !win.isFullScreen()) winShape.busy = false; }, 1500); }
+  win.setFullScreen(want);
   return want;
 });
 
@@ -2535,8 +2607,8 @@ async function setSubtitle(id) {
     send('nowPlaying', nowPlaying()); // selectorul revine la pista curentă până termină OCR
     return;
   }
-  // Subtitrările imagine sunt arse în video, deci schimbarea lor cere repornirea fluxului.
-  if (prev.kind === 'image' || next.kind === 'image') {
+  // Subtitrările imagine sunt arse în video, deci schimbarea lor cere repornirea fluxului (la fel pe DLNA, unde le desenăm pe toate).
+  if (prev.kind === 'image' || next.kind === 'image' || (getDevice(cur.deviceId) || {}).dlna) {
     return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition() });
   }
   const { session, token, item } = cur;
@@ -2920,8 +2992,10 @@ ipcMain.handle('settings:language', (_e, language) => {
 // ---------- Previzualizare la derulare ----------
 
 const thumbCache = new Map(); // `${file}|${t}` -> data URL
-ipcMain.handle('thumb', async (_e, t) => {
+ipcMain.handle('thumb', async (_e, arg) => {
+  const t = typeof arg === 'object' && arg ? arg.t : arg;
   if (!cur.info || !cur.info.video) return null;
+  if (arg && arg.file && arg.file !== cur.info.file) return null;
   const key = cur.info.file + '|' + t;
   if (!thumbCache.has(key)) {
     const jpg = await media.thumbnail(cur.info.file, t, 320, !!(cur.info.video && cur.info.video.hdr));
@@ -3294,6 +3368,12 @@ async function introPrint(file) {
 }
 
 // un episod din torrent încă nedescărcat complet: FFmpeg nu-l poate citi (date lipsă)
+function torrentRef(file) {
+  for (const e of savedTorrents()) {
+    for (const f of e.files || []) if (path.join(torrentDir(), f.path) === file) return { infoHash: e.infoHash, index: f.index };
+  }
+  return null;
+}
 function torrentIncomplete(file) {
   for (const e of savedTorrents()) {
     for (const f of e.files || []) if (path.join(torrentDir(), f.path) === file) return !((e.progress || {})[f.index] >= 1);

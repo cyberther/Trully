@@ -3,6 +3,7 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = t;
   else (window.trullyLocales = window.trullyLocales || {})["it"] = t;
 })({
+  ", subtitrarea în imagine": ", sottotitoli impressi",
   "Utilizator sau parolă greșită.": "Utente o password errati.",
   "Nu răspunde nimic la {}. Verifică adresa (Jellyfin: de obicei http://IP:8096) și că serverul e pornit.": "Non risponde nulla a {}. Controlla l'indirizzo (Jellyfin: di solito http://IP:8096) e che il server sia acceso.",
   "La {} nu răspunde un server Jellyfin.": "A {} non risponde un server Jellyfin.",
