@@ -336,7 +336,8 @@ function renderHero() {
     const playing = ['PLAYING', 'BUFFERING'].includes(st.state);
     pl.textContent = playing ? tr("Pauză") : tr("Continuă");
     useEl.setAttribute('href', playing ? '#i-pause' : '#i-play');
-    prim.onclick = () => api.invoke('control', { action: playing ? 'pause' : 'play' });
+    // la fel ca butonul din bara de jos: reluat pe acest calculator, filmul revine în față
+    prim.onclick = () => $('playBtn').click();
   } else {
     const tv = d ? tr(" pe {}", d.name) : '';
     pl.textContent = (mode === 'resume' ? tr("Continuă") : tr("Pornește")) + tv;
