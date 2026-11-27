@@ -786,7 +786,12 @@ $('ipForm').onsubmit = async (e) => {
 
 // ---------- controale ----------
 const seek = $('seek');
-$('playBtn').onclick = () => api.invoke('control', { action: ['PLAYING', 'BUFFERING'].includes(state.status.state) ? 'pause' : 'play' });
+// Redă / pauză din bara de jos. Când reiei un film de pe acest calculator, playerul revine în față.
+$('playBtn').onclick = () => {
+  const action = ['PLAYING', 'BUFFERING'].includes(state.status.state) ? 'pause' : 'play';
+  if (action === 'play' && state.np && state.np.device === tr("Acest calculator") && state.view !== 'player') go('player');
+  api.invoke('control', { action });
+};
 $('stopBtn').onclick = () => api.invoke('control', { action: 'stop' });
 $('quickStereoBtn').onclick = async () => {
   const button = $('quickStereoBtn');
@@ -1710,6 +1715,7 @@ function renderSettings() {
   $('sTorVpn').checked = !!s.torrentVpnOnly;
   $('sTorClean').checked = !!s.torrentCleanOnQuit;
   $('sMagnet').checked = s.magnetLinks !== false;
+  renderMagnetOwner();
   $('sTray').checked = s.keepInTray !== false;
   $('sLogin').checked = !!s.openAtLogin;
   api.invoke('torrent:folder').then(renderTorDir).catch(() => {});
@@ -2111,3 +2117,17 @@ $('srvForm').addEventListener('submit', async (e) => {
     ok.textContent = tr("Conectează");
   }
 });
+
+// cine deschide linkurile magnet acum (Windows poate ține minte altă aplicație, de exemplu qBittorrent)
+async function renderMagnetOwner() {
+  const box = $('sMagnetOwner');
+  if (state.settings.magnetLinks === false) { box.hidden = true; return; }
+  const o = await api.invoke('magnet:status').catch(() => null);
+  box.hidden = !o || o.trully;
+  if (o && !o.trully) $('sMagnetOwnerText').textContent = tr("Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.", o.name);
+}
+$('sMagnetChoose').onclick = async () => {
+  await api.invoke('magnet:choose').catch(() => {});
+  toast(tr("În Setările Windows, la „magnet”, alege Trully."), 'info', 6000);
+};
+window.addEventListener('focus', () => { if (!$('settings').hidden) renderMagnetOwner(); });

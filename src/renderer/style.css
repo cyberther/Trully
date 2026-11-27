@@ -588,3 +588,9 @@ body:not(.has-player) .toast { bottom: 32px; }
 .srv-pane { display: flex; flex-direction: column; gap: 14px; }
 .srv-pane .net-login-row { margin: 0; }
 #srvDialog .seg { align-self: flex-start; }
+
+.magnet-owner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: -2px 0 10px; }
+.magnet-owner .hint { color: var(--amber); flex: 1 1 240px; }
+
+/* pe Acasă progresul se vede deja pe posterul mare și în bara de jos: cardurile rămân fără linie */
+#homeSeries .tile .progress, #homeMovies .tile .progress { display: none; }

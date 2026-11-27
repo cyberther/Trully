@@ -3,6 +3,10 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = t;
   else (window.trullyLocales = window.trullyLocales || {})["es"] = t;
 })({
+  "Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.": "Ahora Windows abre los enlaces magnet con {}. Elige Trully en la Configuración de Windows, en «magnet».",
+  "Alege Trully în Windows": "Elegir Trully en Windows",
+  "În Setările Windows, la „magnet”, alege Trully.": "En la Configuración de Windows, en «magnet», elige Trully.",
+  "nicio aplicație": "ninguna aplicación",
   ", subtitrarea în imagine": ", subtítulos incrustados",
   "Utilizator sau parolă greșită.": "Usuario o contraseña incorrectos.",
   "Nu răspunde nimic la {}. Verifică adresa (Jellyfin: de obicei http://IP:8096) și că serverul e pornit.": "No responde nada en {}. Comprueba la dirección (Jellyfin: normalmente http://IP:8096) y que el servidor esté encendido.",

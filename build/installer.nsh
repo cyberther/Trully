@@ -155,6 +155,9 @@ FunctionEnd
   ${If} $0 == '"$INSTDIR\Trully.exe" "%1"'
     DeleteRegKey HKCU "Software\Classes\magnet"
   ${EndIf}
+  DeleteRegValue HKCU "Software\RegisteredApplications" "Trully"
+  DeleteRegKey HKCU "Software\Trully\Capabilities"
+  DeleteRegKey HKCU "Software\Classes\Trully.Magnet"
   Delete "$INSTDIR\installer-language.txt"
   Delete "$INSTDIR\installer-magnet.txt"
 !macroend

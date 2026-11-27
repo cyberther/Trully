@@ -2,6 +2,10 @@
 // French, Italian, Spanish and Japanese live in locales/<lang>.js (same keys).
 (() => {
   const english = Object.freeze({
+    "Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.": "Windows currently opens magnet links with {}. Choose Trully in Windows Settings, under “magnet”.",
+    "Alege Trully în Windows": "Choose Trully in Windows",
+    "În Setările Windows, la „magnet”, alege Trully.": "In Windows Settings, under “magnet”, choose Trully.",
+    "nicio aplicație": "no app",
     ", subtitrarea în imagine": ", subtitles burned in",
     "Utilizator sau parolă greșită.": "Wrong username or password.",
     "Nu răspunde nimic la {}. Verifică adresa (Jellyfin: de obicei http://IP:8096) și că serverul e pornit.": "Nothing answers at {}. Check the address (Jellyfin: usually http://IP:8096) and that the server is on.",

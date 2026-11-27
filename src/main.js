@@ -259,10 +259,60 @@ function applyMagnetHandler() {
     }
   } catch (_) { /* instalat fără pagina asta */ }
   try {
-    if (store.settings.magnetLinks !== false) app.setAsDefaultProtocolClient('magnet');
-    else if (app.isDefaultProtocolClient('magnet')) app.removeAsDefaultProtocolClient('magnet');
+    if (store.settings.magnetLinks !== false) { app.setAsDefaultProtocolClient('magnet'); registerMagnetApp(true); }
+    else { if (app.isDefaultProtocolClient('magnet')) app.removeAsDefaultProtocolClient('magnet'); registerMagnetApp(false); }
   } catch (e) { log('magnet: ' + e.message); }
 }
+
+// Windows 10/11: o aplicație nu poate deveni singură „aplicația pentru linkuri magnet” dacă ai ales alta
+// (de exemplu qBittorrent). O înscriem ca opțiune (Capabilities), ca să apară în lista din Setările Windows,
+// unde o alegi o dată. Totul în HKCU, fără drepturi de administrator.
+const MAGNET_PROGID = 'Trully.Magnet';
+function regRun(args) {
+  return new Promise((resolve) => require('child_process').execFile('reg', args, { windowsHide: true, timeout: 8000 },
+    (e, out) => resolve({ ok: !e, out: String(out || '') })));
+}
+async function registerMagnetApp(on) {
+  if (process.platform !== 'win32') return;
+  const exe = process.execPath;
+  const caps = 'HKCU\\Software\\Trully\\Capabilities';
+  if (!on) {
+    await regRun(['delete', 'HKCU\\Software\\RegisteredApplications', '/v', 'Trully', '/f']);
+    await regRun(['delete', 'HKCU\\Software\\Trully\\Capabilities', '/f']);
+    await regRun(['delete', 'HKCU\\Software\\Classes\\' + MAGNET_PROGID, '/f']);
+    return;
+  }
+  const add = (key, name, value) => regRun(['add', key, ...(name == null ? ['/ve'] : ['/v', name]), '/t', 'REG_SZ', '/d', value, '/f']);
+  const cls = 'HKCU\\Software\\Classes\\' + MAGNET_PROGID;
+  await add(cls, null, 'Magnet link (Trully)');
+  await add(cls, 'URL Protocol', '');
+  await add(cls + '\\DefaultIcon', null, `"${exe}",0`);
+  await add(cls + '\\shell\\open\\command', null, `"${exe}" "%1"`);
+  await add(caps, 'ApplicationName', 'Trully');
+  await add(caps, 'ApplicationDescription', 'Trully');
+  await add(caps + '\\URLAssociations', 'magnet', MAGNET_PROGID);
+  await add('HKCU\\Software\\RegisteredApplications', 'Trully', 'Software\\Trully\\Capabilities');
+}
+
+// Cine deschide acum linkurile magnet, întrebat chiar pe Windows (ca browserul): alegerea salvată,
+// altfel aplicația înscrisă pentru „magnet” (de exemplu qBittorrent), altfel intrarea simplă din registru.
+const PROG_NAMES = [[/qbittorrent/i, 'qBittorrent'], [/utorrent/i, 'µTorrent'], [/bittorrent/i, 'BitTorrent'], [/transmission/i, 'Transmission'],
+  [/deluge/i, 'Deluge'], [/vuze|azureus/i, 'Vuze'], [/tixati/i, 'Tixati'], [/stremio/i, 'Stremio'], [/webtorrent/i, 'WebTorrent']];
+async function magnetOwner() {
+  if (process.platform !== 'win32') return { trully: true, name: 'Trully' };
+  const info = await app.getApplicationInfoForProtocol('magnet:?xt=urn:btih:0').catch(() => null);
+  const where = info ? info.path + ' ' + info.name : app.getApplicationNameForProtocol('magnet:?xt=urn:btih:0');
+  if (!where.trim()) return { trully: false, name: tr("nicio aplicație") };
+  const trully = path.resolve(info && info.path ? info.path : '').toLowerCase() === path.resolve(process.execPath).toLowerCase() || /trully/i.test(where);
+  const hit = PROG_NAMES.find(([re]) => re.test(where));
+  return { trully, name: trully ? 'Trully' : hit ? hit[1] : ((info && info.name) || where).replace(/.exe$/i, '') };
+}
+ipcMain.handle('magnet:status', () => magnetOwner().catch(() => null));
+// pagina din Setările Windows unde alegi Trully pentru linkurile magnet
+ipcMain.handle('magnet:choose', async () => {
+  if (app.isPackaged) await registerMagnetApp(true);
+  await shell.openExternal('ms-settings:defaultapps?registeredAppUser=Trully').catch(() => shell.openExternal('ms-settings:defaultapps'));
+});
 
 app.on('second-instance', (_e, argv) => {
   const torrentsIn = torrentArgs(argv);
