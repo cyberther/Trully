@@ -1557,7 +1557,9 @@ api.on('local:load', ({ seq, media, opts }) => {
 
 api.on('local:cmd', ({ seq, cmd, value }) => {
   if (seq !== pvSeq && cmd !== 'stop') return;
-  if (cmd === 'play') pv.play().catch(() => {});
+  // orice reluare a filmului de pe acest calculator (bara, posterul, rândul episodului, telefonul)
+  // aduce playerul în față, ca filmul să nu ruleze nevăzut în spatele altei pagini
+  if (cmd === 'play') { if (state.view !== 'player') go('player'); pv.play().catch(() => {}); }
   else if (cmd === 'pause') pv.pause();
   else if (cmd === 'seek') pv.currentTime = value;
   else if (cmd === 'tracks') { pvTracks(value.ids || []); pvStyle(value.style); }
