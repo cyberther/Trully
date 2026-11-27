@@ -25,7 +25,32 @@ const { LocalName, LOCAL_NAME } = require('./hostname');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
 if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', process.env.TRULLY_USERDATA);
-if (!app.requestSingleInstanceLock()) app.exit(0);
+// A doua pornire (link magnet, fișier) îi dă primei argumentele și se închide normal, fără să facă
+// altceva: app.exit() o oprea înainte să apuce să predea linkul, iar fără oprire crea fereastră și iconiță.
+// Pornit ca administrator (de exemplu de installer, la final): Windows nu lasă programele obișnuite (browserul,
+// la clic pe un link magnet) să-i trimită ceva, iar linkurile se pierdeau fără nicio urmă. Fără argumente,
+// ne repornim ca program obișnuit, prin Explorer, și închidem copia de administrator. O singură dată la
+// câteva secunde, ca să nu intrăm în buclă acolo unde Windows rulează totul ca administrator.
+function runningElevated() {
+  if (process.platform !== 'win32') return false;
+  try { return /S-1-16-12288|S-1-16-16384/.test(require('child_process').execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/groups'], { windowsHide: true, timeout: 4000 }).toString()); }
+  catch (_) { return false; }
+}
+function relaunchUnelevated() {
+  if (!app.isPackaged || process.argv.slice(1).some((a) => !a.startsWith('--'))) return false;
+  if (!runningElevated()) return false;
+  const marker = path.join(os.tmpdir(), 'trully-unelevate.txt');
+  try { if (Date.now() - Number(fs.readFileSync(marker, 'utf8')) < 15000) return false; } catch (_) {}
+  try {
+    fs.writeFileSync(marker, String(Date.now()));
+    require('child_process').spawn('explorer.exe', [process.execPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    return true;
+  } catch (_) { return false; }
+}
+const relaunched = relaunchUnelevated();
+if (relaunched) app.exit(0);
+const primaryInstance = !relaunched && app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
 // Filmul din fereastra Trully: fără planul video hardware al Windows (DirectComposition overlay). Acela rămânea
 // uneori la mărimea de dinainte de ecranul complet, cu imaginea comprimată sus (mai ales cu filmul pe pauză).
 app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
@@ -361,7 +386,8 @@ app.on('second-instance', (_e, argv) => {
 });
 
 app.whenReady().then(async () => {
-  fileLog('──── Trully ' + app.getVersion() + ' pornit · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
+  if (!primaryInstance) return;
+  fileLog('──── Trully ' + app.getVersion() + ' pornit' + (runningElevated() ? ' CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)' : '') + ' · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
