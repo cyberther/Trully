@@ -50,6 +50,8 @@ function frameUrl(file, t, width) {
   return Promise.resolve(frames.get(key));
 }
 function loadFrame(img, file, t, width = 480) {
+  // aceeași imagine, deja încărcată: nu o mai stingem și aprindem din nou
+  if (img.dataset.want === `${file}|${t}` && img.classList.contains('ready')) return;
   img.classList.remove('ready');
   img.dataset.want = `${file}|${t}`;
   const cached = frames.get(frameKey(file, t, width));
@@ -411,8 +413,9 @@ function tileBase(file, t, menuItems, entry) {
   b.tabIndex = 0;
   b.setAttribute('role', 'button');
   const f = h('div', 'frame');
-  const img = h('img');
-  img.alt = '';
+  // imaginea cardului se păstrează între redesenări (de exemplu la clic pe un film de pe Acasă):
+  // altfel fiecare card pornea iar de la transparent și toată pagina „clipea”
+  const img = keptImg('tile|' + state.view + '|' + file + '|' + t);
   f.appendChild(img);
   loadArt(img, entry, file, t);
   b.appendChild(f);
