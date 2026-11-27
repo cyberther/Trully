@@ -25,7 +25,7 @@ const { LocalName, LOCAL_NAME } = require('./hostname');
 
 // Doar pentru dezvoltare: un folder de date separat, ca testele să nu atingă biblioteca reală.
 if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', process.env.TRULLY_USERDATA);
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) app.exit(0);
 // Filmul din fereastra Trully: fără planul video hardware al Windows (DirectComposition overlay). Acela rămânea
 // uneori la mărimea de dinainte de ecranul complet, cu imaginea comprimată sus (mai ales cu filmul pe pauză).
 app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
@@ -33,11 +33,12 @@ const STREAM_ERRORS = /ERR_STREAM_WRITE_AFTER_END|ERR_STREAM_DESTROYED|ERR_STREA
 process.on('uncaughtException', (e) => {
   const msg = (e && (e.code || '') + ' ' + (e.stack || e.message)) || String(e);
   try { console.log('[trully] eroare prinsă:', msg); } catch (_) {}
+  fileLog('eroare prinsă: ' + msg);
   try { if (typeof send === 'function') send('log', 'eroare prinsă: ' + String(e && e.message)); } catch (_) {}
   // o conexiune închisă de televizor nu e un motiv de oprire; orice altceva îl doar jurnalizăm
   if (!STREAM_ERRORS.test(msg)) try { require('electron').dialog.showErrorBox('Trully', String(e && e.message || e)); } catch (_) {}
 });
-process.on('unhandledRejection', (e) => { try { console.log('[trully] promisiune respinsă:', e && (e.stack || e.message || e)); } catch (_) {} });
+process.on('unhandledRejection', (e) => { try { console.log('[trully] promisiune respinsă:', e && (e.stack || e.message || e)); } catch (_) {} fileLog('promisiune respinsă: ' + (e && (e.stack || e.message || e))); });
 
 let win = null;
 let closing = false;
@@ -108,7 +109,22 @@ const send = (ch, data) => {
   if (ch === 'volume' && data) cur.volume = data;
   if (win && !win.isDestroyed()) win.webContents.send(ch, data);
 };
-const log = (msg) => { console.log('[trully]', msg); send('log', String(msg)); };
+// Jurnalul Trully, și pe disc: %APPDATA%\\Trully\\trully.log (ultimul ~1 MB; cel vechi rămâne ca trully.old.log)
+let logFile = null;
+function fileLog(line) {
+  try {
+    if (!logFile) {
+      logFile = path.join(app.getPath('userData'), 'trully.log');
+      try { if (fs.statSync(logFile).size > 1 << 20) fs.renameSync(logFile, path.join(app.getPath('userData'), 'trully.old.log')); } catch (_) {}
+    }
+    const d = new Date();
+    const ts = d.toISOString().slice(0, 10) + ' ' + d.toTimeString().slice(0, 8);
+    fs.appendFileSync(logFile, ts + '  ' + String(line).replace(/\s+$/, '') + '\n');
+  } catch (_) {}
+}
+const log = (msg) => { console.log('[trully]', msg); fileLog(msg); send('log', String(msg)); };
+// linkurile din jurnal: fără parametrii lungi (trackere), ca să rămână lizibil
+const shortArg = (a) => (/^magnet:/i.test(a) ? a.replace(/&tr=[^&]*/g, '').slice(0, 120) : a);
 
 // ---------- Fereastra ----------
 
@@ -207,6 +223,8 @@ function createWindow() {
     setTimeout(restore, 60);
     setTimeout(() => { restore(); winShape.busy = false; }, 450);
   });
+  rendererReady = false;
+  win.webContents.on('did-finish-load', flushPending);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Doar pentru dezvoltare: TRULLY_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
   // TRULLY_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
@@ -244,8 +262,19 @@ const launchArgs = (argv) => argv.slice(app.isPackaged ? 1 : 2);
 function torrentArgs(argv) {
   return launchArgs(argv).filter((a) => /^magnet:\?/i.test(a) || (/\.torrent$/i.test(a) && fs.existsSync(a)));
 }
+let rendererReady = false;
+const pendingTorrents = [];
+const pendingFiles = [];
 function openExternalTorrents(sources) {
-  for (const s of sources) send('torrent:external', s);
+  for (const s of sources) {
+    if (rendererReady && win && !win.isDestroyed()) send('torrent:external', s);
+    else { pendingTorrents.push(s); log('link primit înainte de fereastră: îl deschid după pornire'); }
+  }
+}
+function flushPending() {
+  rendererReady = true;
+  if (pendingFiles.length) addToLibrary(pendingFiles.splice(0));
+  openExternalTorrents(pendingTorrents.splice(0));
 }
 // Trully deschide linkurile magnet (doar în aplicația instalată; în dezvoltare nu atingem Windows-ul)
 function applyMagnetHandler() {
@@ -315,20 +344,24 @@ ipcMain.handle('magnet:choose', async () => {
 });
 
 app.on('second-instance', (_e, argv) => {
+  log('a doua pornire: ' + argv.slice(1).map(shortArg).join(' '));
   const torrentsIn = torrentArgs(argv);
   const files = launchArgs(argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
   // Dacă fereastra s-a închis, repornim după ce se termină curățarea.
   if (closing) {
+    log('a doua pornire în timp ce Trully se închide: o reiau după');
     relaunchFiles ??= [];
     relaunchFiles.push(...files);
     return;
   }
+  if (!app.isReady() || !rendererReady) { pendingFiles.push(...files); openExternalTorrents(torrentsIn); if (app.isReady()) showWindow(); return; }
   showWindow();
   if (files.length) addToLibrary(files);
   openExternalTorrents(torrentsIn);
 });
 
 app.whenReady().then(async () => {
+  fileLog('──── Trully ' + app.getVersion() + ' pornit · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
@@ -377,7 +410,8 @@ app.whenReady().then(async () => {
   // fișiere deschise cu „Deschide cu Trully”
   const args = launchArgs(process.argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
   const torrentsIn = torrentArgs(process.argv);
-  if (args.length || torrentsIn.length) win.webContents.once('did-finish-load', () => { if (args.length) addToLibrary(args); openExternalTorrents(torrentsIn); });
+  pendingFiles.push(...args);
+  pendingTorrents.push(...torrentsIn);
   applyMagnetHandler();
 });
 
@@ -2253,6 +2287,7 @@ ipcMain.handle('torrent:open', (_e, source) => openTorrentSource(source));
 async function openTorrentSource(source) {
   if (!source || !String(source).trim()) throw new Error(tr("Lipește un link magnet sau alege un fișier .torrent."));
   await requireVpn();
+  log('deschid torrentul: ' + shortArg(String(source)));
   let t;
   try {
     t = await torrentEngine().open(source);
@@ -2265,6 +2300,7 @@ async function openTorrentSource(source) {
     torrentEngine().remove(t.infoHash).catch(() => {});
     throw new Error(tr("Torrentul nu conține niciun film."));
   }
+  log('torrent găsit: ' + t.name + ' (' + t.files.length + ' filme)');
   rememberTorrent(t, source);
   // deschis doar ca să vedem ce conține: nu-l ținem conectat până nu pornești ceva din el
   if (!torrentEngine().selected.has(t.infoHash) && !torrentEngine().downloads.has(t.infoHash)) torrentEngine().remove(t.infoHash).catch(() => {});

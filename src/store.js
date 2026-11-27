@@ -56,7 +56,13 @@ class Store {
     return this.data.settings;
   }
 
-  getPosition(file) { return this.data.positions[file] || null; }
+  getPosition(file) {
+    if (this.data.positions[file]) return this.data.positions[file];
+    if (process.platform !== 'win32') return null;
+    const low = String(file).toLowerCase();
+    const k = Object.keys(this.data.positions).find((x) => x.toLowerCase() === low);
+    return k ? this.data.positions[k] : null;
+  }
 
   clearPosition(file) { delete this.data.positions[file]; this.save(); }
 

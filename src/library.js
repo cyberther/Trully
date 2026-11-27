@@ -44,6 +44,10 @@ async function walkNetwork(root) {
   return out.sort();
 }
 
+// pe Windows majusculele din drumuri nu contează; \\\\NAS\\Filme și \\\\nas\\filme sunt același folder
+const fileKey = (p) => (process.platform === 'win32' ? String(p).replace(/\//g, '\\').toLowerCase() : String(p));
+const sameRoot = (a, b) => fileKey(a) === fileKey(b);
+
 const tidy = (s) => s.replace(/[._]+/g, ' ').replace(/\s*[-–]\s*$/, '').replace(/\s+/g, ' ').trim();
 
 // „The.Last.of.Us.S02E06.The.Price.1080p.mkv” → serial, sezon, episod, titlul episodului
@@ -84,7 +88,7 @@ class Library {
   addRoots(paths) {
     let added = 0;
     for (const p of paths) {
-      if (!this.roots.includes(p) && (isNetwork(p) || fs.existsSync(p))) { this.roots.push(p); added++; }
+      if (!this.roots.some((r) => sameRoot(r, p)) && (isNetwork(p) || fs.existsSync(p))) { this.roots.push(p); added++; }
     }
     this.store.save();
     this.scan();
@@ -133,7 +137,19 @@ class Library {
       else walk(r, 0);
     }
     out.push(...this.remote);
-    this.files = [...new Set(out)].filter((f) => !hidden.has(f));
+    // un singur exemplar din fiecare fișier, chiar dacă e prins de două foldere sau scris cu alte majuscule
+    // Dintre scrierile aceluiași fișier (alte majuscule, prins și de folder, și ca fișier adăugat de un torrent)
+    // păstrăm pe cea care are progresul și „văzut” salvate: așa filmul rămâne pe Acasă, la „Continuă”.
+    const data = this.store.data;
+    const score = (f) => (data.positions && data.positions[f] ? 4 : 0) + (data.watched && data.watched[f] ? 2 : 0) + (this.roots.includes(f) ? 1 : 0);
+    const best = new Map();
+    for (const f of out) {
+      if (hidden.has(f)) continue;
+      const k = fileKey(f);
+      const cur = best.get(k);
+      if (!cur || score(f) > score(cur)) best.set(k, f);
+    }
+    this.files = [...best.values()];
     return this.files;
   }
 
