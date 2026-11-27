@@ -1570,14 +1570,20 @@ async function stopPlayback(disconnect) {
   await pruneSurroundCache(surroundCacheFolder(), []).catch((e) => log(e.message));
 }
 
+let lastSentStatus = null;
 function onStatus(st) {
   if (!st) return;
   cur.status = st;
-  send('status', {
+  const out = {
     state: st.playerState, position: st.currentTime || 0,
     duration: (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0,
     volume: st.volume, idleReason: st.idleReason,
-  });
+  };
+  // aceeași stare și aproape aceeași poziție, trimisă de curând: n-o mai trimitem încă o dată
+  const prev = lastSentStatus;
+  const same = prev && prev.state === out.state && prev.idleReason === out.idleReason && prev.duration === out.duration
+    && Math.abs(prev.position - out.position) < 0.75 && Date.now() - prev.at < 900;
+  if (!same) { send('status', out); lastSentStatus = { ...out, at: Date.now() }; }
   savePosition(false);
   if (st.playerState === 'PLAYING') {
     if (!cur.startLogged && cur.loadStartedAt) {
@@ -1609,22 +1615,27 @@ function onStatus(st) {
 function savePosition(force) {
   const st = cur.status;
   if (!cur.info || !st || !st.currentTime) return;
-  if (!force && Date.now() - cur.lastSave < 5000) return;
+  // pauza e un moment bun de salvat: cine pune pauză poate închide calculatorul
+  const paused = st.playerState === 'PAUSED' && cur.lastSavedState !== 'PAUSED';
+  cur.lastSavedState = st.playerState;
+  if (!force && !paused && Date.now() - cur.lastSave < 15000) return;
   cur.lastSave = Date.now();
   store.setPosition(cur.info.file, st.currentTime, cur.info.duration);
-  sendLibrary();
+  if (force || paused || Date.now() - (cur.lastLibrarySend || 0) > 60000) { cur.lastLibrarySend = Date.now(); sendLibrary(); }
 }
 
 function startPolling() {
   stopPolling();
   const session = cur.session;
   let checkingVolume = false;
+  let lastVolume = '';
+  const sendVolume = (v) => { const k = JSON.stringify(v); if (k !== lastVolume) { lastVolume = k; send('volume', v); } };
   const pollVolume = async () => {
     if (checkingVolume || cur.session !== session || session.closed) return;
     checkingVolume = true;
     try {
       const volume = await session.getVolume();
-      if (volume && cur.session === session) send('volume', volume);
+      if (volume && cur.session === session) sendVolume(volume);
     } catch (_) { /* tranzitoriu */ }
     finally { checkingVolume = false; }
   };
@@ -1971,7 +1982,12 @@ function startTorrentStats() {
       const st = await torrentEngine().stats(t.infoHash, t.index).catch(() => null);
       if (!st) { torrentFiles.delete(file); continue; }
       const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
-      if (saved) { saved.progress = saved.progress || {}; saved.progress[t.index] = st.progress; store.save(); }
+      if (saved) {
+        saved.progress = saved.progress || {};
+        const before = saved.progress[t.index] || 0;
+        saved.progress[t.index] = st.progress;
+        if (st.progress >= 1 || st.progress - before >= 0.01 || st.progress < before) store.save();
+      }
       const current = cur.info && cur.info.file === file;
       if (current) send('torrent', st);
       if (st.done && !t.completed) {
