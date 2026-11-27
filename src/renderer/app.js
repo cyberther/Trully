@@ -378,26 +378,44 @@ const seriesKeyOf = (e) => {
   return s ? s.key : null;
 };
 // Un serial venit dintr-un torrent se deschide pe pagina torrentului, unde sunt toate episoadele
-// (în Bibliotecă ajung doar cele descărcate). Dintre torrentele serialului îl alegem pe cel cu cele
-// mai multe episoade (sezonul întreg, nu un episod descărcat separat); dacă Biblioteca are mai multe
-// episoade decât oricare torrent (din mai multe surse), deschidem pagina serialului din Bibliotecă.
+// (în Bibliotecă ajung doar cele descărcate). Când serialul are câte un torrent pe sezon, îl deschidem
+// pe cel cu episodul la care ești: cel care rulează, apoi cel de continuat, apoi cel văzut ultimul;
+// abia la egalitate contează câte episoade are. Dacă Biblioteca are episoade pe care niciun torrent
+// nu le are (din alte surse), deschidem pagina serialului din Bibliotecă.
 const seriesKeyNorm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const normPath = (p) => String(p).replace(/\\/g, '/').toLowerCase();
 function torrentOfSeries(key) {
   const s = (state.library.series || []).find((x) => x.key === key);
   if (!s) return null;
-  const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
-  const files = new Set(s.episodes.map((e) => norm(e.file)));
+  const files = new Set(s.episodes.map((e) => normPath(e.file)));
+  const nextFile = s.next ? normPath(s.next.file) : null;
+  const covered = new Set();
   let best = null;
-  let bestCount = 0;
+  let bestScore = null;
   for (const t of state.torrents || []) {
-    const eps = new Set(t.items
-      .filter((it) => files.has(norm(it.file)) || (it.kind === 'episode' && seriesKeyNorm(it.series) === key))
-      .map((it) => it.code || it.file));
-    if (eps.size > bestCount) { best = t; bestCount = eps.size; }
+    const mine = t.items.filter((it) => files.has(normPath(it.file)) || (it.kind === 'episode' && seriesKeyNorm(it.series) === key));
+    if (!mine.length) continue;
+    const eps = new Set(mine.map((it) => it.code || it.file));
+    eps.forEach((c) => covered.add(c));
+    const score = [
+      mine.some((it) => it.playing) ? 1 : 0,
+      nextFile && mine.some((it) => normPath(it.file) === nextFile) ? 1 : 0,
+      Math.max(0, ...mine.map((it) => it.lastAt || 0)),
+      eps.size,
+    ];
+    const i = bestScore ? score.findIndex((v, j) => v !== bestScore[j]) : 0;
+    const better = !bestScore || (i >= 0 && score[i] > bestScore[i]);
+    if (better) { best = t; bestScore = score; }
   }
-  const inLibrary = new Set(s.episodes.map((e) => e.code || e.file)).size;
-  return best && bestCount >= inLibrary ? best : null;
+  const inLibrary = new Set(s.episodes.map((e) => e.code || e.file));
+  const allThere = [...inLibrary].every((c) => covered.has(c));
+  return best && allThere ? best : null;
 }
+// Serialul unui torrent (pentru a găsi celelalte sezoane, venite în alte torrente)
+const torrentSeriesKey = (t) => {
+  const e = t && t.kind === 'series' && t.items.find((x) => x.kind === 'episode' && x.series);
+  return e ? seriesKeyNorm(e.series) : null;
+};
 function openSeries(key) {
   const t = torrentOfSeries(key);
   if (!t) { go('series', { seriesKey: key }); return; }
@@ -1348,19 +1366,32 @@ function renderTorrentDetail(t) {
     tp.onclick = () => playTorrent(t, target);
   }
 
-  // sezoanele
+  // sezoanele: ale torrentului, plus cele ale aceluiași serial venite în alte torrente
+  // (un clic pe unul din ele deschide torrentul lui)
   const seasons = t.seasons;
   const tabs = $('torSeasons');
   if (state.torSeason == null || !seasons.includes(state.torSeason)) {
     const ref = t.items.find((x) => x.playing) || target;
     state.torSeason = (ref && ref.season) || seasons[0] || null;
   }
+  const sKey = torrentSeriesKey(t);
+  const elsewhere = new Map();
+  if (sKey) {
+    for (const o of state.torrents || []) {
+      if (o.infoHash === t.infoHash || torrentSeriesKey(o) !== sKey) continue;
+      for (const n of o.seasons || []) if (n != null && !seasons.includes(n) && !elsewhere.has(n)) elsewhere.set(n, o);
+    }
+  }
+  const allSeasons = [...seasons, ...elsewhere.keys()].sort((a, b) => a - b);
   tabs.innerHTML = '';
-  tabs.hidden = seasons.length < 2;
-  for (const n of seasons) {
+  tabs.hidden = allSeasons.length < 2;
+  for (const n of allSeasons) {
     const b = h('button', 'seg-btn', tr("Sezonul {}", n));
     b.setAttribute('aria-selected', String(n === state.torSeason));
-    b.onclick = () => { state.torSeason = n; renderTorrentDetail(t); };
+    const other = elsewhere.get(n);
+    b.onclick = other
+      ? () => { state.torrentOpen = other.infoHash; state.torSeason = n; renderTorrents(); $('views').scrollTop = 0; }
+      : () => { state.torSeason = n; renderTorrentDetail(t); };
     tabs.appendChild(b);
   }
   const shown = seasons.length > 1 ? t.items.filter((x) => x.kind !== 'episode' || x.season === state.torSeason) : t.items;
