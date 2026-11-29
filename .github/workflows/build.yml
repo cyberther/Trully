@@ -77,11 +77,26 @@ jobs:
         with:
           path: installers
           merge-multiple: true
-      - name: Release cu installerele de Mac și Windows
+      - name: Versiunea și notele
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(node -p "require('./package.json').version")"; fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          notes="docs/release-notes/$TAG.md"
+          if [ ! -f "$notes" ]; then notes="$RUNNER_TEMP/notes.md"; echo "Trully ${TAG#v}" > "$notes"; fi
+          echo "NOTES=$notes" >> "$GITHUB_ENV"
+      - name: Release în Trully
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(node -p "require('./package.json').version")"; fi
-          notes="docs/release-notes/$TAG.md"
-          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
-          gh release create "$TAG" installers/*.dmg installers/*.exe --target "$GITHUB_SHA" --title "Trully ${TAG#v}" "$@"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG există deja aici"; exit 0; fi
+          gh release create "$TAG" installers/*.dmg installers/*.exe --target "$GITHUB_SHA" --title "Trully ${TAG#v}" --notes-file "$NOTES"
+      # Repo-ul public de descărcări (cyberther/trully-releases). Cheia: secretul TRULLY_RELEASES_TOKEN, un token
+      # fine-grained cu Contents: Read and write doar pe trully-releases. Fără el, pasul e sărit.
+      - name: Release în trully-releases
+        env:
+          GH_TOKEN: ${{ secrets.TRULLY_RELEASES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::warning::Lipsește secretul TRULLY_RELEASES_TOKEN; Release-ul nu e publicat în trully-releases"; exit 0; fi
+          R=cyberther/trully-releases
+          if gh release view "$TAG" -R "$R" >/dev/null 2>&1; then echo "$TAG există deja în $R"; exit 0; fi
+          gh release create "$TAG" installers/*.dmg installers/*.exe -R "$R" --title "Trully ${TAG#v}" --notes-file "$NOTES"
