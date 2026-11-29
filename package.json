@@ -41,6 +41,7 @@
       "src/**/*",
       "!src/selftest.js",
       "package.json",
+      "stubs/**/*",
       "!**/*.map",
       "!**/*.d.ts",
       "!**/*.d.mts",
