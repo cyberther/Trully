@@ -1,7 +1,7 @@
 {
   "name": "trully",
   "productName": "Trully",
-  "version": "0.25.4",
+  "version": "0.26.0",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Trully",
@@ -10,7 +10,8 @@
   "scripts": {
     "start": "electron .",
     "icon": "node scripts/make-icon.js",
-    "dist": "node scripts/fetch-ffmpeg.js && node scripts/fetch-mpv.js && node scripts/make-icon.js && electron-builder --win nsis --x64"
+    "dist": "node scripts/fetch-ffmpeg.js && node scripts/fetch-mpv.js && node scripts/make-icon.js && electron-builder --win nsis --x64",
+    "dist:mac": "node scripts/fetch-ffmpeg.js && electron-builder --mac dmg --arm64"
   },
   "dependencies": {
     "bonjour-service": "^1.3.0",
@@ -67,7 +68,18 @@
     ],
     "win": {
       "target": "nsis",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "vendor/ffmpeg",
+          "to": "ffmpeg",
+          "filter": [
+            "*.exe",
+            "LICENSE.txt",
+            "VERSION"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -90,18 +102,47 @@
       "displayLanguageSelector": true,
       "artifactName": "Trully-Setup-${version}.${ext}"
     },
+    "mac": {
+      "target": "dmg",
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.video",
+      "identity": null,
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "12.0",
+      "extraResources": [
+        {
+          "from": "vendor/ffmpeg",
+          "to": "ffmpeg",
+          "filter": [
+            "ffmpeg",
+            "ffprobe",
+            "LICENSE.txt",
+            "VERSION"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Trully caută televizoarele și Chromecast-urile din rețeaua de acasă și le trimite filmele.",
+        "NSBonjourServices": [
+          "_googlecast._tcp",
+          "_trully._tcp"
+        ],
+        "LSMultipleInstancesProhibited": true
+      },
+      "protocols": [
+        {
+          "name": "Magnet link",
+          "schemes": [
+            "magnet"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "Trully-${version}-mac-${arch}.${ext}",
+      "title": "Trully ${version}"
+    },
     "npmRebuild": false,
-    "extraResources": [
-      {
-        "from": "vendor/ffmpeg",
-        "to": "ffmpeg",
-        "filter": [
-          "*.exe",
-          "LICENSE.txt",
-          "VERSION"
-        ]
-      }
-    ],
     "afterPack": "scripts/after-pack.js",
     "electronLanguages": [
       "ro",

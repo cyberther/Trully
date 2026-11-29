@@ -2014,7 +2014,7 @@ api.on('status', (st) => {
 api.on('volume', renderVolume);
 api.on('dolbyProgress', (message) => { state.dolbyProgress = message; renderPlayer(); });
 function renderEncoder(e) {
-  $('sEncoder').textContent = ({ h264_nvenc: tr("NVIDIA NVENC (placa video)"), h264_qsv: tr("Intel Quick Sync (placa video)"), h264_amf: tr("AMD AMF (placa video)"), libx264: tr("x264 (procesor)") })[e] || e;
+  $('sEncoder').textContent = ({ h264_nvenc: tr("NVIDIA NVENC (placa video)"), h264_qsv: tr("Intel Quick Sync (placa video)"), h264_amf: tr("AMD AMF (placa video)"), h264_videotoolbox: tr("Apple VideoToolbox (cipul Mac-ului)"), libx264: tr("x264 (procesor)") })[e] || e;
 }
 api.on('encoder', renderEncoder);
 api.on('log', (line) => { const el = $('log'); el.textContent = (el.textContent + new Date().toLocaleTimeString(locale()) + '  ' + line + '\n').slice(-20000); });

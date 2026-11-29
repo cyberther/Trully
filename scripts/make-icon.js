@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const FF = fs.existsSync(path.join(root, 'vendor', 'ffmpeg', 'ffmpeg.exe')) ? path.join(root, 'vendor', 'ffmpeg', 'ffmpeg.exe') : require('ffmpeg-static');
+const VENDOR_FF = path.join(root, 'vendor', 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+const FF = fs.existsSync(VENDOR_FF) ? VENDOR_FF : require('ffmpeg-static');
 const SRC = path.join(root, 'build', 'icon-source.webp');
 const YORKIE = path.join(root, 'build', 'icon-yorkie.webp');
 const BG = '0x014F55'; // fundalul iconiței
@@ -71,6 +72,9 @@ function tvScene(out) {
 // Windows (installer, scurtătură, bara de activități) și fereastra Trully
 rounded(512, path.join(root, 'build', 'icon.png'));
 rounded(256, path.join(root, 'src', 'renderer', 'icon.png'));
+// Mac (Dock, Finder): pătratul rotunjit la 824 px pe o pânză transparentă de 1024, cu marginea cerută de macOS
+ff(['-f', 'lavfi', '-i', 'color=c=black@0:s=1024x1024:d=0.04,format=rgba', '-i', YORKIE, '-filter_complex',
+  '[1:v]scale=824:824:flags=lanczos,format=rgba[f];[0:v][f]overlay=100:100,format=rgba', '-frames:v', '1', out(path.join(root, 'build', 'icon-mac.png'))]);
 // telecomanda de pe telefon (iOS / Android taie singure colțurile; „maskable” cere chipul în cercul de 80%)
 filled(192, 0.8, path.join(root, 'src', 'remote', 'icon-192.png'));
 filled(512, 0.8, path.join(root, 'src', 'remote', 'icon-512.png'));
