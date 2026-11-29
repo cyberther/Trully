@@ -325,8 +325,15 @@ function applyMagnetHandler() {
       store.setSettings({ magnetLinks: fs.readFileSync(file, 'utf8').trim() !== 'off', magnetInstallerAt: at });
     }
   } catch (_) { /* instalat fără pagina asta */ }
+  // Mac: pornit din dmg sau din Downloads, macOS rulează o copie temporară (App Translocation), iar
+  // înregistrarea pentru linkurile magnet nu ține. Doar o notăm în jurnal; interfața arată cum se rezolvă.
+  if (process.platform === 'darwin' && isTranslocated()) log('rulez dintr-o copie temporară (App Translocation): mută Trully în Applications');
   try {
-    if (store.settings.magnetLinks !== false) { app.setAsDefaultProtocolClient('magnet'); registerMagnetApp(true); }
+    if (store.settings.magnetLinks !== false) {
+      const ok = app.setAsDefaultProtocolClient('magnet');
+      if (process.platform === 'darwin') log('linkuri magnet: ' + (ok ? 'Trully e aplicația implicită' : 'macOS nu a acceptat Trully ca aplicație implicită'));
+      registerMagnetApp(true);
+    }
     else { if (app.isDefaultProtocolClient('magnet')) app.removeAsDefaultProtocolClient('magnet'); registerMagnetApp(false); }
   } catch (e) { log('magnet: ' + e.message); }
 }
@@ -365,7 +372,17 @@ async function registerMagnetApp(on) {
 // altfel aplicația înscrisă pentru „magnet” (de exemplu qBittorrent), altfel intrarea simplă din registru.
 const PROG_NAMES = [[/qbittorrent/i, 'qBittorrent'], [/utorrent/i, 'µTorrent'], [/bittorrent/i, 'BitTorrent'], [/transmission/i, 'Transmission'],
   [/deluge/i, 'Deluge'], [/vuze|azureus/i, 'Vuze'], [/tixati/i, 'Tixati'], [/stremio/i, 'Stremio'], [/webtorrent/i, 'WebTorrent']];
+const isTranslocated = () => process.platform === 'darwin' && /\/AppTranslocation\//.test(process.execPath);
 async function magnetOwner() {
+  if (process.platform === 'darwin') {
+    if (isTranslocated()) return { trully: false, translocated: true, name: 'Trully' };
+    if (app.isDefaultProtocolClient('magnet')) return { trully: true, name: 'Trully' };
+    const info = await app.getApplicationInfoForProtocol('magnet:?xt=urn:btih:0').catch(() => null);
+    const name = (info && info.name) || app.getApplicationNameForProtocol('magnet:?xt=urn:btih:0') || '';
+    if (/trully/i.test(name)) return { trully: true, name: 'Trully' };
+    const hit = PROG_NAMES.find(([re]) => re.test(name));
+    return { trully: false, name: hit ? hit[1] : name.replace(/\.app$/i, '') || tr("nicio aplicație") };
+  }
   if (process.platform !== 'win32') return { trully: true, name: 'Trully' };
   const info = await app.getApplicationInfoForProtocol('magnet:?xt=urn:btih:0').catch(() => null);
   const where = info ? info.path + ' ' + info.name : app.getApplicationNameForProtocol('magnet:?xt=urn:btih:0');
@@ -378,7 +395,10 @@ ipcMain.handle('magnet:status', () => magnetOwner().catch(() => null));
 // pagina din Setările Windows unde alegi Trully pentru linkurile magnet
 ipcMain.handle('magnet:choose', async () => {
   // Mac: alegerea se face direct, fără o pagină de setări a sistemului
-  if (process.platform === 'darwin') { if (app.isPackaged) app.setAsDefaultProtocolClient('magnet'); return; }
+  if (process.platform === 'darwin') {
+    if (isTranslocated()) return { ok: false, translocated: true };
+    return { ok: app.isPackaged ? app.setAsDefaultProtocolClient('magnet') : false };
+  }
   if (app.isPackaged) await registerMagnetApp(true);
   await shell.openExternal('ms-settings:defaultapps?registeredAppUser=Trully').catch(() => shell.openExternal('ms-settings:defaultapps'));
 });
