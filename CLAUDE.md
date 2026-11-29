@@ -10,7 +10,8 @@ Comentariile și textele din interfață sunt în română; textele noi trec pri
 - `npm run dist:mac`: dmg pentru Mac Apple Silicon (`dist/Trully-<v>-mac-arm64.dmg`), rulează doar pe macOS
 - CI: `.github/workflows/build.yml` compilează ambele la fiecare push; installerele sunt în Actions → rularea → Artifacts
 - Release: crește versiunea în package.json, scrie `docs/release-notes/vX.Y.Z.md`, apoi `git tag vX.Y.Z && git push origin vX.Y.Z`;
-  CI publică singur Release-ul cu `dmg` și `exe`
+  CI publică singur Release-ul cu `dmg` și `exe` (sau: Actions → Build → Run workflow cu „release” bifat), în Trully
+  și în repo-ul de descărcări `cyberther/trully-releases` (cu secretul `TRULLY_RELEASES_TOKEN`)
 
 ## Unde e codul legat de sistem
 - `src/media.js`: binarele FFmpeg (`.exe` doar pe Windows) și encoderele (NVENC/Quick Sync/AMF pe Windows, VideoToolbox pe Mac, x264 rezervă)
