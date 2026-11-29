@@ -17,8 +17,9 @@ function binary(name, fallback) {
   // ffmpeg-static / ffprobe-static sunt doar pentru dezvoltare (în aplicația instalată e FFmpeg din resources)
   try { return fallback(); } catch (_) { return name; }
 }
-const FFMPEG = binary('ffmpeg.exe', () => unpacked(require('ffmpeg-static')));
-const FFPROBE = binary('ffprobe.exe', () => unpacked(require('ffprobe-static').path));
+const EXE = process.platform === 'win32' ? '.exe' : '';
+const FFMPEG = binary('ffmpeg' + EXE, () => unpacked(require('ffmpeg-static')));
+const FFPROBE = binary('ffprobe' + EXE, () => unpacked(require('ffprobe-static').path));
 
 const SEGMENT = 6; // secunde per segment HLS
 const VIDEO_EXT = ['.mp4', '.m4v', '.mkv', '.avi', '.mov', '.webm', '.ts', '.m2ts', '.mts', '.wmv', '.flv', '.mpg', '.mpeg', '.vob', '.3gp', '.ogv', '.divx', '.xvid', '.rmvb'];
@@ -46,6 +47,8 @@ const isStreaming = (file) => inputs.has(file);
 const ENCODERS = {
   h264_nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0', '-profile:v', 'high', '-forced-idr', '1'],
   h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '23', '-profile:v', 'high'],
+  // Mac (Apple Silicon și Intel): encoderul hardware al sistemului
+  h264_videotoolbox: ['-c:v', 'h264_videotoolbox', '-q:v', '60', '-profile:v', 'high', '-allow_sw', '0', '-realtime', '1'],
   h264_amf: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '24', '-profile:v', 'high'],
   libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-level', '4.1'],
 };
@@ -54,7 +57,8 @@ let encoderPromise = null;
 function detectEncoder() {
   if (!encoderPromise) {
     encoderPromise = (async () => {
-      for (const name of ['h264_nvenc', 'h264_qsv', 'h264_amf']) {
+      const candidates = process.platform === 'darwin' ? ['h264_videotoolbox'] : ['h264_nvenc', 'h264_qsv', 'h264_amf'];
+      for (const name of candidates) {
         try {
           await run(FFMPEG, ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=0.5',
             '-pix_fmt', 'yuv420p', ...ENCODERS[name], '-f', 'null', '-'], { timeout: 15000 });

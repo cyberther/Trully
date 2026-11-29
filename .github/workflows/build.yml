@@ -1,0 +1,57 @@
+# Compilează installerele Trully: dmg pentru Mac (Apple Silicon) și exe pentru Windows.
+# Rulează la push pe main sau mac-support, la pull request și din tabul Actions (Run workflow).
+# Rezultatele se descarcă din pagina rulării, secțiunea Artifacts.
+name: Build
+
+on:
+  push:
+    branches: [main, mac-support]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-14 # Apple Silicon (arm64)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: FFmpeg pentru Mac
+        run: node scripts/fetch-ffmpeg.js
+      - name: Ce știe FFmpeg-ul inclus (encoder hardware, tone mapping, subtitrări)
+        run: |
+          vendor/ffmpeg/ffmpeg -hide_banner -encoders | grep -E "videotoolbox|libx264" || true
+          vendor/ffmpeg/ffmpeg -hide_banner -filters | grep -E " (zscale|tonemap|subtitles) " || true
+      - name: Installer dmg
+        run: npx electron-builder --mac dmg --arm64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Trully-mac-arm64
+          path: dist/*.dmg
+          retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Installer exe
+        run: npm run dist -- --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Trully-windows-x64
+          path: dist/*.exe
+          retention-days: 14
