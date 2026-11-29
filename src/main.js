@@ -78,6 +78,12 @@ function installedLanguage() {
       if (['en', 'fr', 'it', 'es', 'ja'].includes(code)) return code;
     } catch (_) { /* older installer */ }
   }
+  // Mac / Linux: fără installer cu alegerea limbii, luăm limba sistemului dacă Trully o are
+  if (process.platform !== 'win32') {
+    const sys = (app.getPreferredSystemLanguages?.()[0] || app.getLocale() || '').slice(0, 2).toLowerCase();
+    if (['en', 'fr', 'it', 'es', 'ja', 'ro'].includes(sys)) return sys;
+    return 'en';
+  }
   return 'ro';
 }
 
@@ -168,8 +174,10 @@ function showWindow() {
 }
 
 function createTray() {
-  if (tray || process.platform !== 'win32') return;
-  const img = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon.png')).resize({ width: 16, height: 16 });
+  if (tray || !['win32', 'darwin'].includes(process.platform)) return;
+  // pe Mac iconița stă în bara de meniu, sus, lângă ceas
+  const size = process.platform === 'darwin' ? 18 : 16;
+  const img = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'icon.png')).resize({ width: size, height: size });
   tray = new Tray(img);
   tray.setToolTip('Trully');
   const menu = () => Menu.buildFromTemplate([
@@ -178,15 +186,19 @@ function createTray() {
     { label: tr("Ieșire"), click: () => { quitting = true; if (win && !win.isDestroyed()) win.close(); else app.quit(); } },
   ]);
   tray.setContextMenu(menu());
-  tray.on('click', showWindow);
+  // pe Mac clicul deschide meniul (ca la celelalte iconițe din bara de meniu)
+  if (process.platform !== 'darwin') tray.on('click', showWindow);
   tray.on('double-click', showWindow);
   tray.refreshMenu = () => tray.setContextMenu(menu());
 }
 
 // Pornire odată cu Windows (doar în aplicația instalată), fără fereastră
 function applyOpenAtLogin() {
-  if (!app.isPackaged || process.platform !== 'win32') return;
-  try { app.setLoginItemSettings({ openAtLogin: !!store.settings.openAtLogin, args: ['--hidden'] }); }
+  if (!app.isPackaged || !['win32', 'darwin'].includes(process.platform)) return;
+  try {
+    if (process.platform === 'darwin') app.setLoginItemSettings({ openAtLogin: !!store.settings.openAtLogin, openAsHidden: true });
+    else app.setLoginItemSettings({ openAtLogin: !!store.settings.openAtLogin, args: ['--hidden'] });
+  }
   catch (e) { log('login: ' + e.message); }
 }
 
@@ -195,9 +207,10 @@ function createWindow() {
     show: !hiddenStart,
     width: 1280, height: 820, minWidth: 940, minHeight: 620,
     backgroundColor: '#0B0B0F', title: 'Trully', autoHideMenuBar: true,
-    // bară de titlu proprie; butoanele de fereastră rămân cele native ale Windows
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0B0B0F', symbolColor: '#BDB7AE', height: 52 },
+    // bară de titlu proprie; butoanele de fereastră rămân cele native (Windows: dreapta, Mac: semafoarele din stânga)
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } }
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#0B0B0F', symbolColor: '#BDB7AE', height: 52 } }),
     icon: path.join(__dirname, 'renderer', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -364,9 +377,27 @@ async function magnetOwner() {
 ipcMain.handle('magnet:status', () => magnetOwner().catch(() => null));
 // pagina din Setările Windows unde alegi Trully pentru linkurile magnet
 ipcMain.handle('magnet:choose', async () => {
+  // Mac: alegerea se face direct, fără o pagină de setări a sistemului
+  if (process.platform === 'darwin') { if (app.isPackaged) app.setAsDefaultProtocolClient('magnet'); return; }
   if (app.isPackaged) await registerMagnetApp(true);
   await shell.openExternal('ms-settings:defaultapps?registeredAppUser=Trully').catch(() => shell.openExternal('ms-settings:defaultapps'));
 });
+
+// Mac: linkurile magnet, fișierele .torrent și filmele deschise cu Trully vin prin evenimente, nu în argv.
+// Pot sosi înainte ca aplicația să fie gata, așa că trec prin același drum ca a doua pornire de pe Windows.
+function openFromMac(arg) {
+  if (closing) return;
+  const torrentsIn = /^magnet:\?/i.test(arg) || /\.torrent$/i.test(arg) ? [arg] : [];
+  const files = torrentsIn.length ? [] : [arg];
+  if (!app.isReady() || !rendererReady) { pendingFiles.push(...files); pendingTorrents.push(...torrentsIn); if (app.isReady()) showWindow(); return; }
+  showWindow();
+  if (files.length) addToLibrary(files);
+  openExternalTorrents(torrentsIn);
+}
+app.on('open-url', (e, url) => { e.preventDefault(); log('deschis din sistem: ' + shortArg(url)); openFromMac(url); });
+app.on('open-file', (e, file) => { e.preventDefault(); log('deschis din sistem: ' + shortArg(file)); openFromMac(file); });
+// Mac: clic pe iconița din Dock cu fereastra ascunsă
+app.on('activate', () => { if (app.isReady()) showWindow(); });
 
 app.on('second-instance', (_e, argv) => {
   log('a doua pornire: ' + argv.slice(1).map(shortArg).join(' '));

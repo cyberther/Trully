@@ -14,7 +14,27 @@ const SHA256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
 const out = path.join(__dirname, '..', 'vendor', 'ffmpeg');
 const stamp = path.join(out, 'VERSION');
 
+// Mac: FFmpeg din ffmpeg-static / ffprobe-static (binarele pentru procesorul Mac-ului pe care rulează
+// npm install), copiate în vendor/ffmpeg, ca installerul să le aibă în resources/ffmpeg ca pe Windows.
+function fromStatic() {
+  fs.mkdirSync(out, { recursive: true });
+  const ffmpeg = require('ffmpeg-static');
+  const ffprobe = require('ffprobe-static').path;
+  for (const [src, name] of [[ffmpeg, 'ffmpeg'], [ffprobe, 'ffprobe']]) {
+    if (!src || !fs.existsSync(src)) throw new Error(name + ' lipsește din ' + name + '-static (rulează npm install)');
+    fs.copyFileSync(src, path.join(out, name));
+    fs.chmodSync(path.join(out, name), 0o755);
+  }
+  const lic = path.join(path.dirname(require.resolve('ffmpeg-static/package.json')), 'ffmpeg.LICENSE');
+  if (fs.existsSync(lic)) fs.copyFileSync(lic, path.join(out, 'LICENSE.txt'));
+  const v = require('ffmpeg-static/package.json').version;
+  fs.writeFileSync(stamp, 'static-' + v + '\n');
+  const info = execFileSync(path.join(out, 'ffmpeg'), ['-hide_banner', '-version']).toString().split('\n')[0];
+  console.log(`FFmpeg pus în vendor/ffmpeg din ffmpeg-static ${v}: ${info}`);
+}
+
 (async () => {
+  if (process.platform !== 'win32') return fromStatic();
   if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8').trim() === VERSION
     && fs.existsSync(path.join(out, 'ffmpeg.exe')) && fs.existsSync(path.join(out, 'ffprobe.exe'))) {
     console.log(`FFmpeg ${VERSION} e deja în vendor/ffmpeg`);
