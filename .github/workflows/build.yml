@@ -33,6 +33,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Motorul de torrente se încarcă (webtorrent + webrtc-polyfill)
+        run: |
+          node -e "Promise.all([import('webrtc-polyfill'), import('webtorrent')]).then(() => console.log('torrente OK'))"
       - name: FFmpeg pentru Mac
         run: node scripts/fetch-ffmpeg.js
       - name: Ce știe FFmpeg-ul inclus (encoder hardware, tone mapping, subtitrări)
@@ -41,6 +44,8 @@ jobs:
           vendor/ffmpeg/ffmpeg -hide_banner -filters | grep -E " (zscale|tonemap|subtitles) " || true
       - name: Installer dmg
         run: npx electron-builder --mac dmg --arm64 --publish never
+      - name: Installerul conține webrtc-polyfill
+        run: npx --yes @electron/asar list dist/mac-arm64/Trully.app/Contents/Resources/app.asar | grep -q "webrtc-polyfill/index.js"
       - uses: actions/upload-artifact@v4
         with:
           name: Trully-mac-arm64
@@ -57,8 +62,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Motorul de torrente se încarcă (webtorrent + webrtc-polyfill)
+        run: |
+          node -e "Promise.all([import('webrtc-polyfill'), import('webtorrent')]).then(() => console.log('torrente OK'))"
       - name: Installer exe
         run: npm run dist -- --publish never
+      - name: Installerul conține webrtc-polyfill
+        shell: bash
+        run: npx --yes @electron/asar list dist/win-unpacked/resources/app.asar | grep -q "webrtc-polyfill"
       - uses: actions/upload-artifact@v4
         with:
           name: Trully-windows-x64

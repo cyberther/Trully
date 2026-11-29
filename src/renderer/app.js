@@ -2201,15 +2201,22 @@ $('srvForm').addEventListener('submit', async (e) => {
 });
 
 // cine deschide linkurile magnet acum (Windows poate ține minte altă aplicație, de exemplu qBittorrent)
+// Mac: altă formulare pentru linkurile magnet (nu există Setările Windows)
+const isMac = /Mac/.test(navigator.platform);
 async function renderMagnetOwner() {
   const box = $('sMagnetOwner');
   if (state.settings.magnetLinks === false) { box.hidden = true; return; }
   const o = await api.invoke('magnet:status').catch(() => null);
   box.hidden = !o || o.trully;
-  if (o && !o.trully) $('sMagnetOwnerText').textContent = tr("Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.", o.name);
+  if (o && !o.trully) $('sMagnetOwnerText').textContent = o.translocated
+    ? tr("macOS rulează Trully dintr-o copie temporară, așa că linkurile magnet nu ajung aici. Mută Trully în Applications și deschide-l de acolo.")
+    : isMac ? tr("Acum Mac-ul deschide linkurile magnet cu {}. Apasă butonul ca să le deschidă Trully.", o.name)
+      : tr("Acum Windows deschide linkurile magnet cu {}. Alege Trully din Setările Windows, la „magnet”.", o.name);
+  $('sMagnetChoose').hidden = !!(o && o.translocated);
 }
 $('sMagnetChoose').onclick = async () => {
-  await api.invoke('magnet:choose').catch(() => {});
+  const r = await api.invoke('magnet:choose').catch(() => null);
+  if (isMac) { toast(r && r.ok ? tr("Gata: linkurile magnet se deschid acum cu Trully.") : tr("macOS nu a acceptat schimbarea. Mută Trully în Applications și încearcă din nou."), r && r.ok ? 'info' : 'err', 6000); renderMagnetOwner(); return; }
   toast(tr("În Setările Windows, la „magnet”, alege Trully."), 'info', 6000);
 };
 window.addEventListener('focus', () => { if (!$('settings').hidden) renderMagnetOwner(); });
