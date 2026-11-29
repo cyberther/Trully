@@ -9,6 +9,8 @@ Comentariile și textele din interfață sunt în română; textele noi trec pri
 - `npm run dist`: installer Windows (`dist/Trully-Setup-<v>.exe`), rulează doar pe Windows
 - `npm run dist:mac`: dmg pentru Mac Apple Silicon (`dist/Trully-<v>-mac-arm64.dmg`), rulează doar pe macOS
 - CI: `.github/workflows/build.yml` compilează ambele la fiecare push; installerele sunt în Actions → rularea → Artifacts
+- Release: crește versiunea în package.json, scrie `docs/release-notes/vX.Y.Z.md`, apoi `git tag vX.Y.Z && git push origin vX.Y.Z`;
+  CI publică singur Release-ul cu `dmg` și `exe`
 
 ## Unde e codul legat de sistem
 - `src/media.js`: binarele FFmpeg (`.exe` doar pe Windows) și encoderele (NVENC/Quick Sync/AMF pe Windows, VideoToolbox pe Mac, x264 rezervă)
@@ -18,7 +20,7 @@ Comentariile și textele din interfață sunt în română; textele noi trec pri
 - `scripts/fetch-ffmpeg.js`: Windows descarcă build-ul Gyan (SHA-256 verificat); Mac copiază din ffmpeg-static
 - `scripts/after-pack.js`: Electron fuses; pe Mac reface semnătura ad-hoc (altfel Apple Silicon nu pornește aplicația)
 
-## Starea portării pe Mac (branch `mac-support`)
+## Starea portării pe Mac (în main din 0.26.0)
 Gata: build dmg arm64, FFmpeg cu VideoToolbox/zscale/tonemap/libass, Cast, DLNA, Trully TV, torrente, telecomanda de pe telefon.
 De testat pe un Mac real: descoperirea televizoarelor (macOS cere permisiunea „Rețea locală” la prima pornire),
 transcodarea cu VideoToolbox (segmente HLS cu keyframe la 6 s), iconița din bara de meniu, linkurile magnet.
