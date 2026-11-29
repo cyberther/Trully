@@ -1,7 +1,8 @@
 # Compilează installerele Trully: dmg pentru Mac (Apple Silicon) și exe pentru Windows.
 # Rulează la push pe main sau mac-support, la pull request și din tabul Actions (Run workflow).
 # Rezultatele se descarcă din pagina rulării, secțiunea Artifacts.
-# Un tag vX.Y.Z (git tag v0.26.0 && git push origin v0.26.0) publică în plus un Release cu ambele installere;
+# Un tag vX.Y.Z (git tag v0.26.0 && git push origin v0.26.0) sau Run workflow cu „release” bifat publică în plus
+# un Release cu ambele installere;
 # textul Release-ului vine din docs/release-notes/vX.Y.Z.md, dacă există.
 name: Build
 
@@ -11,6 +12,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Publică un Release cu versiunea din package.json (tag vX.Y.Z)
+        type: boolean
+        default: false
 
 concurrency:
   group: build-${{ github.ref }}
@@ -60,7 +66,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
     needs: [mac, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -74,8 +80,8 @@ jobs:
       - name: Release cu installerele de Mac și Windows
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(node -p "require('./package.json').version")"; fi
           notes="docs/release-notes/$TAG.md"
           if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
-          gh release create "$TAG" installers/*.dmg installers/*.exe --title "Trully ${TAG#v}" "$@"
+          gh release create "$TAG" installers/*.dmg installers/*.exe --target "$GITHUB_SHA" --title "Trully ${TAG#v}" "$@"
