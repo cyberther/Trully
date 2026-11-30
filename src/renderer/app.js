@@ -810,7 +810,7 @@ function renderPlayer() {
   const stEl = $('npState');
   const busy = loading || st.state === 'BUFFERING';
   stEl.className = busy ? 'busy' : '';
-  const MODE = { direct: tr("fișierul merge direct"), copy: tr("video copiat"), hls: tr("conversie din mers"), surround: np && np.audioLabel, native: np && np.audioLabel };
+  const MODE = { direct: tr("fișierul merge direct"), copy: tr("video copiat"), hls: tr("conversie din mers"), ts: np && np.tsCopy ? tr("video copiat") : tr("conversie din mers"), surround: np && np.audioLabel, native: np && np.audioLabel };
   if (loading) stEl.textContent = st.message || (state.changingAudio ? tr("Schimb pista audio…") : tr("Pornește pe televizor…"));
   else if (np) {
     const where = np.device ? tr("pe {}", np.device) : '';
@@ -853,12 +853,13 @@ function renderAv() {
     direct: tr("Fișierul merge pe televizor așa cum e."),
     copy: tr("Imaginea merge neschimbată; Trully convertește doar sunetul."),
     hls: tr("Trully convertește fișierul din mers pentru televizor."),
+    ts: np && np.tsCopy ? tr("Imaginea merge neschimbată; Trully convertește doar sunetul.") : tr("Trully convertește fișierul din mers pentru televizor."),
     surround: tr("Sunetul {} merge spre soundbar.", np && np.audioLabel),
   };
   $('avMode').textContent = np ? MODE[np.mode] || '' : '';
   // întârzierea sunetului: se aplică doar când Trully convertește fluxul
   const delay = np ? np.audioDelay || 0 : 0;
-  const shiftable = !!np && ['hls', 'copy'].includes(np.mode);
+  const shiftable = !!np && ['hls', 'copy', 'ts'].includes(np.mode);
   $('adVal').textContent = `${delay > 0 ? '+' : ''}${delay} ms`;
   $('adMinus').disabled = $('adPlus').disabled = !np;
   $('adHint').textContent = !np ? '' : shiftable
@@ -868,6 +869,7 @@ function renderAv() {
   s.innerHTML = '';
   (np ? np.subtitles : []).forEach((t) => { const o = h('option'); o.value = t.id; o.textContent = t.label; s.appendChild(o); });
   if (np) s.value = np.subtitle;
+  renderDlnaPrefs();
   $('subOffset').textContent = `${(np ? np.subOffset : 0).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
 }
 
@@ -1119,6 +1121,35 @@ $('audioSel').onchange = async (event) => {
     renderAv();
   }
 };
+// Televizor DLNA: subtitrarea separat sau în imagine și HDR, ținute minte pentru televizorul acesta
+function renderDlnaPrefs() {
+  const p = state.np && state.np.dlnaPrefs;
+  $('dlnaPrefs').hidden = !p;
+  if (!p) return;
+  $('dlnaTitle').textContent = tr("Pe {}", state.np.device || tr("acest televizor"));
+  $('dlnaSubs').value = p.subs;
+  $('dlnaHdr').value = p.hdr;
+  $('dlnaHdr').options[0].textContent = p.hdrAuto ? tr("Automat (da)") : tr("Automat (nu, convertește în SDR)");
+  $('dlnaHdr').disabled = !!p.hdrLocked;
+  const hints = [p.subs === 'separate'
+    ? tr("Dacă nu vezi subtitrarea pe televizor, alege „În imagine”: apare pe orice televizor, dar filmul se convertește.")
+    : tr("În imagine, subtitrarea apare pe orice televizor, dar tot filmul se convertește. Samsung o arată și trimisă separat.")];
+  if (p.hdrLocked) hints.push(tr("HDR urmează acum setarea „Televizorul știe HEVC, HDR și MKV” din Setări."));
+  else hints.push(tr("Dacă la un film HDR culorile par spălate, alege „Convertește în SDR”."));
+  hints.push(tr("Subtitrările imagine (PGS, VobSub) se desenează oricum în imagine."));
+  $('dlnaHint').textContent = hints.join(' ');
+}
+async function setDlnaPref(patch) {
+  for (const id of ['dlnaSubs', 'dlnaHdr']) $(id).disabled = true;
+  try {
+    if (state.np && ['PLAYING', 'PAUSED', 'BUFFERING'].includes(state.status.state)) toast(tr("Repornesc filmul de unde era, cu noua alegere…"), 'info', 3000);
+    const prefs = await api.invoke('dlna:prefs', patch);
+    if (state.np) state.np.dlnaPrefs = prefs;
+  } catch (e) { toast(cleanErr(e), 'err'); }
+  finally { $('dlnaSubs').disabled = false; renderDlnaPrefs(); }
+}
+$('dlnaSubs').onchange = () => setDlnaPref({ subs: $('dlnaSubs').value });
+$('dlnaHdr').onchange = () => setDlnaPref({ hdr: $('dlnaHdr').value });
 $('subSel').onchange = async () => {
   try {
     await api.invoke('track:subtitle', $('subSel').value);
