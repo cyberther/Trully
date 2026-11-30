@@ -78,6 +78,7 @@
       <input id="ipInput" placeholder="Adaugă după IP, ex. 192.168.1.50" inputmode="decimal" spellcheck="false" aria-label="Adresa IP a televizorului">
       <button class="btn small">Adaugă</button>
     </form>
+    <button type="button" id="diagBtn" class="help-link">Nu-mi apare televizorul</button>
   </div>
 
   <main id="views">
@@ -119,6 +120,9 @@
           <p>Nu ai nimic început. Alege un film sau un serial din bibliotecă.</p>
           <button class="btn primary" data-goto="library"><svg class="ic"><use href="#i-list"/></svg>Deschide biblioteca</button>
         </div>
+        <!-- nimic început, dar biblioteca are ce vedea: propunem direct, fără drum până în Bibliotecă -->
+        <div class="shelf-head" id="pickHead" hidden><h2>Ce vrei să vezi?</h2><button class="link-btn" data-goto="library">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+        <div id="homePick" class="shelf" hidden></div>
         <div class="shelf-head" id="seriesHead"><h2>Seriale începute</h2><button class="link-btn" data-goto="library">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
         <div id="homeSeries" class="shelf"></div>
         <div class="shelf-head" id="moviesHead"><h2>Filme începute</h2><button class="link-btn" data-goto="library" id="moviesAll">Toată biblioteca<svg class="ic sm"><use href="#i-chev"/></svg></button></div>
@@ -476,6 +480,17 @@
       <p class="phone-url"><span id="phoneUrl"></span><br><span class="muted" id="phoneIpUrl"></span></p>
       <p class="muted small">Oricine are acest link pe rețeaua ta poate controla redarea. Dacă l-ai dat cuiva, schimbă-l.</p>
       <div class="row-actions"><button type="button" class="btn small" id="phoneReset">Schimbă linkul</button></div>
+    </form>
+  </dialog>
+
+  <!-- DIAGNOSTIC: NU-MI APARE TELEVIZORUL -->
+  <dialog id="diagDialog" class="dialog diag-dialog">
+    <form method="dialog">
+      <div class="dialog-head"><h2>Nu-mi apare televizorul</h2><button value="close" class="icon-btn" aria-label="Închide"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <p id="diagVerdict" class="diag-verdict" role="status"></p>
+      <ul id="diagList" class="diag-list"></ul>
+      <p class="muted small">Samsung, LG și alte televizoare fără Chromecast apar ca „Televizor DLNA”. Dacă știi adresa IP a televizorului (din meniul lui de rețea), o poți adăuga direct din lista de televizoare.</p>
+      <div class="row-actions"><button type="button" class="btn small" id="diagAgain"><svg class="ic"><use href="#i-refresh"/></svg>Verifică din nou</button></div>
     </form>
   </dialog>
 

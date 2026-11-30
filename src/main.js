@@ -6,7 +6,7 @@ const os = require('os');
 const { addAbortListener } = require('node:events');
 const { tr, setLanguage } = require('./renderer/i18n');
 
-const { Discovery } = require('./discovery');
+const { Discovery, localAddressFor: subnetAddressFor } = require('./discovery');
 const { DlnaSession, dlnaCaps } = require('./dlna');
 const { CastSession } = require('./cast');
 const { LocalSession } = require('./local-session');
@@ -500,6 +500,10 @@ app.whenReady().then(async () => {
     for (const d of discovery.list()) if (d.trullyTv) rememberTvApp(d);
     send('devices', deviceList());
   });
+  for (const m of manualDevices()) {
+    if (m.kind === 'cast') discovery.addManual(m.address);
+    else discovery.pinDlna(m.address);
+  }
   discovery.start();
   media.detectEncoder().then((e) => {
     detectedEncoder = e;
@@ -999,7 +1003,9 @@ function deviceList() {
   const live = discovery.list().map((d) => (d.trullyTv ? { ...d, paired: !!tvAppToken(d) } : d));
   const remembered = Object.entries(tvAppDevices())
     .filter(([tvId]) => tvAppStore()[tvId] && !live.some((d) => d.trullyTv && d.tvId === tvId))
-    .map(([tvId, d]) => ({ ...d, id: 'trullytv:' + tvId, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true, group: false }));
+    .map(([tvId, d]) => ({ ...d, id: 'trullytv:' + tvId, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true, group: false,
+      // ținut minte dintr-o rețea în care calculatorul nu mai e (alt Wi-Fi): nu-l putem porni de aici
+      otherNetwork: !subnetAddressFor(d.address), forgettable: true }));
   const all = [localDevice(), nativeDevice(), ...live, ...remembered].filter(Boolean);
   // Un televizor cu aplicația Trully și cu Chromecast apare o singură dată: întâi aplicația,
   // Chromecast doar dacă aplicația nu pornește (DLNA e deja ascuns pentru el). Neasociată, alegerea
@@ -1013,7 +1019,10 @@ function deviceList() {
     const t = all.find((d) => d.castId === store.settings.lastDevice);
     if (t) store.setSettings({ lastDevice: t.id });
   }
-  return all.filter((d) => !hidden.has(d.id));
+  // adăugate după IP: se pot „uita” din listă
+  const manual = new Set(manualDevices().map((m) => m.address));
+  return all.filter((d) => !hidden.has(d.id))
+    .map((d) => (!d.forgettable && (d.model === 'manual' || (d.dlna && manual.has(d.address))) ? { ...d, forgettable: true } : d));
 }
 // Chromecast-ul de la aceeași adresă cu aplicația Trully (același televizor)
 function castTwin(d) {
@@ -1936,9 +1945,48 @@ ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
 ipcMain.handle('devices:refresh', () => { discovery.refresh(true); return deviceList(); });
 // rapoartele playerului din fereastră („Acest calculator”)
 ipcMain.handle('local:report', (_e, st) => { if (cur.session instanceof LocalSession) cur.session.report(st); });
-ipcMain.handle('devices:add', (_e, ip) => {
-  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip || '')) throw new Error(tr("Adresă IP invalidă"));
-  return discovery.addManual(ip);
+// Dispozitivele adăugate după IP, ținute minte între porniri: [{ address, kind: 'cast' | 'dlna' }]
+function manualDevices() {
+  if (!Array.isArray(store.data.manualDevices)) store.data.manualDevices = [];
+  return store.data.manualDevices;
+}
+ipcMain.handle('devices:add', async (_e, ip) => {
+  ip = String(ip || '').trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) throw new Error(tr("Adresă IP invalidă"));
+  const r = await discovery.addByAddress(ip);
+  if (!r) throw new Error(tr("La {} nu răspunde nici un Chromecast, nici un televizor DLNA. Verifică adresa și că televizorul e pornit.", ip));
+  store.data.manualDevices = [...manualDevices().filter((m) => m.address !== ip), { address: ip, kind: r.kind }];
+  store.save();
+  log(`adăugat după IP: ${ip} (${r.kind === 'cast' ? 'Chromecast' : 'DLNA'})`);
+  send('devices', deviceList());
+  return r.id;
+});
+// „Nu-mi apare televizorul”: caută din nou, apoi verifică rețeaua și ce răspunde în ea
+ipcMain.handle('devices:diagnose', async () => {
+  const { gather, analyze } = require('./netcheck');
+  discovery.refresh(true);
+  const facts = await gather({ devices: deviceList() }); // căutarea durează ~3 s, timp în care și lista se actualizează
+  facts.devices = deviceList();
+  const result = analyze(facts);
+  log('diagnostic rețea: ' + result.checks.map((c) => `[${c.state}] ${c.title}`).join(' | '));
+  send('devices', facts.devices);
+  return result;
+});
+// „Uită”: un dispozitiv adăugat după IP, sau un televizor cu aplicația Trully ținut minte (rămâne asociat:
+// când apare din nou în rețea, revine în listă fără cod)
+ipcMain.handle('devices:forget', (_e, id) => {
+  id = String(id || '');
+  const d = deviceList().find((x) => x.id === id);
+  if (id.startsWith('trullytv:')) {
+    delete tvAppDevices()[id.slice(9)];
+  } else if (d && d.address) {
+    discovery.forgetManual(d.address);
+    store.data.manualDevices = manualDevices().filter((m) => m.address !== d.address);
+  }
+  if (store.settings.lastDevice === id) store.setSettings({ lastDevice: null });
+  store.save();
+  send('devices', deviceList());
+  return deviceList();
 });
 
 ipcMain.handle('files:pick', async (_e, { folder } = {}) => {
@@ -2764,7 +2812,8 @@ function rememberTvApp(d) {
   const all = tvAppDevices();
   const prev = all[d.tvId] || {};
   const next = { name: d.name, address: d.address, port: d.port, localAddress: d.localAddress, mac: prev.mac || null };
-  const changed = JSON.stringify(prev) !== JSON.stringify(next);
+  const changed = JSON.stringify({ ...prev, lastSeen: undefined }) !== JSON.stringify(next) || !(Date.now() - (prev.lastSeen || 0) < 3600e3);
+  next.lastSeen = changed ? Date.now() : prev.lastSeen;
   all[d.tvId] = next;
   if (changed) store.save();
   if (!next.mac || prev.address !== d.address) {
