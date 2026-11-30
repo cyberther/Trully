@@ -4,15 +4,36 @@ const { Bonjour } = require('bonjour-service');
 const { DlnaDiscovery } = require('./dlna');
 const EventEmitter = require('events');
 const os = require('os');
+const net = require('net');
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+// Un Chromecast sau o aplicație Trully TV care nu mai răspunde de atâtea ori la rând iese din listă.
+// mDNS scoate un dispozitiv doar când trimite el „plec”; unul scos din priză sau cu Wi-Fi-ul căzut nu
+// trimite nimic și ar rămâne în listă până la repornirea Trully. Verificăm deci activ portul lui.
+const MISSED_CHECKS = 3;
+const CHECK_TIMEOUT = 2500;
+
+// Răspunde dispozitivul? O conexiune TCP la portul Cast / al aplicației, închisă imediat.
+function reachable(address, port, timeout = CHECK_TIMEOUT) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: address, port });
+    const done = (ok) => { socket.destroy(); resolve(ok); };
+    socket.setTimeout(timeout, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
 
 class Discovery extends EventEmitter {
-  constructor(log = () => {}) {
+  constructor(log = () => {}, { probe = reachable } = {}) {
     super();
     this.log = log;
     this.interfaces = new Map();
     this.manual = new Map();
+    this.misses = new Map(); // id -> câte verificări la rând a ratat
+    this.probe = probe;
+    // dispozitivul pe care rulează acum un film nu iese din listă (îl setează aplicația)
+    this.keep = () => false;
     this.dlna = new DlnaDiscovery(log);
     this.dlna.on('change', () => this.emit('change'));
   }
@@ -51,8 +72,10 @@ class Discovery extends EventEmitter {
       (s.addresses || []).find((a) => IPV4.test(a)) ||
       (s.referer && IPV4.test(s.referer.address) ? s.referer.address : null);
     if (!address) return;
+    this.misses.delete(id);
     devices.set(id, {
       id,
+      fqdn: s.fqdn,
       name: txt.fn || s.name,
       model: txt.md || '',
       address,
@@ -71,7 +94,8 @@ class Discovery extends EventEmitter {
     if (!address) return;
     const id = 'trullytv:' + (txt.id || s.name);
     const name = String(s.name || '').replace(/^Trully\s*·\s*/, '') || address;
-    devices.set(id, { id, name, model: 'trullytv', address, localAddress, port: s.port || 47830, group: false, trullyTv: true, tvId: txt.id || s.name });
+    this.misses.delete(id);
+    devices.set(id, { id, fqdn: s.fqdn, name, model: 'trullytv', address, localAddress, port: s.port || 47830, group: false, trullyTv: true, tvId: txt.id || s.name });
     this.emit('change');
   }
 
@@ -82,7 +106,45 @@ class Discovery extends EventEmitter {
     return id;
   }
 
-  refresh() {
+  // Verifică toate dispozitivele mDNS; ce n-a răspuns de MISSED_CHECKS ori la rând iese din listă.
+  // now = true (lista tocmai deschisă de utilizator): ce nu răspunde e verificat încă o dată după 2 s,
+  // iar dacă tot nu răspunde iese imediat, fără să aștepte un minut și jumătate.
+  async check(now = false) {
+    if (this.checking) return this.checking;
+    this.checking = (async () => {
+      const all = [];
+      for (const source of this.interfaces.values()) for (const d of source.devices.values()) all.push([source, d]);
+      const failed = [];
+      await Promise.all(all.map(async ([source, d]) => {
+        if (await this.probe(d.address, d.port)) this.misses.delete(d.id);
+        else failed.push([source, d]);
+      }));
+      if (now && failed.length) {
+        await new Promise((r) => setTimeout(r, 2000));
+        for (const [source, d] of failed.splice(0)) {
+          if (await this.probe(d.address, d.port)) this.misses.delete(d.id);
+          else { this.misses.set(d.id, MISSED_CHECKS - 1); failed.push([source, d]); }
+        }
+      }
+      let changed = false;
+      for (const [source, d] of failed) {
+        const n = (this.misses.get(d.id) || 0) + 1;
+        this.misses.set(d.id, n);
+        if (n < MISSED_CHECKS || this.keep(d.id) || !source.devices.has(d.id)) continue;
+        this.log(`${d.name} (${d.address}) nu mai răspunde; îl scot din listă`);
+        source.devices.delete(d.id);
+        this.misses.delete(d.id);
+        // și din lista bibliotecii mDNS: altfel, când revine, n-ar mai anunța „up” și n-ar reapărea
+        const browser = d.trullyTv ? source.tvBrowser : source.browser;
+        try { if (d.fqdn && browser) browser.removeService(d.fqdn); } catch (_) {}
+        changed = true;
+      }
+      if (changed) this.emit('change');
+    })().finally(() => { this.checking = null; });
+    return this.checking;
+  }
+
+  refresh(now = false) {
     const addresses = new Set(Object.values(os.networkInterfaces()).flat()
       .filter((nic) => nic.family === 'IPv4' && !nic.internal && !nic.address.startsWith('169.254.'))
       .map((nic) => nic.address));
@@ -100,6 +162,7 @@ class Discovery extends EventEmitter {
         else this.interfaces.set(address, this._open(address));
       } catch (error) { this.log(`mDNS (${address}): ${error.message}`); }
     }
+    return this.check(now).catch((e) => this.log('verificarea dispozitivelor: ' + e.message));
   }
 
   get(id) {
