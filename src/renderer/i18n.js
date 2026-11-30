@@ -561,6 +561,8 @@
     "nu am putut șterge fișierele temporare: ": "could not delete temporary files: ",
     "Nu mai urmări acest folder": "Stop watching this folder",
     "Nu re-encoda imaginea H.264 când nu e nevoie": "Keep H.264 video when possible",
+    "Legătura cu televizorul s-a întrerupt. Mă reconectez…": "Lost the connection to the TV. Reconnecting…",
+    "M-am reconectat la televizor.": "Reconnected to the TV.",
     "Decodează pe placa video la conversie (mai rapid; oprește-l dacă imaginea iese stricată)": "Decode on the GPU when converting (faster; turn off if the picture looks corrupted)",
     "Am avut o problemă cu fluxul; reiau filmul cu conversie.": "The stream had a problem; resuming the movie with conversion.",
     "Apple VideoToolbox (cipul Mac-ului)": "Apple VideoToolbox (Mac chip)",

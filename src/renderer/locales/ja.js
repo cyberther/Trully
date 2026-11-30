@@ -681,5 +681,7 @@
   "macOS rulează Trully dintr-o copie temporară, așa că linkurile magnet nu ajung aici. Mută Trully în Applications și deschide-l de acolo.": "macOSが一時コピーからTrullyを実行しているため、マグネットリンクが届きません。Trullyをアプリケーションに移動し、そこから開いてください。",
   "Acum Mac-ul deschide linkurile magnet cu {}. Apasă butonul ca să le deschidă Trully.": "このMacはマグネットリンクを{}で開きます。ボタンを押すとTrullyで開くようになります。",
   "Gata: linkurile magnet se deschid acum cu Trully.": "完了：マグネットリンクはTrullyで開くようになりました。",
-  "macOS nu a acceptat schimbarea. Mută Trully în Applications și încearcă din nou.": "macOSが変更を受け付けませんでした。Trullyをアプリケーションに移動して、もう一度お試しください。"
+  "macOS nu a acceptat schimbarea. Mută Trully în Applications și încearcă din nou.": "macOSが変更を受け付けませんでした。Trullyをアプリケーションに移動して、もう一度お試しください。",
+  "Legătura cu televizorul s-a întrerupt. Mă reconectez…": "テレビとの接続が切れました。再接続しています…",
+  "M-am reconectat la televizor.": "テレビに再接続しました。"
 });
