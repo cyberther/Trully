@@ -80,11 +80,12 @@ function httpReader(url, timeout = 15000) {
   return {
     async read(offset, length) {
       const res = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, signal: AbortSignal.timeout(timeout) });
-      if (res.status !== 206 && res.status !== 200) throw new Error('HTTP ' + res.status);
-      const buf = Buffer.from(await res.arrayBuffer());
-      // un server fără Range trimite tot fișierul: nu-l folosim (ar însemna să citim tot filmul)
-      if (res.status === 200 && buf.length > length) return buf.subarray(offset, offset + length);
-      return buf;
+      // un server fără Range ar trimite tot fișierul (zeci de GB): renunțăm fără să-l citim
+      if (res.status !== 206) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error('HTTP ' + res.status + (res.status === 200 ? ' (fără Range)' : ''));
+      }
+      return Buffer.from(await res.arrayBuffer());
     },
     async close() {},
   };
@@ -182,7 +183,8 @@ async function cueKeyframes(reader) {
   }
   if (!times.length) return null;
   times.sort((a, b) => a - b);
-  return times;
+  // aceeași intrare scrisă de două ori (unele programe de muxare): o singură dată
+  return times.filter((t, i) => i === 0 || t !== times[i - 1]);
 }
 
 // Cadrele cheie (secunde) din indexul MKV / WebM, sau null dacă fișierul nu are index utilizabil.

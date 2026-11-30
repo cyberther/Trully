@@ -674,5 +674,12 @@
   "video copiat, sunet convertit": "vidéo copiée, son converti",
   "Volum": "Volume",
   "Windows te întreabă dacă Trully poate folosi rețeaua: alege": "Windows peut demander si Trully peut utiliser le réseau : choisis",
-  "x264 (procesor)": "x264 (processeur)"
+  "x264 (procesor)": "x264 (processeur)",
+  "Decodează pe placa video la conversie (mai rapid; oprește-l dacă imaginea iese stricată)": "Décoder avec la carte graphique pendant la conversion (plus rapide ; désactive si l'image est abîmée)",
+  "Am avut o problemă cu fluxul; reiau filmul cu conversie.": "Le flux a eu un problème ; je reprends le film avec conversion.",
+  "Apple VideoToolbox (cipul Mac-ului)": "Apple VideoToolbox (puce du Mac)",
+  "macOS rulează Trully dintr-o copie temporară, așa că linkurile magnet nu ajung aici. Mută Trully în Applications și deschide-l de acolo.": "macOS exécute Trully depuis une copie temporaire, donc les liens magnet n'arrivent pas ici. Déplace Trully dans Applications et ouvre-le depuis là.",
+  "Acum Mac-ul deschide linkurile magnet cu {}. Apasă butonul ca să le deschidă Trully.": "Ton Mac ouvre les liens magnet avec {}. Appuie sur le bouton pour qu'ils s'ouvrent avec Trully.",
+  "Gata: linkurile magnet se deschid acum cu Trully.": "C'est fait : les liens magnet s'ouvrent maintenant avec Trully.",
+  "macOS nu a acceptat schimbarea. Mută Trully în Applications și încearcă din nou.": "macOS n'a pas accepté le changement. Déplace Trully dans Applications et réessaie."
 });

@@ -11,6 +11,7 @@ const DEFAULTS = {
   lastDevice: null,
   volumeStep: 0.05,
   copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
+  hwDecode: true,        // la conversie, decodează filmul pe placa video (dacă testul de la pornire merge)
   audioSystem: 'stereo', // stereo | dd (Dolby Digital 5.1) | ddp (Dolby Digital Plus); ultima alegere
   audioByDevice: null,    // { idTelevizor: stereo | dd | ddp }: soundbarul e al unui televizor anume
   tvCaps: 'auto',        // auto | yes | no: televizorul știe HEVC, HDR și MKV
