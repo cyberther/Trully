@@ -9,6 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.js",
     "icon": "node scripts/make-icon.js",
     "dist": "node scripts/fetch-ffmpeg.js && node scripts/fetch-mpv.js && node scripts/make-icon.js && electron-builder --win nsis --x64",
     "dist:mac": "node scripts/fetch-ffmpeg.js && electron-builder --mac dmg --arm64"
