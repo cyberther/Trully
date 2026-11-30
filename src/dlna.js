@@ -44,23 +44,35 @@ async function soap(url, service, action, args = {}, timeout = 8000) {
 
 // ---------- Căutarea în rețea ----------
 
+function searchMessage(st) {
+  return Buffer.from(['M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2', `ST: ${st}`, '', ''].join('\r\n'));
+}
+
 class DlnaDiscovery extends EventEmitter {
-  constructor(log = () => {}) {
+  constructor(log = () => {}, { ssdpPort = SSDP_PORT, sweepDelay = 4000 } = {}) {
     super();
     this.log = log;
+    this.ssdpPort = ssdpPort; // portul la care întrebăm direct televizoarele adăugate după IP (alt port doar în teste)
+    this.sweepDelay = sweepDelay;
     this.devices = new Map(); // id -> device
     this.known = new Map(); // tot ce am văzut în sesiunea asta: filmul pornit pe un televizor nu se pierde dacă
     // acesta nu răspunde câteva minute la căutare (UDP se mai pierde)
     this.seen = new Map(); // id -> câte căutări a ratat
     this.descs = new Map(); // location -> Promise<device|null>
     this.sockets = new Map(); // adresa locală -> socket
+    this.pinned = new Set(); // televizoare adăugate după IP: le întrebăm direct (unicast), nu doar prin multicast
+    this.answered = new Set(); // ce a răspuns la căutarea curentă
   }
 
   // addresses: adresele IPv4 ale calculatorului (din Discovery)
   scan(addresses) {
     for (const [addr, s] of this.sockets) if (!addresses.includes(addr)) { try { s.close(); } catch (_) {} this.sockets.delete(addr); }
-    const msg = Buffer.from(['M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2', `ST: ${RENDERER}`, '', ''].join('\r\n'));
+    const msg = searchMessage(RENDERER);
+    // Răspunsurile vin pe socketuri create la prima căutare; ele scriu mereu în setul căutării curente.
+    // (Înainte, fiecare socket ținea setul primei căutări, iar un televizor DLNA ieșea din listă la
+    // fiecare a treia căutare, deși răspundea, și reapărea abia la următoarea.)
     const answered = new Set();
+    this.answered = answered;
     for (const addr of addresses) {
       let s = this.sockets.get(addr);
       if (!s) {
@@ -68,7 +80,7 @@ class DlnaDiscovery extends EventEmitter {
         s.on('error', (e) => { this.log(`DLNA (${addr}): ${e.message}`); try { s.close(); } catch (_) {} this.sockets.delete(addr); });
         s.on('message', (m, r) => {
           const loc = /^LOCATION:\s*(\S+)/im.exec(m.toString());
-          if (loc) this._found(loc[1], r.address, addr, answered);
+          if (loc) this._found(loc[1], r.address, addr, this.answered);
         });
         this.sockets.set(addr, s);
         s.bind(0, addr, () => this._send(s, msg));
@@ -85,11 +97,49 @@ class DlnaDiscovery extends EventEmitter {
         if (n >= MISSED_SCANS) { this.devices.delete(id); this.seen.delete(id); changed = true; }
       }
       if (changed) this.emit('change');
-    }, 4000);
+    }, this.sweepDelay);
   }
 
   _send(s, msg) {
-    try { s.send(msg, SSDP_PORT, SSDP_ADDR); setTimeout(() => { try { s.send(msg, SSDP_PORT, SSDP_ADDR); } catch (_) {} }, 700); } catch (_) {}
+    const send = () => {
+      try { s.send(msg, SSDP_PORT, SSDP_ADDR); } catch (_) {}
+      for (const ip of this.pinned) try { s.send(msg, this.ssdpPort, ip); } catch (_) {}
+    };
+    send();
+    setTimeout(send, 700);
+  }
+
+  // Televizorul de la o adresă anume (adăugat după IP): îl întrebăm direct, fără multicast, care poate fi
+  // blocat de router. Dacă e un televizor DLNA, intră în listă și rămâne întrebat direct la fiecare căutare.
+  probeAddress(ip, localAddress, { timeout = 3500, port = this.ssdpPort } = {}) {
+    const msg = searchMessage(RENDERER);
+    return new Promise((resolve) => {
+      const s = dgram.createSocket('udp4');
+      let done = false;
+      const finish = (d) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { s.close(); } catch (_) {}
+        resolve(d || null);
+      };
+      const timer = setTimeout(() => finish(null), timeout);
+      s.on('error', () => finish(null));
+      s.on('message', async (m, r) => {
+        const loc = /^LOCATION:\s*(\S+)/im.exec(m.toString());
+        if (!loc || r.address !== ip) return;
+        const got = new Set();
+        await this._found(loc[1], r.address, localAddress || s.address().address, got);
+        const id = [...got][0];
+        if (!id) return;
+        this.pinned.add(ip);
+        this.answered.add(id);
+        finish(this.devices.get(id));
+      });
+      s.bind(0, localAddress || undefined, () => {
+        for (const wait of [0, 600, 1500]) setTimeout(() => { if (!done) try { s.send(msg, port, ip); } catch (_) {} }, wait);
+      });
+    });
   }
 
   async _found(location, address, localAddress, answered) {
@@ -367,4 +417,4 @@ class DlnaSession extends EventEmitter {
   close() { this.closed = true; }
 }
 
-module.exports = { DlnaDiscovery, DlnaSession, dlnaCaps, dlnaMime, hms, secs };
+module.exports = { searchMessage, SSDP_ADDR, SSDP_PORT, DlnaDiscovery, DlnaSession, dlnaCaps, dlnaMime, hms, secs };

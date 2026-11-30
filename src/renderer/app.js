@@ -139,6 +139,17 @@ function glowFrom(img) {
 }
 
 // ---------- televizor ----------
+// „acum 3 zile”: cât de demult am văzut un dispozitiv
+function ago(t) {
+  if (!t) return '';
+  const days = Math.floor((Date.now() - t) / 86400e3);
+  return days <= 0 ? tr("azi") : days === 1 ? tr("ieri") : tr("acum {} zile", days);
+}
+// televizorul cu aplicația Trully, ținut minte, care nu răspunde acum
+function sleepingLine(dev) {
+  if (dev.otherNetwork) return tr("Aplicația Trully · ținut minte din altă rețea, nu e aici");
+  return dev.lastSeen ? tr("Aplicația Trully · văzut {} · o pornesc când trimiți un film", ago(dev.lastSeen)) : tr("Aplicația Trully · o pornesc când trimiți un film");
+}
 const currentDevice = () => state.devices.find((d) => d.id === state.settings.lastDevice || (d.castId && d.castId === state.settings.lastDevice)) || state.devices[0] || null;
 function renderDevices() {
   const d = currentDevice();
@@ -162,7 +173,7 @@ function renderDevices() {
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
     const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? (dev.needsMpv ? tr("Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)") : tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)")) : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
-          : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? tr("Aplicația Trully · o pornesc când trimiți un film") : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
+          : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? sleepingLine(dev) : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
@@ -177,12 +188,31 @@ function renderDevices() {
       }
     };
     li.appendChild(b);
+    // ținut minte dintr-o rețea în care nu mai ești: arătat estompat, ca să nu pară găsit acum
+    li.classList.toggle('away', !!dev.otherNetwork);
+    if (dev.forgettable) {
+      li.classList.add('forgettable');
+      const f = h('button', 'd-forget');
+      f.type = 'button';
+      f.title = tr("Scoate din listă");
+      f.setAttribute('aria-label', tr("Scoate {} din listă", dev.name));
+      f.appendChild(icon('close'));
+      f.onclick = async (ev) => {
+        ev.stopPropagation();
+        try { state.devices = await api.invoke('devices:forget', dev.id); state.settings = await api.invoke('init').then((r) => r.settings).catch(() => state.settings); renderDevices(); }
+        catch (e) { toast(cleanErr(e), 'err'); }
+      };
+      li.appendChild(f);
+    }
     list.appendChild(li);
   }
   // pasul de la prima pornire
   const step = $('stepTv');
-  step.classList.toggle('ok', !!d);
-  $('stepTvText').textContent = d ? tr("Am găsit {}{}. Îl poți schimba din colțul de sus.", d.name, state.devices.length > 1 ? tr(" și încă {}", state.devices.length - 1) : '') : tr("Caut în rețea un televizor cu Google Cast…");
+  const tvs = state.devices.filter((x) => !x.local && !x.native && !x.sleeping);
+  const tv = d && tvs.includes(d) ? d : tvs[0];
+  step.classList.toggle('ok', !!tv);
+  $('stepTvText').textContent = tv ? tr("Am găsit {}{}. Îl alegi din colțul de sus.", tv.name, tvs.length > 1 ? tr(" și încă {}", tvs.length - 1) : '')
+    : tr("Caut în rețea un televizor (Chromecast / Google TV, DLNA sau aplicația Trully TV). Până îl găsesc, filmele rulează aici, pe calculator.");
 }
 
 // ---------- navigare ----------
@@ -217,8 +247,14 @@ function abandonStart() {
   $('pvWait').hidden = true;
   if (state.view === 'player') leavePlayer();
 }
+// Titlul unui fișier, cum îl arătăm: „Serial · S01E02” sau titlul filmului; numele fișierului doar ca rezervă.
+function displayTitle(file, fallback) {
+  const e = file ? entryFor(file) : null;
+  if (e) return e.kind === 'episode' ? `${(e.meta && e.meta.title) || e.series} · ${e.code}` : ((e.meta && e.meta.title) || e.title);
+  return fallback || (file ? file.split(/[\\/]/).pop() : '');
+}
 function showStarting(file, title, deviceId) {
-  const name = title || file.split(/[\\/]/).pop();
+  const name = title || displayTitle(file);
   state.status = { state: 'LOADING', title: name, file, message: tr("Pornesc…") };
   renderPlayer();
   syncRowPlayButtons();
@@ -265,7 +301,19 @@ function renderHome() {
   movies.forEach((m) => mv.appendChild(movieTile(m)));
   $('moviesHead').hidden = !movies.length;
   $('moviesAll').hidden = !!series.length; // un singur „Toată biblioteca”, la primul raft
-  $('homeNothing').hidden = !!(series.length || movies.length || !$('hero').hidden);
+  const nothing = !(series.length || movies.length || !$('hero').hidden);
+  // Nimic început: primele seriale nevăzute și filmele nevăzute, ca primul episod să fie la un clic.
+  // Doar când totul e văzut rămâne mesajul care trimite în Bibliotecă.
+  const pick = nothing ? [
+    ...lib.series.filter((s) => s.next && s.watchedCount < s.episodes.length).slice(0, 4).map(seriesTile),
+    ...lib.movies.filter((m) => !m.watched).slice(0, 4).map(movieTile),
+  ].slice(0, 8) : [];
+  const hp = $('homePick');
+  hp.innerHTML = '';
+  pick.forEach((t) => hp.appendChild(t));
+  hp.hidden = !pick.length;
+  $('pickHead').hidden = !pick.length;
+  $('homeNothing').hidden = !nothing || !!pick.length;
 }
 
 function renderHero() {
@@ -456,6 +504,13 @@ function tileBase(file, t, menuItems, entry) {
   return { b, f };
 }
 
+// filmul curent rulează pe calculator (fereastra Trully sau sunet direct), nu pe un televizor
+function playingHere() {
+  const id = state.np && state.np.deviceId;
+  if (id === 'local' || id === 'native') return true;
+  const d = id && state.devices.find((x) => x.id === id);
+  return !!(d && (d.local || d.native));
+}
 function seriesTile(s) {
   const target = s.next || s.episodes[s.episodes.length - 1];
   const { b, f } = tileBase(target.file, null, () => [
@@ -467,7 +522,7 @@ function seriesTile(s) {
   const done = s.watchedCount === s.episodes.length;
   const live = state.np && s.episodes.find((ep) => ep.file === state.np.file);
   b.classList.toggle('playing', !!live);
-  const badge = live ? h('span', 'badge live', tr("Rulează pe TV · {}", live.code))
+  const badge = live ? h('span', 'badge live', playingHere() ? tr("Rulează pe calculator · {}", live.code) : tr("Rulează pe TV · {}", live.code))
     : h('span', 'badge' + (done ? ' done' : ''), done ? tr("Văzut tot") : s.next ? s.next.code : '');
   if (badge.textContent) f.appendChild(badge);
   const p = h('div', 'progress');
@@ -494,7 +549,7 @@ function movieTile(m) {
     [tr("Scoate din bibliotecă"), () => api.invoke('library:hide', [m.file])],
   ], m);
   const playing = !!(state.np && state.np.file === m.file);
-  if (playing) f.appendChild(h('span', 'badge live', tr("Rulează pe TV")));
+  if (playing) f.appendChild(h('span', 'badge live', playingHere() ? tr("Rulează pe calculator") : tr("Rulează pe TV")));
   else if (m.watched) f.appendChild(h('span', 'badge done', tr("Văzut")));
   b.classList.toggle('playing', playing);
   if (m.position && m.duration) {
@@ -764,6 +819,8 @@ function renderPlayer() {
       ? tr("torrent {}% · ↓ {} MB/s · {} surse", Math.floor(state.torrent.progress * 100), mb(state.torrent.down), state.torrent.peers) : null;
     stEl.textContent = [`${what} ${where}`.trim(), tor || state.dolbyProgress || MODE[np.mode]].filter(Boolean).join(' · ');
   }
+  stEl.title = stEl.textContent;
+  if (e && !startingFile && state.view === 'player') $('pvTitle').textContent = displayTitle(np && np.file);
   const img = $('npImg');
   const imgFile = startingFile || (np && np.file);
   if (imgFile && img.dataset.want !== `${imgFile}|null`) loadFrame(img, imgFile, null, 320);
@@ -829,10 +886,43 @@ document.addEventListener('mousedown', (e) => {
   closePops();
 });
 $('deviceRefresh').onclick = async () => { state.devices = await api.invoke('devices:refresh'); renderDevices(); toast(tr("Caut televizoare în rețea…"), 'info', 2500); };
+// „Nu-mi apare televizorul”
+async function runDiagnose() {
+  closePops();
+  const dlg = $('diagDialog');
+  if (!dlg.open) dlg.showModal();
+  $('diagVerdict').textContent = tr("Caut în rețea și verific… (câteva secunde)");
+  $('diagVerdict').className = 'diag-verdict busy';
+  $('diagList').innerHTML = '';
+  $('diagAgain').disabled = true;
+  try {
+    const r = await api.invoke('devices:diagnose');
+    $('diagVerdict').textContent = r.verdict;
+    $('diagVerdict').className = 'diag-verdict ' + (r.ok ? 'ok' : 'warn');
+    for (const c of r.checks) {
+      const li = h('li', 'diag-' + c.state);
+      li.append(h('span', 'diag-dot'), h('div', null));
+      li.lastChild.append(h('b', null, c.title));
+      if (c.text) li.lastChild.append(h('p', null, c.text));
+      $('diagList').appendChild(li);
+    }
+  } catch (e) {
+    $('diagVerdict').textContent = cleanErr(e);
+    $('diagVerdict').className = 'diag-verdict warn';
+  } finally { $('diagAgain').disabled = false; }
+}
+$('diagBtn').onclick = () => runDiagnose();
+$('diagAgain').onclick = () => runDiagnose();
 $('ipForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    const id = await api.invoke('devices:add', $('ipInput').value.trim());
+    const btn = $('ipForm').querySelector('button');
+    btn.disabled = true;
+    btn.textContent = tr("Caut…");
+    let id;
+    try { id = await api.invoke('devices:add', $('ipInput').value.trim()); }
+    finally { btn.disabled = false; btn.textContent = tr("Adaugă"); }
+    state.devices = await api.invoke('devices:refresh');
     state.settings = await api.invoke('settings:set', { lastDevice: id });
     $('ipInput').value = '';
     renderDevices();
@@ -1619,7 +1709,7 @@ api.on('local:load', ({ seq, media, opts }) => {
   pvStarting = false;
   pvSeq = seq;
   pvReset();
-  $('pvTitle').textContent = (media.metadata && media.metadata.title) || '';
+  $('pvTitle').textContent = displayTitle(state.np && state.np.file, (media.metadata && media.metadata.title) || '');
   $('pvWaitText').textContent = tr("Se încarcă…");
   $('pvWait').hidden = false;
   if (state.view !== 'player') go('player');
