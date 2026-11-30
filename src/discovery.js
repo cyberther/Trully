@@ -24,6 +24,22 @@ function reachable(address, port, timeout = CHECK_TIMEOUT) {
   });
 }
 
+// Adresa IPv4 ca număr, pentru comparații de rețea.
+const ipNum = (ip) => String(ip).split('.').reduce((n, x) => ((n << 8) | (+x & 255)) >>> 0, 0);
+// Sunt două adrese în aceeași rețea (aceeași mască)?
+function sameSubnet(a, b, mask) {
+  if (!IPV4.test(a || '') || !IPV4.test(b || '') || !IPV4.test(mask || '')) return false;
+  const m = ipNum(mask);
+  return ((ipNum(a) & m) >>> 0) === ((ipNum(b) & m) >>> 0);
+}
+// Adresa calculatorului din rețeaua în care e `ip`, sau null dacă `ip` nu e în nicio rețea a calculatorului.
+function localAddressFor(ip, nics = os.networkInterfaces()) {
+  for (const nic of Object.values(nics).flat()) {
+    if (nic && nic.family === 'IPv4' && !nic.internal && sameSubnet(nic.address, ip, nic.netmask)) return nic.address;
+  }
+  return null;
+}
+
 class Discovery extends EventEmitter {
   constructor(log = () => {}, { probe = reachable } = {}) {
     super();
@@ -102,6 +118,26 @@ class Discovery extends EventEmitter {
     this.misses.delete(id);
     devices.set(id, { id, fqdn: s.fqdn, name, model: 'trullytv', address, localAddress, port: s.port || 47830, group: false, trullyTv: true, tvId: txt.id || s.name });
     this.emit('change');
+  }
+
+  // Adăugat după IP: Chromecast dacă răspunde portul Cast, altfel un televizor DLNA (Samsung, LG...),
+  // întrebat direct. Întoarce { id, kind } sau null dacă la adresă nu răspunde niciunul.
+  async addByAddress(address) {
+    if (await this.probe(address, 8009)) return { id: this.addManual(address), kind: 'cast' };
+    const d = await this.dlna.probeAddress(address, localAddressFor(address));
+    if (d) { this.emit('change'); return { id: d.id, kind: 'dlna' }; }
+    return null;
+  }
+
+  // un televizor DLNA adăugat după IP înainte: îl întrebăm direct la fiecare căutare (intră în listă când e pornit)
+  pinDlna(address) { this.dlna.pinned.add(address); }
+
+  // „Uită” un dispozitiv adăugat după IP
+  forgetManual(address) {
+    const had = this.manual.delete('manual:' + address) | this.dlna.pinned.delete(address);
+    for (const [id, d] of this.dlna.devices) if (d.address === address) { this.dlna.devices.delete(id); this.dlna.known.delete(id); }
+    this.emit('change');
+    return !!had;
   }
 
   addManual(address, name) {
@@ -204,4 +240,4 @@ class Discovery extends EventEmitter {
   }
 }
 
-module.exports = { Discovery };
+module.exports = { Discovery, sameSubnet, localAddressFor };
