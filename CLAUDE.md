@@ -16,7 +16,9 @@ Comentariile și textele din interfață sunt în română; textele noi trec pri
   și în repo-ul de descărcări `cyberther/trully-releases` (cu secretul `TRULLY_RELEASES_TOKEN`)
 
 ## Unde e codul legat de sistem
-- `src/media.js`: binarele FFmpeg (`.exe` doar pe Windows) și encoderele (NVENC/Quick Sync/AMF pe Windows, VideoToolbox pe Mac, x264 rezervă)
+- `src/media.js`: binarele FFmpeg (`.exe` doar pe Windows), encoderele (NVENC/Quick Sync/AMF pe Windows, VideoToolbox pe Mac, x264 rezervă)
+  și decodarea pe placa video (`detectHwDecoder`: D3D11VA / VideoToolbox, testată la pornire, cu revenire pe procesor)
+- `src/mkvindex.js`: cadrele cheie din indexul MKV/WebM (Cues), pentru modul „copiere” fără citirea întregului fișier
 - `src/main.js`: tray (Windows: lângă ceas; Mac: bara de meniu), pornire la logare, linkuri magnet
   (Windows: registru HKCU; Mac: `open-url` / `open-file` + `protocols` în package.json), fereastra
   (Windows: `titleBarOverlay`; Mac: `hiddenInset`, semafoarele în stânga, `body.platform-darwin` în CSS)

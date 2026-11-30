@@ -60,3 +60,23 @@ test('CopyHlsSession.destroy nu se agață când sunt segmente în așteptare', 
   assert.strictEqual(results[2].status, 'rejected');
   assert.strictEqual(results[3].status, 'rejected');
 });
+
+test('decodarea pe placa video care eșuează trece singură pe procesor', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 120000 }, async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-hw-'));
+  const clip = path.join(dir, 'clip.mkv');
+  require('child_process').execFileSync(media.FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=8',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', clip]);
+  const info = await media.probe(clip);
+  const logs = [];
+  const s = new media.HlsSession({ info, audioIndex: 0, maxHeight: 180, encoder: 'libx264', dir: path.join(dir, 'hls'), log: (m) => logs.push(m) });
+  s.hwdec = 'trully-nu-exista';
+  try {
+    const seg = await s.getSegment(0);
+    assert.ok(fs.existsSync(seg));
+    assert.strictEqual(s.hwdec, null);
+    assert.ok(logs.some((l) => /decodarea pe procesor/.test(l)));
+  } finally { await s.destroy(); }
+});
