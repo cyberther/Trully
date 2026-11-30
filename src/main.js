@@ -49,6 +49,8 @@ function relaunchUnelevated() {
 }
 const relaunched = relaunchUnelevated();
 if (relaunched) app.exit(0);
+// testul de pornire din CI rulează cu un folder de date separat (nu atinge setările, nici instanța deja pornită)
+if (process.env.TRULLY_SMOKE === '1') app.setPath('userData', path.join(os.tmpdir(), 'trully-smoke-' + process.pid));
 const primaryInstance = !relaunched && app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 // Filmul din fereastra Trully: fără planul video hardware al Windows (DirectComposition overlay). Acela rămânea
@@ -436,8 +438,30 @@ app.on('second-instance', (_e, argv) => {
   openExternalTorrents(torrentsIn);
 });
 
+// Test de pornire pentru CI (TRULLY_SMOKE=1): verifică modulele din installer chiar așa cum au fost împachetate
+// (motorul de torrente, Cast, mDNS, OCR, FFmpeg), apoi iese cu 0 sau 1. Folosește un folder de date temporar.
+async function smokeTest() {
+  const checks = {
+    webtorrent: () => import('webtorrent'),
+    'webrtc-polyfill': () => import('webrtc-polyfill'),
+    'castv2-client': async () => require('castv2-client'),
+    'bonjour-service': async () => require('bonjour-service'),
+    'tesseract.js': async () => require('tesseract.js'),
+    ffmpeg: () => new Promise((resolve, reject) => require('child_process').execFile(media.FFMPEG, ['-hide_banner', '-version'],
+      { windowsHide: true, timeout: 15000 }, (e, out) => (e ? reject(e) : resolve(out.split('\n')[0])))),
+    encoder: () => media.detectEncoder(),
+  };
+  let failed = 0;
+  for (const [name, check] of Object.entries(checks)) {
+    try { const r = await check(); console.log(`[smoke] ok   ${name}${typeof r === 'string' ? ': ' + r : ''}`); }
+    catch (e) { failed++; console.log(`[smoke] FAIL ${name}: ${e.message}`); }
+  }
+  app.exit(failed ? 1 : 0);
+}
+
 app.whenReady().then(async () => {
   if (!primaryInstance) return;
+  if (process.env.TRULLY_SMOKE === '1') return smokeTest();
   fileLog('──── Trully ' + app.getVersion() + ' pornit' + (runningElevated() ? ' CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)' : '') + ' · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
@@ -507,28 +531,47 @@ function migrateFromZbor() {
   } catch (e) { console.log(tr("[trully] preluarea datelor din Zbor a eșuat:"), e.message); }
 }
 
-app.on('before-quit', () => { quitting = true; });
+// Oprirea curată: redarea, FFmpeg, torrentele, serverul, fișierele temporare, ultima salvare.
+// Rulează o singură dată, oricum s-ar închide aplicația: fereastra, „Ieșire” din tray, Cmd+Q sau Dock → Quit
+// pe Mac (acolo Electron nu trimite window-all-closed), oprirea sistemului.
+let shutdownTask = null;
+let shutdownDone = false;
+function shutdown() {
+  if (shutdownTask) return shutdownTask;
+  shutdownTask = (async () => {
+    closing = true;
+    if (tray) { tray.destroy(); tray = null; }
+    cur.loadAbort?.abort();
+    await stopPlayback(true).catch(() => {});
+    discovery && discovery.stop();
+    await torrents?.destroy().catch(() => {});
+    if (store && store.settings.torrentCleanOnQuit) await deleteTorrentDownloads().catch((e) => console.log(e.message));
+    server && server.stop();
+    try {
+      fs.rmSync(TMP, { recursive: true, force: true });
+    } catch (e) {
+      log(tr("nu am putut șterge fișierele temporare: ") + e.message);
+    }
+    try { store && store.flush(); } catch (e) { console.log(e.message); }
+    if (relaunchFiles) {
+      const args = app.isPackaged ? relaunchFiles : [app.getAppPath(), ...relaunchFiles];
+      app.relaunch({ args });
+    }
+  })();
+  return shutdownTask;
+}
 
-app.on('window-all-closed', async () => {
-  closing = true;
-  if (tray) { tray.destroy(); tray = null; }
-  cur.loadAbort?.abort();
-  await stopPlayback(true).catch(() => {});
-  discovery && discovery.stop();
-  await torrents?.destroy().catch(() => {});
-  if (store && store.settings.torrentCleanOnQuit) await deleteTorrentDownloads().catch((e) => console.log(e.message));
-  server && server.stop();
-  try {
-    fs.rmSync(TMP, { recursive: true, force: true });
-  } catch (e) {
-    log(tr("nu am putut șterge fișierele temporare: ") + e.message);
-  }
-  if (relaunchFiles) {
-    const args = app.isPackaged ? relaunchFiles : [app.getAppPath(), ...relaunchFiles];
-    app.relaunch({ args });
-  }
-  app.quit();
+app.on('before-quit', (e) => {
+  quitting = true;
+  if (shutdownDone) return;
+  // amânăm ieșirea până termină oprirea curată; dacă ceva se agață, ieșim oricum după 10 s
+  e.preventDefault();
+  Promise.race([shutdown(), new Promise((r) => setTimeout(r, 10000))])
+    .catch(() => {})
+    .finally(() => { shutdownDone = true; app.quit(); });
 });
+
+app.on('window-all-closed', () => { app.quit(); });
 
 // ---------- Coada de redare ----------
 
@@ -1176,12 +1219,18 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const autoPicked = subtitle === 'auto';
     if (subtitle === 'auto') {
       // din torrent nu alegem singuri subtitrări din fișier: extragerea lor ar aștepta tot filmul
-      const embedded = choices.filter((c) => (!streaming && (c.kind === 'embedded' || c.kind === 'image')) || c.cached);
+      // subtitrările imagine (PGS) le alegem singuri doar pentru cine le redă așa cum sunt (Trully TV, mpv);
+      // pentru Chromecast, DLNA și fereastra Trully ar trebui arse în imagine, adică tot filmul transcodat
+      const dev = getDevice(deviceId) || {};
+      const imageOk = !!(dev.native || dev.trullyTv);
+      const embedded = choices.filter((c) => (!streaming && (c.kind === 'embedded' || (c.kind === 'image' && imageOk))) || c.cached);
       const romanian = embedded.find((c) => /^(ro|rum|ron)$/i.test(info.subtitles[c.index].language));
       const preferred = embedded.find((c) => info.subtitles[c.index].default || info.subtitles[c.index].forced);
       subtitle = (choices.find((c) => c.kind === 'external') || romanian || preferred || embedded[0] || choices[0]).id;
     }
     const chosen = choices.find((c) => c.id === subtitle) || choices[0];
+    // subtitrarea aleasă se extrage de acum, în paralel cu indexarea cadrelor, nu după ea
+    if (!streaming && (chosen.kind === 'embedded' || chosen.kind === 'external')) media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles')).catch(() => {});
     // cu mpv nimic nu se convertește: fișierul, sunetul și subtitrările imagine merg așa cum sunt
     const nativeTarget = !!(getDevice(deviceId) || {}).native;
     // aplicația Trully de pe televizor redă singură subtitrările imagine (PGS) și aproape orice format

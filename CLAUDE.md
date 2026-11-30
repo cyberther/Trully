@@ -6,6 +6,8 @@ Comentariile și textele din interfață sunt în română; textele noi trec pri
 
 ## Comenzi
 - `npm start`: pornește aplicația din sursă
+- `npm test`: testele (`test/*.test.js`, Node fără Electron): biblioteca, setările, decizia direct / copiere / conversie
+- `node scripts/smoke.js <aplicația compilată>`: pornește installerul despachetat cu `TRULLY_SMOKE=1` și verifică modulele (CI îl rulează pe Mac și Windows)
 - `npm run dist`: installer Windows (`dist/Trully-Setup-<v>.exe`), rulează doar pe Windows
 - `npm run dist:mac`: dmg pentru Mac Apple Silicon (`dist/Trully-<v>-mac-arm64.dmg`), rulează doar pe macOS
 - CI: `.github/workflows/build.yml` compilează ambele la fiecare push; installerele sunt în Actions → rularea → Artifacts

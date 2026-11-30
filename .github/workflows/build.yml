@@ -33,9 +33,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Motorul de torrente se încarcă (webtorrent + webrtc-polyfill)
+      - name: Dependențe întregi (npm ls), sintaxă, teste
+        shell: bash
         run: |
-          node -e "Promise.all([import('webrtc-polyfill'), import('webtorrent')]).then(() => console.log('torrente OK'))"
+          npm ls --all > /dev/null
+          for f in src/*.js src/renderer/*.js scripts/*.js; do node --check "$f"; done
+          npm test
       - name: FFmpeg pentru Mac
         run: node scripts/fetch-ffmpeg.js
       - name: Ce știe FFmpeg-ul inclus (encoder hardware, tone mapping, subtitrări)
@@ -46,6 +49,8 @@ jobs:
         run: npx electron-builder --mac dmg --arm64 --publish never
       - name: Installerul conține webrtc-polyfill
         run: npx --yes @electron/asar list dist/mac-arm64/Trully.app/Contents/Resources/app.asar | grep -q "webrtc-polyfill/index.js"
+      - name: Aplicația compilată pornește (torrente, Cast, mDNS, OCR, FFmpeg)
+        run: node scripts/smoke.js dist/mac-arm64/Trully.app/Contents/MacOS/Trully
       - uses: actions/upload-artifact@v4
         with:
           name: Trully-mac-arm64
@@ -62,14 +67,19 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Motorul de torrente se încarcă (webtorrent + webrtc-polyfill)
+      - name: Dependențe întregi (npm ls), sintaxă, teste
+        shell: bash
         run: |
-          node -e "Promise.all([import('webrtc-polyfill'), import('webtorrent')]).then(() => console.log('torrente OK'))"
+          npm ls --all > /dev/null
+          for f in src/*.js src/renderer/*.js scripts/*.js; do node --check "$f"; done
+          npm test
       - name: Installer exe
         run: npm run dist -- --publish never
       - name: Installerul conține webrtc-polyfill
         shell: bash
         run: npx --yes @electron/asar list dist/win-unpacked/resources/app.asar | grep -q "webrtc-polyfill"
+      - name: Aplicația compilată pornește (torrente, Cast, mDNS, OCR, FFmpeg)
+        run: node scripts/smoke.js dist/win-unpacked/Trully.exe
       - uses: actions/upload-artifact@v4
         with:
           name: Trully-windows-x64
