@@ -57,6 +57,46 @@ const ENCODERS = {
 };
 
 let encoderPromise = null;
+
+// ---------- Decodare pe placa video ----------
+// La conversie, FFmpeg decodează filmul pe placa video (D3D11VA pe Windows: NVIDIA, Intel, AMD;
+// VideoToolbox pe Mac) și doar filtrele și encoderul lucrează pe cadrele copiate în memorie. Un 4K HEVC
+// HDR decodat pe procesor poate fi mai lent decât filmul; pe placa video, primul segment iese mult mai repede.
+// Se folosește doar dacă un test scurt merge pe calculatorul ăsta; la o eroare în timpul filmului, sesiunea
+// trece singură înapoi pe decodarea pe procesor.
+let hwDecoder = null;
+let hwDecoderPromise = null;
+function detectHwDecoder() {
+  if (!hwDecoderPromise) {
+    hwDecoderPromise = (async () => {
+      const candidate = process.platform === 'win32' ? 'd3d11va' : process.platform === 'darwin' ? 'videotoolbox' : null;
+      if (!candidate) return null;
+      const clip = path.join(require('os').tmpdir(), `trully-hwdec-${process.pid}.mp4`);
+      try {
+        await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=0.5', '-c:v', 'libx264',
+          '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', clip], { timeout: 15000 });
+        await run(FFMPEG, ['-hide_banner', '-v', 'error', '-hwaccel', candidate, '-i', clip, '-vf', 'scale=320:-2,format=yuv420p',
+          '-f', 'null', '-'], { timeout: 15000 });
+        hwDecoder = candidate;
+      } catch (_) { hwDecoder = null; }
+      fsp.rm(clip, { force: true }).catch(() => {});
+      return hwDecoder;
+    })();
+  }
+  return hwDecoderPromise;
+}
+// Decodarea pe placa video a eșuat în timpul unui film: nu o mai folosim până la repornirea aplicației
+// (altfel fiecare film ar pierde întâi o încercare). Unele codecuri pe care placa nu le știe trec singure
+// pe procesor, fără eroare, deci o eroare aici înseamnă o problemă reală a plăcii sau a driverului.
+function hwDecoderFailed(log) {
+  if (hwDecoder) (log || (() => {}))('decodarea pe placa video a eșuat; o opresc până la repornirea Trully');
+  hwDecoder = null;
+}
+// decodarea pentru o sesiune: setarea utilizatorului (null = oprită), apoi testul de la pornire; nu pentru
+// imaginea întrețesută (unele drivere o decodează greșit fără să dea eroare)
+const hwFor = (option, v) => (option === null || !v || v.interlaced ? null : option || hwDecoder);
+// opțiunile de intrare pentru decodarea pe placa video (gol dacă nu se folosește)
+const hwInput = (hw) => (hw ? ['-hwaccel', hw] : []);
 function detectEncoder() {
   if (!encoderPromise) {
     encoderPromise = (async () => {
@@ -70,6 +110,8 @@ function detectEncoder() {
       }
       return 'libx264';
     })();
+    // decodarea pe placa video se testează după encoder (nu întârzie alegerea lui)
+    encoderPromise.then(() => detectHwDecoder()).catch(() => {});
   }
   return encoderPromise;
 }
@@ -292,13 +334,14 @@ function contentTypeFor(file) {
 
 class HlsSession {
   // audioDelay (secunde): sunetul mai târziu (+) sau mai devreme (−) față de imagine
-  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, dir, log, audioDelay = 0 }) {
+  constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, dir, log, audioDelay = 0, hwdec }) {
     this.audioDelay = audioDelay || 0;
     this.info = info;
     this.audioIndex = audioIndex || 0;
     this.burnSubtitle = burnSubtitle; // index de subtitrare imagine, sau null
     this.maxHeight = maxHeight || 1080;
     this.encoder = encoder;
+    this.hwdec = hwFor(hwdec, info.video); // decodarea pe placa video, dacă testul de la pornire a mers
     this.dir = dir;
     this.log = log || (() => {});
     this.count = Math.max(1, Math.ceil(info.duration / SEGMENT));
@@ -337,7 +380,8 @@ class HlsSession {
       while (!this.ready(n)) {
         if (Date.now() - t0 > 90000) throw new Error(tr("transcodarea e prea lentă"));
         if (!this.proc && !this.ready(n)) {
-          if (this.failures > 2) throw new Error(tr("FFmpeg a eșuat"));
+          // o încercare în plus când prima eroare a venit de la decodarea pe placa video
+          if (this.failures > 2 + (this.hwFailed ? 1 : 0)) throw new Error(tr("FFmpeg a eșuat"));
           this.startAt(n);
         }
         await new Promise((r) => setTimeout(r, 150));
@@ -361,6 +405,7 @@ class HlsSession {
     const vf = [...pre, scale, v && v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`].join(',');
 
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-y'];
+    if (v) args.push(...hwInput(this.hwdec));
     if (start > 0) args.push('-ss', String(start));
     args.push('-i', input(info.file));
     // decalajul sunetului: același fișier, a doua oară, doar pentru sunet, mutat în timp
@@ -389,7 +434,7 @@ class HlsSession {
       '-start_number', String(n), '-hls_segment_filename', path.join(this.dir, 'seg_%d.ts'),
       path.join(this.dir, 'ff.m3u8'));
 
-    this.log(`ffmpeg de la segmentul ${n} (${this.encoder})`);
+    this.log(`ffmpeg de la segmentul ${n} (${this.encoder}${this.hwdec ? ', decodare ' + this.hwdec : ''})`);
     const proc = spawn(FFMPEG, args, { windowsHide: true });
     let err = '';
     proc.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
@@ -400,7 +445,13 @@ class HlsSession {
       if (proc.killedByUs) return;
       this.failures++;
       this.log(tr("ffmpeg a eșuat: ") + err.trim());
-      if (this.encoder !== 'libx264') {
+      // întâi renunțăm la decodarea pe placa video, apoi (la încă o eroare) la encoderul hardware
+      if (this.hwdec) {
+        this.log('trec pe decodarea pe procesor');
+        this.hwdec = null;
+        this.hwFailed = true;
+        hwDecoderFailed(this.log);
+      } else if (this.encoder !== 'libx264') {
         this.log('trec pe encoderul software libx264');
         this.encoder = 'libx264';
       }
@@ -452,13 +503,14 @@ function burnTextFilter({ file, scale = 1, position = 0, background = false }, s
 class TsStream {
   // burnText: { file, scale, position, background } = subtitrare text (SRT) desenată în imagine,
   // pentru televizoarele DLNA care ignoră subtitrarea trimisă separat
-  constructor({ info, audioIndex, burnSubtitle, burnText, maxHeight, encoder, copyVideo, log, audioDelay = 0 }) {
+  constructor({ info, audioIndex, burnSubtitle, burnText, maxHeight, encoder, copyVideo, log, audioDelay = 0, hwdec }) {
     this.info = info;
     this.audioIndex = audioIndex || 0;
     this.burnSubtitle = burnSubtitle;
     this.burnText = burnText || null;
     this.maxHeight = maxHeight || 1080;
     this.encoder = encoder;
+    this.hwdec = hwFor(hwdec, info.video);
     this.copyVideo = !!copyVideo && burnSubtitle == null && !this.burnText;
     this.log = log || (() => {});
     this.audioDelay = audioDelay || 0;
@@ -469,6 +521,7 @@ class TsStream {
     const info = this.info;
     const v = info.video;
     const args = ['-hide_banner', '-v', 'error', '-nostdin'];
+    if (v && !this.copyVideo) args.push(...hwInput(this.hwdec));
     if (start > 0) args.push('-ss', String(start));
     args.push('-i', input(info.file));
     const shifted = this.audioDelay && info.audio.length;
@@ -516,7 +569,8 @@ class TsStream {
       if (this.proc === proc) this.proc = null;
       if (code && !proc.killedByUs) {
         this.log(tr("ffmpeg a eșuat: ") + err.trim());
-        if (!this.copyVideo && this.encoder !== 'libx264') { this.log('trec pe encoderul software libx264'); this.encoder = 'libx264'; }
+        if (!this.copyVideo && this.hwdec) { this.log('trec pe decodarea pe procesor'); this.hwdec = null; hwDecoderFailed(this.log); }
+        else if (!this.copyVideo && this.encoder !== 'libx264') { this.log('trec pe encoderul software libx264'); this.encoder = 'libx264'; }
       }
     });
     res.on('close', () => {
@@ -562,10 +616,18 @@ function canCopyVideo(info, opts) {
   return videoPassable(v, opts);
 }
 
+const { mkvKeyframes } = require('./mkvindex');
 const kfCache = new Map();
 // același fișier cerut de două ori cât se indexează: o singură citire
 const kfJobs = new Map();
 async function keyframeIndex(file, cacheDir) {
+  // torrent în descărcare / server media: indexul din MKV se citește de fiecare dată (câteva milisecunde),
+  // fără cache: fișierul din spatele aceleiași căi se poate schimba (Plex/Jellyfin îl înlocuiesc cu același id)
+  if (isStreaming(file)) {
+    const kf = /\.(mkv|webm|mka)$/i.test(file) ? await mkvKeyframes(input(file)).catch(() => null) : null;
+    if (!kf) throw new Error(tr("fișierul nu are index de cadre cheie"));
+    return kf;
+  }
   const st = await fsp.stat(file);
   const key = `${file}|${st.size}|${st.mtimeMs}`;
   if (kfCache.has(key)) return kfCache.get(key);
@@ -578,7 +640,10 @@ async function keyframeIndexNow(file, cacheDir, key) {
   if (cacheFile) {
     try { const kf = JSON.parse(await fsp.readFile(cacheFile, 'utf8')); kfCache.set(key, kf); return kf; } catch (_) {}
   }
-  const times = await new Promise((resolve, reject) => {
+  // MKV / WebM: indexul din fișier (Cues), câțiva KB în loc de tot filmul; merge și pe torrente
+  let fromCues = null;
+  if (/\.(mkv|webm|mka)$/i.test(file)) fromCues = await mkvKeyframes(input(file)).catch(() => null);
+  const times = fromCues || await new Promise((resolve, reject) => {
     const proc = spawn(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags',
       '-of', 'csv=p=0', input(file)], { windowsHide: true });
     const out = [];
@@ -605,6 +670,9 @@ async function keyframeIndexNow(file, cacheDir, key) {
 class CopyHlsSession {
   constructor({ info, audioIndex, keyframes, dir, log, audioDelay = 0 }) {
     this.audioDelay = audioDelay || 0;
+    // torrent în descărcare / server media: un singur segment pre-încărcat (nu se mai bat pe aceleași
+    // bucăți ale torrentului), mai mult timp per segment și o reîncercare
+    this.streaming = isStreaming(info.file);
     this.info = info;
     this.audioIndex = audioIndex || 0;
     this.dir = dir;
@@ -654,7 +722,7 @@ class CopyHlsSession {
   async getSegment(n) {
     if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     const file = await this.make(n);
-    for (const k of [n + 1, n + 2, n + 3]) if (k < this.count) this.make(k).catch(() => {});
+    for (const k of this.streaming ? [n + 1] : [n + 1, n + 2, n + 3]) if (k < this.count) this.make(k).catch(() => {});
     return file;
   }
 
@@ -662,7 +730,9 @@ class CopyHlsSession {
     if (fs.existsSync(this.segPath(n))) return Promise.resolve(this.segPath(n));
     if (!this.jobs.has(n)) {
       // cel mult 2 procese în paralel; cererea TV-ului trece înaintea pre-încărcărilor
-      const job = this.limit(() => this._run(n)).finally(() => this.jobs.delete(n));
+      const once = () => this.limit(() => this._run(n));
+      const job = (this.streaming ? once().catch((e) => { if (this.destroyed) throw e; this.log(tr("segmentul {} a eșuat; reîncerc", n)); return once(); }) : once())
+        .finally(() => this.jobs.delete(n));
       this.jobs.set(n, job);
     }
     return this.jobs.get(n);
@@ -712,7 +782,7 @@ class CopyHlsSession {
         '-af', `aresample=async=1,${trim}`);
     }
     args.push('-sn', '-dn', '-map_metadata', '-1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', tmp);
-    await run(FFMPEG, args, { timeout: 60000 });
+    await run(FFMPEG, args, { timeout: this.streaming ? 120000 : 60000 });
     await fsp.rename(tmp, out);
     return out;
   }
@@ -872,7 +942,7 @@ function shiftVtt(text, offset) {
 
 module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
-  probe, canDirectPlay, contentTypeFor, detectEncoder,
+  probe, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,
   setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };
