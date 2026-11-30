@@ -1143,6 +1143,17 @@ async function ensureSession(deviceId) {
   s.on('volume', (volume) => {
     if (cur.session === s && volume) send('volume', volume);
   });
+  // Chromecast: legătura s-a rupt, dar filmul rulează mai departe pe televizor; ne reconectăm singuri
+  s.on('reconnecting', (err) => {
+    if (cur.session !== s) return;
+    log(tr("legătura cu {} s-a întrerupt ({}); mă reconectez, filmul rulează mai departe", device.name, err && err.message));
+    send('toast', tr("Legătura cu televizorul s-a întrerupt. Mă reconectez…"));
+  });
+  s.on('reconnected', () => {
+    if (cur.session !== s) return;
+    log(tr("m-am reconectat la {}", device.name));
+    send('toast', tr("M-am reconectat la televizor."));
+  });
   s.on('closed', (err) => {
     if (cur.session !== s) return;
     cancelDolbyUpgrade();
