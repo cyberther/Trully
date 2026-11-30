@@ -452,6 +452,8 @@ async function smokeTest() {
     ffmpeg: () => new Promise((resolve, reject) => require('child_process').execFile(media.FFMPEG, ['-hide_banner', '-version'],
       { windowsHide: true, timeout: 15000 }, (e, out) => (e ? reject(e) : resolve(out.split('\n')[0])))),
     encoder: () => media.detectEncoder(),
+    // informativ: pe runnerele fără placă video iese „procesor”, nu e o eroare
+    decodare: async () => (await media.detectHwDecoder()) || 'procesor',
   };
   let failed = 0;
   for (const [name, check] of Object.entries(checks)) {
@@ -1163,7 +1165,7 @@ function textTrackStyle() {
 }
 
 async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', startAt = null, extraSubs = null,
-  noDirect = false, quickStereo = false, preparedDolby = null, autoplay = true }) {
+  noDirect = false, noCopy = false, quickStereo = false, preparedDolby = null, autoplay = true }) {
   if (cur.loading) {
     // Alt film se încarcă: îl anulăm și pornim cererea nouă (ultimul clic câștigă).
     const ticket = cur.playTicket = (cur.playTicket || 0) + 1;
@@ -1282,7 +1284,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
     let keyframes = null;
-    if (!direct && !dlnaTarget && !quickStereo && !streaming && burn == null && media.canCopyVideo(info, settings)) {
+    // MKV-urile au indexul în fișier (citit în câțiva KB), deci merge și pentru torrente și servere media
+    if (!direct && !dlnaTarget && !quickStereo && !noCopy && burn == null && media.canCopyVideo(info, settings)) {
       send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc fișierul…") });
       try {
         const indexing = media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
@@ -1459,6 +1462,10 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         log(tr("televizorul a refuzat redarea directă ({}); trec pe conversie", e.message));
         retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true,
           quickStereo: !!preparedDolby, autoplay };
+      } else if (!attempt.signal.aborted && mode === 'copy' && !noCopy) {
+        // imaginea copiată n-a mers (ex. un HEVC pe care televizorul nu-l știe): o dată cu conversie completă
+        log(tr("televizorul a refuzat imaginea copiată ({}); trec pe conversie completă", e.message));
+        retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true, noCopy: true, autoplay };
       } else throw e;
     }
     if (!retryStereo) {

@@ -555,14 +555,40 @@ function openMenu(anchor, items) {
 }
 
 // ---------- bibliotecă ----------
+// Plăcile se refolosesc: una se reface doar dacă s-a schimbat ce arată (titlul, imaginea, progresul,
+// filmul care rulează acum). Biblioteca se actualizează des la prima scanare (durate, imagini TMDB),
+// iar refacerea întregii grile la fiecare actualizare reîncărca toate imaginile și sacada derularea.
+const libTiles = new Map(); // cheie -> { sig, el }
+function libTile(key, item, playing, make) {
+  const sig = JSON.stringify(item) + (playing ? '|playing' : '');
+  const hit = libTiles.get(key);
+  if (hit && hit.sig === sig) return hit.el;
+  const el = make(item);
+  libTiles.set(key, { sig, el });
+  return el;
+}
 function renderLibrary() {
   const lib = state.library;
   const q = state.search.toLowerCase();
   const grid = $('libGrid');
-  grid.innerHTML = '';
-  let n = 0;
-  if (state.filter !== 'movies') for (const s of lib.series) if (!q || s.title.toLowerCase().includes(q)) { grid.appendChild(seriesTile(s)); n++; }
-  if (state.filter !== 'series') for (const m of lib.movies) if (!q || m.title.toLowerCase().includes(q)) { grid.appendChild(movieTile(m)); n++; }
+  const npFile = state.np && state.np.file;
+  const tiles = [];
+  const used = new Set();
+  if (state.filter !== 'movies') for (const s of lib.series) if (!q || s.title.toLowerCase().includes(q)) {
+    const key = 's:' + s.key;
+    used.add(key);
+    tiles.push(libTile(key, s, !!npFile && s.episodes.some((ep) => ep.file === npFile), seriesTile));
+  }
+  if (state.filter !== 'series') for (const m of lib.movies) if (!q || m.title.toLowerCase().includes(q)) {
+    const key = 'm:' + m.file;
+    used.add(key);
+    tiles.push(libTile(key, m, npFile === m.file, movieTile));
+  }
+  for (const k of libTiles.keys()) if (!used.has(k)) libTiles.delete(k);
+  // doar dacă s-a schimbat ceva: plăcile păstrate rămân aceleași elemente (imaginile nu se reîncarcă)
+  const same = tiles.length === grid.children.length && tiles.every((el, i) => grid.children[i] === el);
+  if (!same) grid.replaceChildren(...tiles);
+  const n = tiles.length;
   $('libNone').hidden = n > 0 || (!lib.series.length && !lib.movies.length);
   $('libNone').textContent = q ? tr("Nimic nu se potrivește căutării.") : '';
   const roots = $('rootList');
