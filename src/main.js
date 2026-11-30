@@ -490,6 +490,8 @@ app.whenReady().then(async () => {
   server.remote = phoneRemote();
   await server.start(PHONE_PORT);
   discovery = new Discovery(log);
+  // televizorul pe care rulează acum un film rămâne în listă, chiar dacă ratează câteva verificări
+  discovery.keep = (id) => !!(cur.deviceId === id && cur.session && !cur.session.closed);
   // „trully.local”: linkul telecomenzii rămâne valabil când se schimbă IP-ul calculatorului
   new LocalName(lanAddress, log).start();
   discovery.on('change', () => {
@@ -1899,7 +1901,8 @@ ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
   return 'data:image/jpeg;base64,' + (await fs.promises.readFile(out)).toString('base64');
 });
 
-ipcMain.handle('devices:refresh', () => { discovery.refresh(); return deviceList(); });
+// lista deschisă de utilizator: căutare și verificare imediată; schimbările ajung prin evenimentul „devices”
+ipcMain.handle('devices:refresh', () => { discovery.refresh(true); return deviceList(); });
 // rapoartele playerului din fereastră („Acest calculator”)
 ipcMain.handle('local:report', (_e, st) => { if (cur.session instanceof LocalSession) cur.session.report(st); });
 ipcMain.handle('devices:add', (_e, ip) => {
