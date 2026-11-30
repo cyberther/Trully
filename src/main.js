@@ -7,7 +7,7 @@ const { addAbortListener } = require('node:events');
 const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery, localAddressFor: subnetAddressFor } = require('./discovery');
-const { DlnaSession, dlnaCaps } = require('./dlna');
+const { DlnaSession, dlnaCaps, dlnaPrefs } = require('./dlna');
 const { CastSession } = require('./cast');
 const { LocalSession } = require('./local-session');
 const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
@@ -1112,13 +1112,18 @@ function audioSystemFor(id) {
   return ['stereo', 'dd', 'ddp'].includes(v) ? v : 'stereo';
 }
 
+// Alegerile fiecărui televizor DLNA (subtitrarea separat / în imagine, HDR), salvate după id-ul lui
+function dlnaPrefsFor(d) {
+  const saved = (store.data.dlnaPrefs && d && store.data.dlnaPrefs[d.id]) || {};
+  return { ...dlnaPrefs(d, saved), hdrLocked: !!(store.settings.tvCaps && store.settings.tvCaps !== 'auto') };
+}
 function deviceSettings(id) {
   const d = getDevice(id);
   if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
   if (d && d.native) return { ...store.settings, hevc: true, hdr: true, mkv: true, uhd: true, native: true };
   const audio = { audioSystem: audioSystemFor(id) };
   if (d && d.trullyTv) return { ...store.settings, ...audio, hevc: true, hdr: true, mkv: true, uhd: true, trullyTv: true };
-  if (d && d.dlna) return { ...store.settings, ...audio, ...(store.settings.tvCaps && store.settings.tvCaps !== 'auto' ? media.deviceCaps(d, store.settings.tvCaps) : dlnaCaps(d)), dlna: true };
+  if (d && d.dlna) return { ...store.settings, ...audio, ...(store.settings.tvCaps && store.settings.tvCaps !== 'auto' ? media.deviceCaps(d, store.settings.tvCaps) : dlnaCaps(d, dlnaPrefsFor(d))), dlna: true };
   return { ...store.settings, ...audio, ...media.deviceCaps(d, store.settings.tvCaps) };
 }
 
@@ -1299,8 +1304,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       }
       send('status', { state: 'LOADING', title: q.name, file: q.file });
     }
-    // DLNA: multe televizoare (LG, Samsung mai vechi) ignoră subtitrarea trimisă separat, așa că o desenăm în imagine
-    const dlnaBurn = dlnaTarget && burn == null && chosen.id !== 'none' && !!chosen.cast;
+    // DLNA: multe televizoare (LG și altele) ignoră subtitrarea trimisă separat, așa că o desenăm în imagine, ceea ce
+    // înseamnă conversia întregului film. Samsung o citește separat; alegerea se ține minte pentru fiecare televizor.
+    const dlnaBurn = dlnaTarget && burn == null && chosen.id !== 'none' && !!chosen.cast && dlnaPrefsFor(getDevice(deviceId)).subs === 'burn';
     const direct = nativeTarget || !!surround || (tvApp && !noDirect) || (!noDirect && burn == null && !dlnaBurn && media.canDirectPlay(info, audioIndex, settings));
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
@@ -1703,8 +1709,10 @@ function nowPlaying() {
     remainingInQueue: queue.slice(cur.index + 1).map((q) => library.duration(q.file) || 0).reduce((a, b) => a + b, 0),
     device: device ? device.name : null, deviceId: cur.deviceId,
     index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode, audioLabel: cur.audioLabel,
+    tsCopy: cur.mode === 'ts' && !!(cur.item && cur.item.ts && cur.item.ts.copyVideo),
     audio: cur.info.audio, audioIndex: cur.audioIndex,
     subtitles: (cur.choices || []).map(({ id, label }) => ({ id, label })), subtitle: cur.subtitle,
+    dlnaPrefs: device && device.dlna ? dlnaPrefsFor(device) : null,
     subOffset: cur.subOffset, video: cur.info.video, intro: introFor(cur.info.file), nextPrompt: nextPromptView(),
     audioDelay: audioDelayFor(cur.deviceId), sleep: sleepState(),
   };
@@ -2962,6 +2970,22 @@ ipcMain.handle('tvapp:pairFinish', async (_e, { deviceId, code }) => {
   }
 });
 
+// Alegerile televizorului DLNA pe care rulează filmul; filmul repornește din același punct, cu noua alegere.
+ipcMain.handle('dlna:prefs', async (_e, patch = {}) => {
+  const d = cur.deviceId && getDevice(cur.deviceId);
+  if (!d || !d.dlna) throw new Error(tr("Filmul nu rulează pe un televizor DLNA."));
+  const next = { ...((store.data.dlnaPrefs || {})[d.id] || {}) };
+  if (['separate', 'burn'].includes(patch.subs)) next.subs = patch.subs;
+  if (['auto', 'yes', 'no'].includes(patch.hdr)) next.hdr = patch.hdr;
+  store.data.dlnaPrefs = { ...(store.data.dlnaPrefs || {}), [d.id]: next };
+  store.save();
+  log(`DLNA ${d.name}: subtitrarea ${next.subs || 'auto'}, HDR ${next.hdr || 'auto'}`);
+  if (cur.session && cur.info) {
+    await play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition() });
+  }
+  return dlnaPrefsFor(d);
+});
+
 // Setările sunetului direct: ieșirile audio văzute de mpv și ecranele.
 ipcMain.handle('native:options', async () => {
   if (!nativeDevice()) return null;
@@ -3488,7 +3512,7 @@ ipcMain.handle('audio:delay', async (_e, ms) => {
   store.setSettings({ audioDelays: { ...(store.settings.audioDelays || {}), [deviceId]: value } });
   send('nowPlaying', nowPlaying());
   // fluxul convertit se reface din poziția curentă, cu noul decalaj
-  if (cur.info && ['hls', 'copy'].includes(cur.mode) && !cur.loading) {
+  if (cur.info && ['hls', 'copy', 'ts'].includes(cur.mode) && !cur.loading) {
     return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition(), extraSubs: cur.extraSubs });
   }
 });

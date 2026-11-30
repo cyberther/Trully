@@ -65,3 +65,28 @@ test('un televizor care răspunde la fiecare căutare nu iese din listă', async
     assert.ok(tv.searches() >= 5);
   } finally { d.stop(); tv.close(); }
 });
+
+const { dlnaPrefs, dlnaCaps } = require('../src/dlna');
+const samsung = { name: '[TV] Samsung Q60 Series', model: 'Samsung Electronics QE55Q60', dlna: { sink: 'http-get:*:video/mp4:*' } };
+const lg = { name: 'LG webOS TV', model: 'LG Electronics OLED55', dlna: { sink: 'http-get:*:video/mp4:*' } };
+const unknown = { name: 'Media Renderer', model: 'Acme Box', dlna: { sink: 'http-get:*:video/mp4:*' } };
+
+test('subtitrarea: implicit separat la Samsung, în imagine la rest', () => {
+  assert.strictEqual(dlnaPrefs(samsung).subs, 'separate');
+  assert.strictEqual(dlnaPrefs(lg).subs, 'burn');
+  assert.strictEqual(dlnaPrefs(unknown).subs, 'burn');
+});
+
+test('alegerea salvată pentru un televizor are prioritate', () => {
+  assert.strictEqual(dlnaPrefs(lg, { subs: 'separate' }).subs, 'separate');
+  assert.strictEqual(dlnaPrefs(samsung, { subs: 'burn' }).subs, 'burn');
+  assert.strictEqual(dlnaPrefs(samsung, { subs: 'altceva' }).subs, 'separate');
+});
+
+test('HDR: automat da la mărcile moderne, nu la cele necunoscute; alegerea îl forțează', () => {
+  assert.strictEqual(dlnaCaps(samsung).hdr, true);
+  assert.strictEqual(dlnaCaps(lg).hdr, true);
+  assert.strictEqual(dlnaCaps(unknown).hdr, false);
+  assert.strictEqual(dlnaCaps(samsung, dlnaPrefs(samsung, { hdr: 'no' })).hdr, false);
+  assert.strictEqual(dlnaCaps(unknown, dlnaPrefs(unknown, { hdr: 'yes' })).hdr, true);
+});
