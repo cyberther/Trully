@@ -139,8 +139,9 @@ class TorrentEngine extends EventEmitter {
       if (!existing) torrent.destroy();
       throw Object.assign(new Error('private'), { code: 'PRIVATE' });
     }
-    // nu descărcăm nimic până nu alege utilizatorul fișierul
-    torrent.files.forEach((f) => f.deselect());
+    // nu descărcăm nimic până nu alege utilizatorul fișierul; un torrent deja deschis (redat sau descărcat
+    // în fundal) își păstrează selecția, altfel l-am opri când același magnet e deschis din nou
+    if (!existing) torrent.files.forEach((f) => f.deselect());
     // fișierul .torrent (cu lista de fișiere): îl păstrăm ca să-l redeschidem fără să căutăm din nou
     const meta = torrent.torrentFile ? Buffer.from(torrent.torrentFile) : null;
     return { ...this.describe(torrent), torrentFile: meta };

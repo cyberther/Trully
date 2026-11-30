@@ -42,10 +42,20 @@ class Store {
   constructor(dir) {
     this.file = path.join(dir, 'trully.json');
     this.data = { settings: { ...DEFAULTS }, positions: {} };
-    try {
-      const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      this.data = { ...saved, settings: { ...DEFAULTS, ...(saved.settings || {}) }, positions: saved.positions || {} };
-    } catch (_) { /* prima pornire */ }
+    // trully.json, iar dacă lipsește sau e stricat, copia de la salvarea dinainte (trully.json.bak).
+    // Un fișier stricat nu e suprascris cu setările implicite: îl păstrăm alături, ca să nu se piardă biblioteca.
+    const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+    let saved = null;
+    try { saved = read(this.file); } catch (e) {
+      // doar un fișier chiar stricat (JSON invalid) e mutat deoparte; unul blocat moment de antivirus sau
+      // OneDrive (EBUSY, EPERM) rămâne pe loc, iar pentru pornirea asta citim copia
+      if (e instanceof SyntaxError) {
+        try { fs.renameSync(this.file, `${this.file}.corrupt-${Date.now()}`); } catch (_) {}
+      }
+      if (e.code !== 'ENOENT') console.log('[trully] trully.json nu se poate citi (' + e.message + '); încerc copia trully.json.bak');
+      try { saved = read(this.file + '.bak'); } catch (_) { /* prima pornire */ }
+    }
+    if (saved) this.data = { ...saved, settings: { ...DEFAULTS, ...(saved.settings || {}) }, positions: saved.positions || {} };
   }
 
   get settings() { return this.data.settings; }
@@ -85,15 +95,19 @@ class Store {
   save() {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      try { this.flush(); } catch (_) {}
+      try { this.flush(); } catch (e) { console.log('[trully] salvarea setărilor a eșuat: ' + e.message); }
     }, 500);
   }
 
   flush() {
     clearTimeout(this.timer);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data, null, 1));
-    fs.renameSync(this.file + '.tmp', this.file);
+    // scris complet pe disc (fsync) înainte de înlocuire; versiunea de dinainte rămâne ca .bak
+    const tmp = this.file + '.tmp';
+    const fd = fs.openSync(tmp, 'w');
+    try { fs.writeSync(fd, JSON.stringify(this.data)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.renameSync(this.file, this.file + '.bak'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    fs.renameSync(tmp, this.file);
   }
 }
 

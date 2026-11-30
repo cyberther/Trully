@@ -46,10 +46,13 @@ const isStreaming = (file) => inputs.has(file);
 
 const ENCODERS = {
   h264_nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23', '-b:v', '0', '-profile:v', 'high', '-forced-idr', '1'],
-  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '23', '-profile:v', 'high'],
-  // Mac (Apple Silicon și Intel): encoderul hardware al sistemului
-  h264_videotoolbox: ['-c:v', 'h264_videotoolbox', '-q:v', '60', '-profile:v', 'high', '-allow_sw', '0', '-realtime', '1'],
-  h264_amf: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '24', '-profile:v', 'high'],
+  // -forced_idr: cadrele cheie forțate la 6 s devin IDR, deci segmentele HLS se taie exact unde spune lista
+  // (fără el, derularea se poate bloca pe Intel Quick Sync și AMD)
+  h264_qsv: ['-c:v', 'h264_qsv', '-preset', 'faster', '-global_quality', '23', '-profile:v', 'high', '-forced_idr', '1'],
+  // Mac: encoderul hardware al sistemului. Calitatea constantă (-q:v) există doar pe Apple Silicon;
+  // pe Mac-urile cu Intel folosim un bitrate fix.
+  h264_videotoolbox: ['-c:v', 'h264_videotoolbox', ...(process.arch === 'arm64' ? ['-q:v', '60'] : ['-b:v', '8M']), '-profile:v', 'high', '-realtime', '1'],
+  h264_amf: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '24', '-profile:v', 'high', '-forced_idr', '1'],
   libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-level', '4.1'],
 };
 
@@ -718,7 +721,11 @@ class CopyHlsSession {
 
   async destroy() {
     this.destroyed = true;
+    // sarcinile încă în așteptare pornesc acum și se opresc imediat („sesiune închisă”); altfel promisiunile
+    // lor n-ar mai fi rezolvate niciodată și oprirea (și ieșirea din aplicație) ar aștepta la nesfârșit
+    const queued = this.waiting || [];
     this.waiting = [];
+    for (const go of queued) go();
     await Promise.allSettled([...this.jobs.values()]);
     await fsp.rm(this.dir, { recursive: true, force: true }).catch(() => {});
   }

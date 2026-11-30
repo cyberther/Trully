@@ -114,10 +114,16 @@ class Library {
     this.store.data.library.hidden = [...hidden];
     this.store.save();
     this.files = this.files.filter((f) => !set.has(f));
+    // și din lista locală ținută minte, altfel reîmprospătarea serverelor media le-ar aduce înapoi
+    if (this.localFiles) {
+      const under = (f) => files.some((r) => f === r || f.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
+      this.localFiles = this.localFiles.filter((f) => !under(f));
+    }
   }
 
+  // Parcurge discul (folderele locale) și reface lista. Reîmprospătarea Jellyfin/Plex/Emby (la 10 minute)
+  // folosește rebuild(), fără să citească discul din nou: un HDD adormit nu mai îngheață aplicația.
   scan() {
-    const hidden = new Set(this.store.data.library.hidden || []);
     const out = [];
     const walk = (p, depth) => {
       let st;
@@ -131,11 +137,18 @@ class Library {
         out.push(p);
       }
     };
+    for (const r of this.roots) if (!isNetwork(r)) walk(r, 0);
+    this.localFiles = out;
+    return this.rebuild();
+  }
+
+  // Lista finală din ce știm deja: fișierele locale de la ultima scanare, folderele din rețea, serverele media.
+  rebuild() {
+    if (!this.localFiles) return this.scan();
+    const hidden = new Set(this.store.data.library.hidden || []);
     const net = this.store.data.library.netFiles;
-    for (const r of this.roots) {
-      if (isNetwork(r)) out.push(...(net[r] || []));
-      else walk(r, 0);
-    }
+    const out = [...this.localFiles];
+    for (const r of this.roots) if (isNetwork(r)) out.push(...(net[r] || []));
     out.push(...this.remote);
     // un singur exemplar din fiecare fișier, chiar dacă e prins de două foldere sau scris cu alte majuscule
     // Dintre scrierile aceluiași fișier (alte majuscule, prins și de folder, și ca fișier adăugat de un torrent)
@@ -153,7 +166,7 @@ class Library {
     return this.files;
   }
 
-  setRemote(files) { this.remote = files; this.scan(); }
+  setRemote(files) { this.remote = files; this.rebuild(); }
 
   // Citește în fundal folderele din rețea. true = s-a schimbat ceva în listă.
   async scanNetwork() {
@@ -170,7 +183,7 @@ class Library {
       }
     }
     for (const k of Object.keys(net)) if (!this.roots.includes(k)) { delete net[k]; changed = true; }
-    if (changed) { this.store.save(); this.scan(); }
+    if (changed) { this.store.save(); this.rebuild(); }
     return changed;
   }
 
