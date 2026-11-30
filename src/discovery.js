@@ -51,8 +51,11 @@ class Discovery extends EventEmitter {
     const devices = new Map();
     browser.on('up', (s) => this._add(s, localAddress, devices));
     browser.on('txt-update', (s) => this._add(s, localAddress, devices));
+    // „plec” anunțat în rețea: televizorul pe care rulează un film rămâne (un serviciu Cast repornit
+    // anunță asta și revine imediat); pentru el contează doar verificarea activă
     browser.on('down', (s) => {
       const id = (s.txt && s.txt.id) || s.name;
+      if (this.keep(id)) return;
       if (devices.delete(id)) this.emit('change');
     });
     // aplicația Trully de pe televizor (Android TV / Google TV)
@@ -60,7 +63,9 @@ class Discovery extends EventEmitter {
     tvBrowser.on('up', (s) => this._addTv(s, localAddress, devices));
     tvBrowser.on('txt-update', (s) => this._addTv(s, localAddress, devices));
     tvBrowser.on('down', (s) => {
-      if (devices.delete('trullytv:' + ((s.txt && s.txt.id) || s.name))) this.emit('change');
+      const id = 'trullytv:' + ((s.txt && s.txt.id) || s.name);
+      if (this.keep(id)) return;
+      if (devices.delete(id)) this.emit('change');
     });
     return { bonjour, browser, tvBrowser, devices };
   }

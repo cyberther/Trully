@@ -1,5 +1,6 @@
 // Aplicația Trully de pe televizor (Android TV / Google TV): un player complet, comandat prin HTTP.
 // Are aceleași comenzi ca o sesiune Cast, ca restul aplicației să nu știe diferența.
+const { tr } = require('./renderer/i18n');
 const EventEmitter = require('events');
 
 const TIMEOUT = 15000;
@@ -79,10 +80,15 @@ class TrullyTvSession extends EventEmitter {
     try {
       const st = await this._req('GET', '/status', null, 5000);
       this.failures = 0;
+      this.failingSince = 0;
       return this._map(st);
     } catch (e) {
-      // televizorul a ieșit din aplicație sau s-a oprit
-      if (++this.failures >= 4) this._fail(new Error('Aplicația Trully de pe televizor nu mai răspunde.'));
+      // televizorul a ieșit din aplicație sau s-a oprit: cel puțin 4 întrebări fără răspuns și cel puțin
+      // 20 s de tăcere (o pauză scurtă a Wi-Fi-ului nu rupe redarea; un răspuns la timp contează doar ca eroare)
+      this.failingSince ||= Date.now();
+      if (++this.failures >= 4 && Date.now() - this.failingSince >= 20000) {
+        this._fail(new Error(tr("Aplicația Trully de pe televizor nu mai răspunde.")));
+      }
       throw e;
     }
   }
