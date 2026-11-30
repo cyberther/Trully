@@ -114,6 +114,11 @@ class Library {
     this.store.data.library.hidden = [...hidden];
     this.store.save();
     this.files = this.files.filter((f) => !set.has(f));
+    // și din lista locală ținută minte, altfel reîmprospătarea serverelor media le-ar aduce înapoi
+    if (this.localFiles) {
+      const under = (f) => files.some((r) => f === r || f.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
+      this.localFiles = this.localFiles.filter((f) => !under(f));
+    }
   }
 
   // Parcurge discul (folderele locale) și reface lista. Reîmprospătarea Jellyfin/Plex/Emby (la 10 minute)

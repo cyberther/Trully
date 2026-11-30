@@ -47,10 +47,12 @@ class Store {
     const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
     let saved = null;
     try { saved = read(this.file); } catch (e) {
-      if (e.code !== 'ENOENT') {
+      // doar un fișier chiar stricat (JSON invalid) e mutat deoparte; unul blocat moment de antivirus sau
+      // OneDrive (EBUSY, EPERM) rămâne pe loc, iar pentru pornirea asta citim copia
+      if (e instanceof SyntaxError) {
         try { fs.renameSync(this.file, `${this.file}.corrupt-${Date.now()}`); } catch (_) {}
-        console.log('[trully] trully.json nu se poate citi (' + e.message + '); încerc copia trully.json.bak');
       }
+      if (e.code !== 'ENOENT') console.log('[trully] trully.json nu se poate citi (' + e.message + '); încerc copia trully.json.bak');
       try { saved = read(this.file + '.bak'); } catch (_) { /* prima pornire */ }
     }
     if (saved) this.data = { ...saved, settings: { ...DEFAULTS, ...(saved.settings || {}) }, positions: saved.positions || {} };

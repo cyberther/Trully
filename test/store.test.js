@@ -34,3 +34,18 @@ test('prima pornire: setările implicite', () => {
   assert.strictEqual(s.settings.copyVideo, true);
   assert.deepStrictEqual(s.data.positions, {});
 });
+
+test('un trully.json care nu se poate citi (dar nu e stricat) rămâne pe loc', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const dir = tmpDir();
+  const s = new Store(dir);
+  s.data.positions['/filme/a.mkv'] = 42;
+  s.flush();
+  s.flush();
+  const file = path.join(dir, 'trully.json');
+  fs.chmodSync(file, 0o000);
+  try {
+    new Store(dir);
+    assert.ok(fs.existsSync(file), 'fișierul bun nu trebuie mutat deoparte');
+    assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith('trully.json.corrupt-')));
+  } finally { fs.chmodSync(file, 0o644); }
+});

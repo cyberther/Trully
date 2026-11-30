@@ -31,3 +31,19 @@ test('scanarea ignoră „sample” și fișierele ascunse; setRemote nu recite�
   lib.scan();
   assert.strictEqual(lib.files.length, 3);
 });
+
+test('un folder scos din bibliotecă nu revine la reîmprospătarea serverelor media', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
+  const a = path.join(dir, 'a');
+  const b = path.join(dir, 'b');
+  fs.mkdirSync(a);
+  fs.mkdirSync(b);
+  fs.writeFileSync(path.join(a, 'Unu.2020.mkv'), '');
+  fs.writeFileSync(path.join(b, 'Doi.2021.mkv'), '');
+  const lib = new Library(new Store(dir));
+  lib.addRoots([a, b]);
+  assert.strictEqual(lib.files.length, 2);
+  lib.hide([b]);
+  lib.setRemote([]);
+  assert.deepStrictEqual(lib.files.map((f) => path.basename(f)), ['Unu.2020.mkv']);
+});

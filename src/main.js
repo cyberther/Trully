@@ -37,6 +37,8 @@ function runningElevated() {
   catch (_) { return false; }
 }
 function relaunchUnelevated() {
+  // testul de pornire din CI rulează pe un runner cu drepturi de administrator: trebuie să ruleze chiar aici
+  if (process.env.TRULLY_SMOKE === '1') return false;
   if (!app.isPackaged || process.argv.slice(1).some((a) => !a.startsWith('--'))) return false;
   if (!runningElevated()) return false;
   const marker = path.join(os.tmpdir(), 'trully-unelevate.txt');
@@ -456,7 +458,10 @@ async function smokeTest() {
     try { const r = await check(); console.log(`[smoke] ok   ${name}${typeof r === 'string' ? ': ' + r : ''}`); }
     catch (e) { failed++; console.log(`[smoke] FAIL ${name}: ${e.message}`); }
   }
-  app.exit(failed ? 1 : 0);
+  const total = Object.keys(checks).length;
+  try { fs.rmSync(app.getPath('userData'), { recursive: true, force: true }); } catch (_) {}
+  // ieșim abia după ce linia finală a ajuns în pipe (scrierea în pipe e asincronă)
+  process.stdout.write(`[smoke] done ${total - failed}/${total}\n`, () => app.exit(failed ? 1 : 0));
 }
 
 app.whenReady().then(async () => {
@@ -533,13 +538,15 @@ function migrateFromZbor() {
 
 // Oprirea curată: redarea, FFmpeg, torrentele, serverul, fișierele temporare, ultima salvare.
 // Rulează o singură dată, oricum s-ar închide aplicația: fereastra, „Ieșire” din tray, Cmd+Q sau Dock → Quit
-// pe Mac (acolo Electron nu trimite window-all-closed), oprirea sistemului.
+// pe Mac (acolo Electron nu trimite window-all-closed).
 let shutdownTask = null;
 let shutdownDone = false;
 function shutdown() {
   if (shutdownTask) return shutdownTask;
   shutdownTask = (async () => {
     closing = true;
+    // fereastra dispare imediat (pe Mac rămânea vizibilă cât se oprea totul)
+    for (const w of BrowserWindow.getAllWindows()) w.hide();
     if (tray) { tray.destroy(); tray = null; }
     cur.loadAbort?.abort();
     await stopPlayback(true).catch(() => {});
@@ -552,23 +559,28 @@ function shutdown() {
     } catch (e) {
       log(tr("nu am putut șterge fișierele temporare: ") + e.message);
     }
-    try { store && store.flush(); } catch (e) { console.log(e.message); }
-    if (relaunchFiles) {
-      const args = app.isPackaged ? relaunchFiles : [app.getAppPath(), ...relaunchFiles];
-      app.relaunch({ args });
-    }
   })();
   return shutdownTask;
 }
 
+// Ce trebuie făcut la ieșire chiar dacă oprirea s-a agățat: ultima salvare și repornirea cerută.
+function finishQuit() {
+  try { store && store.flush(); } catch (e) { console.log(e.message); }
+  if (relaunchFiles) {
+    const args = app.isPackaged ? relaunchFiles : [app.getAppPath(), ...relaunchFiles];
+    app.relaunch({ args });
+  }
+}
+
 app.on('before-quit', (e) => {
   quitting = true;
-  if (shutdownDone) return;
+  // a doua pornire (Trully deja deschis) doar predă fișierele primei instanțe și iese: n-are ce opri
+  if (shutdownDone || !primaryInstance) return;
   // amânăm ieșirea până termină oprirea curată; dacă ceva se agață, ieșim oricum după 10 s
   e.preventDefault();
   Promise.race([shutdown(), new Promise((r) => setTimeout(r, 10000))])
     .catch(() => {})
-    .finally(() => { shutdownDone = true; app.quit(); });
+    .finally(() => { shutdownDone = true; finishQuit(); app.quit(); });
 });
 
 app.on('window-all-closed', () => { app.quit(); });
