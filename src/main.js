@@ -1285,7 +1285,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
     let keyframes = null;
     // MKV-urile au indexul în fișier (citit în câțiva KB), deci merge și pentru torrente și servere media
-    if (!direct && !dlnaTarget && !quickStereo && !noCopy && burn == null && media.canCopyVideo(info, settings)) {
+    // (fără index în fișier, un torrent sau un server media n-are cum fi indexat: nici nu încercăm)
+    const indexable = !streaming || /\.(mkv|webm|mka)$/i.test(q.file);
+    if (!direct && !dlnaTarget && !quickStereo && !noCopy && indexable && burn == null && media.canCopyVideo(info, settings)) {
       send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pregătesc fișierul…") });
       try {
         const indexing = media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes'));
@@ -1311,6 +1313,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
           position: store.settings.subPosition || 0, background: !!store.settings.subBackground } : null,
         info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
         copyVideo: !quickStereo && media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(deviceId) / 1000,
+        hwdec: store.settings.hwDecode === false ? null : undefined,
       });
     } else if (mode === 'copy') {
       item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log, audioDelay: audioDelayFor(deviceId) / 1000 });
@@ -1319,6 +1322,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       item.hls = new media.HlsSession({
         info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder,
         dir: path.join(TMP, token), log, audioDelay: audioDelayFor(deviceId) / 1000,
+        hwdec: store.settings.hwDecode === false ? null : undefined,
       });
     }
 
@@ -1753,6 +1757,15 @@ function onStatus(st) {
         .catch((e) => log(e.message));
     } else if (next < queue.length) play({ index: next, deviceId: cur.deviceId, startAt: 0 });
     else stopPlayback(false);
+  } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR' && cur.mode === 'copy' && !cur.loading && !cur.copyRetried && cur.info) {
+    // imaginea copiată s-a oprit în timpul filmului (ex. un segment din torrent n-a sosit la timp):
+    // o dată, de unde rămăsese, cu conversie completă
+    const at = (store.getPosition(cur.info.file) || {}).pos || 0;
+    log(tr("redarea cu imaginea copiată s-a oprit; reiau de la {} s cu conversie completă", Math.round(at)));
+    send('toast', tr("Am avut o problemă cu fluxul; reiau filmul cu conversie."));
+    const retry = { index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, startAt: at, noDirect: true, noCopy: true };
+    cur.copyRetried = true;
+    play(retry).catch((e) => { log(e.message); send('status', { state: 'ERROR', message: e.message }); });
   } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') {
     send('status', { state: 'ERROR', message: tr("Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.") });
   }
@@ -2962,7 +2975,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
+const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
   'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));

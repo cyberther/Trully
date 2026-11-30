@@ -74,3 +74,26 @@ test('MP4 și fișiere care nu sunt MKV: fără index (rămâne ffprobe)', { ski
   fs.writeFileSync(junk, Buffer.alloc(1000, 7));
   assert.strictEqual(await mkvKeyframes(junk), null);
 });
+
+test('torrent / server media: indexul se citește din flux, fără cache pe disc', { skip: !haveTools }, async () => {
+  const media = require('../src/media');
+  const f = path.join(dir, 'a.mkv');
+  const size = fs.statSync(f).size;
+  const server = http.createServer((req, res) => {
+    const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range || '');
+    const start = +m[1];
+    const end = Math.min(+m[2], size - 1);
+    res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+    fs.createReadStream(f, { start, end }).pipe(res);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const virtual = path.join(dir, 'torrent', 'Film.2020.mkv');
+  const cache = path.join(dir, 'kfcache');
+  media.setInput(virtual, `http://127.0.0.1:${server.address().port}/a.mkv`);
+  try {
+    assertSame(await media.keyframeIndex(virtual, cache), probeKeyframes(f));
+    assert.ok(!fs.existsSync(cache), 'fără cache pe disc pentru fluxuri');
+    media.setInput(path.join(dir, 'torrent', 'Film.2020.mp4'), `http://127.0.0.1:${server.address().port}/a.mkv`);
+    await assert.rejects(media.keyframeIndex(path.join(dir, 'torrent', 'Film.2020.mp4'), cache));
+  } finally { server.close(); media.setInput(virtual, null); }
+});

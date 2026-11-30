@@ -559,8 +559,9 @@ function openMenu(anchor, items) {
 // filmul care rulează acum). Biblioteca se actualizează des la prima scanare (durate, imagini TMDB),
 // iar refacerea întregii grile la fiecare actualizare reîncărca toate imaginile și sacada derularea.
 const libTiles = new Map(); // cheie -> { sig, el }
-function libTile(key, item, playing, make) {
-  const sig = JSON.stringify(item) + (playing ? '|playing' : '');
+function libTile(key, item, extra, make) {
+  // extra: ce arată placa în afară de element (episodul care rulează, filmul ales sus pe Acasă)
+  const sig = JSON.stringify(item) + '|' + extra;
   const hit = libTiles.get(key);
   if (hit && hit.sig === sig) return hit.el;
   const el = make(item);
@@ -577,17 +578,23 @@ function renderLibrary() {
   if (state.filter !== 'movies') for (const s of lib.series) if (!q || s.title.toLowerCase().includes(q)) {
     const key = 's:' + s.key;
     used.add(key);
-    tiles.push(libTile(key, s, !!npFile && s.episodes.some((ep) => ep.file === npFile), seriesTile));
+    const live = npFile && s.episodes.some((ep) => ep.file === npFile) ? npFile : '';
+    tiles.push(libTile(key, s, live, seriesTile));
   }
   if (state.filter !== 'series') for (const m of lib.movies) if (!q || m.title.toLowerCase().includes(q)) {
     const key = 'm:' + m.file;
     used.add(key);
-    tiles.push(libTile(key, m, npFile === m.file, movieTile));
+    tiles.push(libTile(key, m, `${npFile === m.file}|${heroShows(m.file)}`, movieTile));
   }
   for (const k of libTiles.keys()) if (!used.has(k)) libTiles.delete(k);
   // doar dacă s-a schimbat ceva: plăcile păstrate rămân aceleași elemente (imaginile nu se reîncarcă)
   const same = tiles.length === grid.children.length && tiles.every((el, i) => grid.children[i] === el);
-  if (!same) grid.replaceChildren(...tiles);
+  if (!same) {
+    // focusul de la tastatură rămâne pe placa pe care era, dacă placa a rămas
+    const focused = document.activeElement;
+    grid.replaceChildren(...tiles);
+    if (focused && focused !== document.activeElement && grid.contains(focused)) focused.focus({ preventScroll: true });
+  }
   const n = tiles.length;
   $('libNone').hidden = n > 0 || (!lib.series.length && !lib.movies.length);
   $('libNone').textContent = q ? tr("Nimic nu se potrivește căutării.") : '';
@@ -1807,6 +1814,7 @@ function renderSettings() {
       : tr("{}: filmele HEVC se convertesc în H.264, iar HDR în SDR (culori corecte, fără HDR).", c.name);
   });
   $('sCopy').checked = s.copyVideo !== false;
+  $('sHwDecode').checked = s.hwDecode !== false;
   $('sForce').checked = !!s.forceTranscode;
   $('sSubSize').value = s.subSize; paintRange($('sSubSize'));
   $('sSubSizeVal').textContent = Math.round(s.subSize * 100) + '%';
@@ -1896,6 +1904,7 @@ $('sAudio').onchange = () => saveSetting({ audioSystem: $('sAudio').value });
 $('sMaxHeight').onchange = () => saveSetting({ maxHeight: +$('sMaxHeight').value });
 $('sTvCaps').onchange = () => saveSetting({ tvCaps: $('sTvCaps').value });
 $('sCopy').onchange = () => saveSetting({ copyVideo: $('sCopy').checked });
+$('sHwDecode').onchange = () => saveSetting({ hwDecode: $('sHwDecode').checked });
 $('sForce').onchange = () => saveSetting({ forceTranscode: $('sForce').checked });
 $('sSubSize').oninput = () => { paintRange($('sSubSize')); $('sSubSizeVal').textContent = Math.round($('sSubSize').value * 100) + '%'; };
 $('sSubSize').onchange = () => saveSetting({ subSize: +$('sSubSize').value }, true);
