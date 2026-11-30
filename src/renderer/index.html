@@ -302,6 +302,20 @@
     <div class="field inline"><span>Sincronizare</span>
       <div class="stepper"><button id="subMinus" aria-label="Subtitrarea mai devreme cu jumătate de secundă">−0,5 s</button><output id="subOffset">0,0 s</output><button id="subPlus" aria-label="Subtitrarea mai târziu cu jumătate de secundă">+0,5 s</button></div>
     </div>
+    <!-- doar pe un televizor DLNA (Samsung, LG...): alegerile se țin minte pentru televizorul acesta -->
+    <div id="dlnaPrefs" class="dlna-prefs" hidden>
+      <h3 id="dlnaTitle">Pe acest televizor</h3>
+      <label class="field"><span>Subtitrarea</span><select id="dlnaSubs">
+        <option value="separate">Separat, fără conversie</option>
+        <option value="burn">În imagine, pe orice televizor</option>
+      </select></label>
+      <label class="field"><span>HDR</span><select id="dlnaHdr">
+        <option value="auto">Automat</option>
+        <option value="yes">Televizorul știe HDR</option>
+        <option value="no">Convertește în SDR</option>
+      </select></label>
+      <p id="dlnaHint" class="hint"></p>
+    </div>
   </div>
 
   <!-- SETĂRI -->

@@ -378,7 +378,7 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .preview span { font-size: 12px; padding: 4px 0 5px; font-variant-numeric: tabular-nums; }
 
 /* ---------- sunet și subtitrare ---------- */
-.av-pop { width: 340px; bottom: 92px; right: 22px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.av-pop { width: 340px; bottom: 92px; right: 22px; padding: 16px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 92px - 60px); overflow-y: auto; overscroll-behavior: contain; }
 .av-pop h2 { font-size: 15px; font-weight: 650; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 12.5px; color: var(--text-2); font-weight: 600; }
@@ -621,3 +621,7 @@ body:not(.has-player) .toast { bottom: 32px; }
 .diag-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--ok); }
 .diag-warn .diag-dot { background: var(--amber); }
 .diag-bad .diag-dot { background: var(--err); }
+
+/* fereastra „Sunet și subtitrare”: alegerile televizorului DLNA */
+.dlna-prefs { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.dlna-prefs h3 { margin: 0 0 8px; font-size: 13px; font-weight: 650; color: var(--text-2); }

@@ -220,15 +220,31 @@ function dlnaMime(contentType, sink = '') {
   return contentType;
 }
 
-// Ce poate reda direct, după ce anunță televizorul (lista „Sink”) și după producător.
-function dlnaCaps(device) {
+const MODERN = /samsung|lg|sony|bravia|philips|panasonic|hisense|tcl|sharp|toshiba|vestel|android/i;
+// Samsung (Tizen) citește subtitrarea trimisă separat (sec:CaptionInfo); LG și altele de obicei o ignoră.
+const SEPARATE_SUBS = /samsung|\[tv\]|tizen/i;
+const who = (device) => `${(device && device.model) || ''} ${(device && device.name) || ''}`;
+
+// Alegerile unui televizor DLNA, ținute minte pentru fiecare: subtitrarea trimisă separat sau desenată în
+// imagine, și HDR (auto / yes / no). Fără alegere salvată: separat doar la Samsung; HDR automat = mărcile moderne.
+function dlnaPrefs(device, saved = {}) {
+  const subsAuto = SEPARATE_SUBS.test(who(device)) ? 'separate' : 'burn';
+  return {
+    subs: ['separate', 'burn'].includes(saved && saved.subs) ? saved.subs : subsAuto,
+    subsAuto,
+    hdr: ['auto', 'yes', 'no'].includes(saved && saved.hdr) ? saved.hdr : 'auto',
+    hdrAuto: MODERN.test(who(device)),
+  };
+}
+
+// Ce poate reda direct, după ce anunță televizorul (lista „Sink”), după producător și după alegerile lui.
+function dlnaCaps(device, prefs = dlnaPrefs(device)) {
   const sink = (device.dlna && device.dlna.sink) || '';
-  const who = `${device.model || ''} ${device.name || ''}`;
-  const modern = /samsung|lg|sony|bravia|philips|panasonic|hisense|tcl|sharp|toshiba|vestel|android/i.test(who);
+  const modern = MODERN.test(who(device));
   return {
     mkv: /matroska|x-mkv/i.test(sink) || modern,
     hevc: /hevc|h265/i.test(sink) || modern,
-    hdr: false,
+    hdr: prefs.hdr === 'yes' || (prefs.hdr === 'auto' && prefs.hdrAuto),
     uhd: /3840|2160|uhd|4k/i.test(sink) || modern,
   };
 }
@@ -417,4 +433,4 @@ class DlnaSession extends EventEmitter {
   close() { this.closed = true; }
 }
 
-module.exports = { searchMessage, SSDP_ADDR, SSDP_PORT, DlnaDiscovery, DlnaSession, dlnaCaps, dlnaMime, hms, secs };
+module.exports = { searchMessage, SSDP_ADDR, SSDP_PORT, DlnaDiscovery, DlnaSession, dlnaCaps, dlnaPrefs, dlnaMime, hms, secs };

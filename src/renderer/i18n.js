@@ -728,7 +728,25 @@
   "Nu-mi apare televizorul": "My TV doesn't show up",
   "Ce vrei să vezi?": "What do you want to watch?",
   "Verifică din nou": "Check again",
-  "Samsung, LG și alte televizoare fără Chromecast apar ca „Televizor DLNA”. Dacă știi adresa IP a televizorului (din meniul lui de rețea), o poți adăuga direct din lista de televizoare.": "Samsung, LG and other TVs without Chromecast show up as “DLNA TV”. If you know the TV's IP address (from its network menu), you can add it directly from the TV list."
+  "Samsung, LG și alte televizoare fără Chromecast apar ca „Televizor DLNA”. Dacă știi adresa IP a televizorului (din meniul lui de rețea), o poți adăuga direct din lista de televizoare.": "Samsung, LG and other TVs without Chromecast show up as “DLNA TV”. If you know the TV's IP address (from its network menu), you can add it directly from the TV list.",
+  "Filmul nu rulează pe un televizor DLNA.": "The movie isn't playing on a DLNA TV.",
+  "Pe {}": "On {}",
+  "acest televizor": "this TV",
+  "Pe acest televizor": "On this TV",
+  "Automat (da)": "Automatic (yes)",
+  "Automat (nu, convertește în SDR)": "Automatic (no, convert to SDR)",
+  "Dacă nu vezi subtitrarea pe televizor, alege „În imagine”: apare pe orice televizor, dar filmul se convertește.": "If you don't see the subtitles on the TV, choose “In the picture”: they show on any TV, but the movie gets converted.",
+  "În imagine, subtitrarea apare pe orice televizor, dar tot filmul se convertește. Samsung o arată și trimisă separat.": "In the picture, subtitles show on any TV, but the whole movie gets converted. Samsung also shows them when sent separately.",
+  "HDR urmează acum setarea „Televizorul știe HEVC, HDR și MKV” din Setări.": "HDR currently follows the “TV supports HEVC, HDR and MKV” option in Settings.",
+  "Dacă la un film HDR culorile par spălate, alege „Convertește în SDR”.": "If colours look washed out in an HDR movie, choose “Convert to SDR”.",
+  "Subtitrările imagine (PGS, VobSub) se desenează oricum în imagine.": "Image subtitles (PGS, VobSub) are always drawn into the picture.",
+  "Repornesc filmul de unde era, cu noua alegere…": "Restarting the movie where it was, with the new choice…",
+  "Subtitrarea": "Subtitles",
+  "HDR": "HDR",
+  "Televizorul știe HDR": "The TV supports HDR",
+  "Convertește în SDR": "Convert to SDR",
+  "Separat, fără conversie": "Separately, no conversion",
+  "În imagine, pe orice televizor": "In the picture, on any TV"
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };
