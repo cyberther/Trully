@@ -80,3 +80,103 @@ test('decodarea pe placa video care eșuează trece singură pe procesor', { ski
     assert.ok(logs.some((l) => /decodarea pe procesor/.test(l)));
   } finally { await s.destroy(); }
 });
+
+test('limitatorul: cel mult N deodată, iar cererile urgente trec în fața cozii', async () => {
+  const limit = media.limiter(2);
+  let active = 0;
+  let peak = 0;
+  const order = [];
+  const job = (name, ms) => () => new Promise((r) => {
+    active++; peak = Math.max(peak, active);
+    setTimeout(() => { active--; order.push(name); r(name); }, ms);
+  });
+  const all = [limit(job('a', 30)), limit(job('b', 30)), limit(job('c', 5)), limit(job('d', 5)), limit(job('urgent', 5), true)];
+  await Promise.all(all);
+  assert.strictEqual(peak, 2);
+  assert.ok(order.indexOf('urgent') < order.indexOf('c'), `ordinea: ${order}`);
+});
+
+test('cache-ul ffprobe pe disc: a doua oară fără ffprobe; subtitrările .srt noi se văd; fișier schimbat = analiză nouă', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 60000 }, async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-probe-'));
+  const film = path.join(dir, 'Film.2020.mkv');
+  require('child_process').execFileSync(media.FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:d=2',
+    '-c:v', 'libx264', '-preset', 'ultrafast', film]);
+  const cache = path.join(dir, 'cache');
+  const first = await media.probeCached(film, cache);
+  await new Promise((r) => setTimeout(r, 100)); // scrierea în cache e în fundal
+  assert.strictEqual(fs.readdirSync(cache).length, 1);
+  const json = JSON.parse(fs.readFileSync(path.join(cache, fs.readdirSync(cache)[0]), 'utf8'));
+  assert.strictEqual(json.external, undefined, 'subtitrările de lângă film nu se țin în cache');
+
+  fs.writeFileSync(path.join(dir, 'Film.2020.ro.srt'), '1\n00:00:00,000 --> 00:00:01,000\nSalut\n');
+  const second = await media.probeCached(film, cache);
+  assert.strictEqual(second.duration, first.duration);
+  assert.strictEqual(second.external.length, 1, 'subtitrarea adăugată după analiză apare');
+
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(film, later, later);
+  await media.probeCached(film, cache);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.strictEqual(fs.readdirSync(cache).length, 2, 'fișierul modificat are altă cheie');
+});
+
+test('segmentele HLS rămase cu peste 3 minute în urmă se șterg; cele recente și cele înainte rămân', async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-prune-'));
+  for (let k = 0; k <= 120; k++) fs.writeFileSync(path.join(dir, `seg_${k}.ts`), '');
+  const s = Object.create(media.CopyHlsSession.prototype);
+  Object.assign(s, { dir, count: 200, streaming: false, jobs: new Map(), segPath: (n) => path.join(dir, `seg_${n}.ts`) });
+  s.make = async (n) => s.segPath(n);
+  await s.getSegment(100);
+  await new Promise((r) => setTimeout(r, 200));
+  const left = fs.readdirSync(dir).map((n) => +/\d+/.exec(n)[0]).sort((a, b) => a - b);
+  assert.strictEqual(left[0], 70, 'păstrează ultimele 3 minute (30 de segmente)');
+  assert.ok(left.includes(120), 'segmentele de după poziție rămân');
+});
+
+test('după ștergerea segmentelor vechi, FFmpeg-ul care rulează nu e repornit degeaba', async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-prune2-'));
+  const s = Object.create(media.HlsSession.prototype);
+  Object.assign(s, { dir, count: 300, startSeg: 0, proc: {}, failures: 0 });
+  for (let k = 0; k <= 105; k++) fs.writeFileSync(s.segPath(k), '');
+  let restarts = 0;
+  s.startAt = () => { restarts++; };
+  await s.getSegment(100); // declanșează ștergerea segmentelor 0–69
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(!fs.existsSync(s.segPath(10)));
+  assert.strictEqual(s.highestReady(), 105, 'numără de la primul segment păstrat');
+  fs.writeFileSync(s.segPath(107), '');
+  setTimeout(() => fs.writeFileSync(s.segPath(106), ''), 100); // FFmpeg-ul care rulează îl produce
+  await s.getSegment(106);
+  assert.strictEqual(restarts, 0);
+});
+
+test('derulare înapoi peste segmentele șterse, apoi înainte: FFmpeg repornește unde trebuie (nu așteaptă 90 s)', async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-prune3-'));
+  const s = Object.create(media.HlsSession.prototype);
+  Object.assign(s, { dir, count: 1000, startSeg: 0, proc: {}, failures: 0 });
+  const starts = [];
+  s.kill = () => {};
+  const realStart = media.HlsSession.prototype.startAt;
+  s.startAt = function (n) { starts.push(n); this.startSeg = n; this.prunedBelow = 0; }; // ca startAt real: resetează
+  assert.match(realStart.toString(), /this\.prunedBelow = 0/, 'startAt real resetează prunedBelow');
+  for (let k = 460; k <= 510; k++) fs.writeFileSync(s.segPath(k), '');
+  s.prunedBelow = 470; // am redat până la 500, segmentele de sub 470 au fost șterse
+  setTimeout(() => fs.writeFileSync(s.segPath(100), ''), 50);
+  await s.getSegment(100); // derulare înapoi: segment șters → FFmpeg nou de la 100
+  assert.deepStrictEqual(starts, [100]);
+  setTimeout(() => fs.writeFileSync(s.segPath(400), ''), 50);
+  await s.getSegment(400); // apoi înainte: FFmpeg-ul de la 100 e departe → FFmpeg nou de la 400
+  assert.deepStrictEqual(starts, [100, 400]);
+});

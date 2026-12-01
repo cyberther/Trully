@@ -1,5 +1,10 @@
 // Procesul principal Trully: leagă descoperirea, serverul media, transcodarea și controlul Cast.
-const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage, Tray, Menu, nativeImage, protocol } = require('electron');
+
+// Imaginile bibliotecii (cadre din filme, postere TMDB) vin direct de pe disc prin trully-img://, nu ca
+// base64 prin IPC (+33% mărime, codare pe procesul principal, decodare și păstrare în renderer).
+// CORS pornit: interfața citește culoarea medie a imaginii (lumina din jur) dintr-un canvas.
+protocol.registerSchemesAsPrivileged([{ scheme: 'trully-img', privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true } }]);
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -8,9 +13,11 @@ const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery, localAddressFor: subnetAddressFor } = require('./discovery');
 const { DlnaSession, dlnaCaps, dlnaPrefs } = require('./dlna');
-const { CastSession } = require('./cast');
+// Cast și telecomanda Android TV se încarcă la prima folosire (castv2-client cu protobufjs și
+// criptografia pentru asociere: ~50 ms la fiecare pornire, deși multe sesiuni nu le folosesc)
+const castModule = () => require('./cast');
+const tvRemoteModule = () => require('./tvremote');
 const { LocalSession } = require('./local-session');
-const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
 const { TorrentEngine } = require('./torrents');
 const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
@@ -447,11 +454,23 @@ async function smokeTest() {
     webtorrent: () => import('webtorrent'),
     'webrtc-polyfill': () => import('webrtc-polyfill'),
     'castv2-client': async () => require('castv2-client'),
+    // modulele încărcate la prima folosire trebuie să existe în pachet
+    'cast.js + tvremote.js': async () => { castModule(); tvRemoteModule(); return 'ok'; },
     'bonjour-service': async () => require('bonjour-service'),
     'tesseract.js': async () => require('tesseract.js'),
     ffmpeg: () => new Promise((resolve, reject) => require('child_process').execFile(media.FFMPEG, ['-hide_banner', '-version'],
       { windowsHide: true, timeout: 15000 }, (e, out) => (e ? reject(e) : resolve(out.split('\n')[0])))),
     encoder: () => media.detectEncoder(),
+    // imaginile bibliotecii prin trully-img:// (protocolul înregistrat în aplicația împachetată)
+    'trully-img': async () => {
+      const dir = IMG_DIRS.frames();
+      const name = 'f'.repeat(40) + '.jpg';
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, name), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      const res = await require('electron').net.fetch(`trully-img://frames/${name}`);
+      if (res.status !== 200 || (await res.arrayBuffer()).byteLength !== 4) throw new Error('HTTP ' + res.status);
+      return 'ok';
+    },
     // informativ: pe runnerele fără placă video iese „procesor”, nu e o eroare
     decodare: async () => (await media.detectHwDecoder()) || 'procesor',
   };
@@ -466,13 +485,25 @@ async function smokeTest() {
   process.stdout.write(`[smoke] done ${total - failed}/${total}\n`, () => app.exit(failed ? 1 : 0));
 }
 
+// trully-img://frames/<sha1>.jpg și trully-img://tmdb/<id>.jpg (vezi imgproto.js)
+const IMG_DIRS = {
+  frames: () => path.join(app.getPath('userData'), 'frames'),
+  tmdb: () => path.join(app.getPath('userData'), 'tmdb-images'),
+};
+function registerImageProtocol() {
+  const { imageResponse } = require('./imgproto');
+  protocol.handle('trully-img', (req) => imageResponse(req.url, IMG_DIRS));
+}
+
 app.whenReady().then(async () => {
   if (!primaryInstance) return;
+  registerImageProtocol();
   if (process.env.TRULLY_SMOKE === '1') return smokeTest();
   fileLog('──── Trully ' + app.getVersion() + ' pornit' + (runningElevated() ? ' CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)' : '') + ' · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
+  store.onChange = () => invalidateLibraryView();
   // limba aleasă în installer: la prima pornire după fiecare instalare (apoi o schimbi din Setări)
   let installedAt = null;
   try { installedAt = app.isPackaged ? fs.statSync(path.join(path.dirname(process.execPath), 'installer-language.txt')).mtimeMs : null; } catch (_) {}
@@ -481,6 +512,9 @@ app.whenReady().then(async () => {
   } else if (!['ro', 'en', 'fr', 'it', 'es', 'ja'].includes(store.settings.language)) store.settings.language = installedLanguage();
   setLanguage(store.settings.language);
   library = new Library(store);
+  // biblioteca apare din lista de la pornirea trecută; discul se parcurge în fundal
+  library.scanAsync().then((changed) => { if (changed) { sendLibrary(true); fillDurations(); enrichLibrary(); } })
+    .catch((e) => log(tr("scanarea bibliotecii: ") + e.message));
   servers = new MediaServers({ dir: app.getPath('userData'), secret, version: app.getVersion(), log });
   library.remoteAvailable = (f) => servers.available(f);
   applyRemote();
@@ -514,6 +548,8 @@ app.whenReady().then(async () => {
   createTray();
   applyOpenAtLogin();
   setTimeout(() => enrichLibrary(), 4000);
+  // cache-ul ffprobe: rezultatele nefolosite de 90 de zile (fișiere mutate sau șterse), după pornire
+  setTimeout(() => media.pruneCache(probeCacheDir()).catch(() => {}), 60000);
   // folderele din rețea: acum, apoi la 10 minute (episoade noi pe NAS)
   setTimeout(refreshNetwork, 1500);
   setInterval(refreshNetwork, 10 * 60 * 1000);
@@ -630,6 +666,7 @@ function addToQueue(paths) {
 
 let libTimer = null;
 function sendLibrary(now) {
+  invalidateLibraryView();
   clearTimeout(libTimer);
   const go = () => send('library', libraryView());
   if (now) go(); else libTimer = setTimeout(go, 800);
@@ -816,7 +853,20 @@ let tmdb = null;
 let enriching = false;
 
 // Biblioteca, cu ce știm deja de la TMDB (fără rețea).
+// Vederea bibliotecii (cu datele TMDB) e cerută des: telecomanda de pe telefon o cere la fiecare secundă,
+// lista „Continuă” și „Biblioteca” de pe telefon la fel. O reconstruim doar după o schimbare (o salvare în
+// setări: poziții, văzute, foldere; o trimitere a bibliotecii către interfață) sau după cel mult 5 s,
+// ca plasă de siguranță pentru o schimbare care n-a trecut prin niciuna dintre acestea.
+let libViewCache = null;
+let libViewAt = 0;
+function invalidateLibraryView() { libViewCache = null; }
 function libraryView() {
+  if (libViewCache && Date.now() - libViewAt < 5000) return libViewCache;
+  libViewCache = buildLibraryView();
+  libViewAt = Date.now();
+  return libViewCache;
+}
+function buildLibraryView() {
   const v = library.view();
   v.servers = servers ? servers.view() : [];
   if (!tmdb || !tmdb.enabled) return v;
@@ -867,8 +917,7 @@ async function enrichLibrary() {
 
 ipcMain.handle('tmdb:image', async (_e, id) => {
   const p = tmdb && tmdb.imagePath(id);
-  if (!p) return null;
-  return 'data:image/jpeg;base64,' + (await fs.promises.readFile(p)).toString('base64');
+  return p ? `trully-img://tmdb/${path.basename(p)}` : null;
 });
 ipcMain.handle('tmdb:check', async () => {
   if (!tmdb || !tmdb.enabled) return { ok: false, empty: true };
@@ -906,8 +955,10 @@ async function playFile({ file, deviceId, fromStart = false }) {
   return play({ index: 0, deviceId, startAt: fromStart ? 0 : null });
 }
 
+// Analiza ffprobe a unui fișier: în memorie pe durata sesiunii, pe disc între porniri (fișierele locale)
+const probeCacheDir = () => path.join(app.getPath('userData'), 'probe-cache');
 async function getInfo(file) {
-  if (!infoCache.has(file)) infoCache.set(file, media.probe(file).catch((e) => { infoCache.delete(file); throw e; }));
+  if (!infoCache.has(file)) infoCache.set(file, media.probeCached(file, probeCacheDir()).catch((e) => { infoCache.delete(file); throw e; }));
   return infoCache.get(file);
 }
 
@@ -1149,7 +1200,7 @@ async function ensureSession(deviceId) {
     : device.dlna ? new DlnaSession(device, log)
     : device.native ? new MpvSession({ audioDevice: await nativeAudioDevice(), geometry: nativeGeometry(), log, getPosition: () => store.settings.subPosition || 0,
       extraArgs: process.env.TRULLY_MPV_ARGS && !app.isPackaged ? JSON.parse(process.env.TRULLY_MPV_ARGS) : undefined })
-      : new CastSession(device);
+      : new (castModule().CastSession)(device);
   await s.connect();
   s.on('status', (st) => {
     if (!cur.loading && cur.session === s) onStatus(st);
@@ -1519,7 +1570,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       }
       queueIntro(q.file);
       if (queue[index + 1]) queueIntro(queue[index + 1].file);
-      queueCredits(q.file);
+      // genericul se caută după primul minut de redare: la pornire, discul și procesorul sunt ale filmului
+      // (iar când mai rămân sub 10 minute, checkNextPrompt îl cere oricum)
+      setTimeout(() => { if (cur.info && cur.info.file === q.file) queueCredits(q.file); }, 60000);
       setNextPrompt(null);
       tvPromptSent = '';
       if (autoPicked && !preparedDolby && !media.isStreaming(q.file)) {
@@ -1869,7 +1922,7 @@ ipcMain.handle('library:pick', async (_e, { folder } = {}) => {
 });
 ipcMain.handle('library:hide', (_e, files) => { library.hide(files || []); sendLibrary(true); });
 ipcMain.handle('library:removeRoot', (_e, p) => { library.removeRoot(p); sendLibrary(true); });
-ipcMain.handle('library:rescan', async () => { library.scan(); await Promise.all([refreshNetwork(), refreshRemote()]); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
+ipcMain.handle('library:rescan', async () => { await library.scanAsync(); await Promise.all([refreshNetwork(), refreshRemote()]); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
 ipcMain.handle('library:watched', (_e, { files, watched }) => {
   for (const f of files || []) { library.markWatched(f, watched); if (watched) store.clearPosition(f); }
   sendLibrary(true);
@@ -1923,18 +1976,22 @@ ipcMain.handle('media:summary', async (_e, file) => {
 
 // Cadre din fișiere (pentru Acasă și bibliotecă), păstrate pe disc.
 const frameJobs = new Map();
+// ffprobe pentru plăcile bibliotecii: cel mult 2 odată (o grilă nouă cerea câte unul pentru fiecare placă,
+// toate deodată). Redarea nu trece prin limitatorul ăsta.
+const frameProbeLimit = media.limiter(2);
 ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
   const crypto = require('crypto');
-  let st;
-  try { st = fs.statSync(file); } catch (_) { return null; }
+  // fără I/O sincron pe procesul principal (un HDD adormit bloca interfața și serverul pentru televizor)
+  const st = await fs.promises.stat(file).catch(() => null);
+  if (!st) return null;
   const at = Math.max(0, Math.round(t != null ? t : Math.min(600, (library.duration(file) || 600) * 0.12)));
   const key = crypto.createHash('sha1').update(`${file}|${st.size}|${at}|${width}`).digest('hex');
   const out = path.join(app.getPath('userData'), 'frames', key + '.jpg');
-  if (!fs.existsSync(out)) {
+  if (!(await fs.promises.access(out).then(() => true, () => false))) {
     if (!frameJobs.has(out)) {
       // dacă poziția cerută e după sfârșitul fișierului (durată estimată greșit), luăm un cadru din interior
       const grab = async () => {
-        const inf = await getInfo(file).catch(() => null);
+        const inf = await frameProbeLimit(() => getInfo(file)).catch(() => null);
         const hdr = !!(inf && inf.video && inf.video.hdr);
         return media.thumbnail(file, at, width, hdr).catch(() =>
           media.thumbnail(file, Math.min(at, ((inf && inf.duration) || 0) * 0.4), width, hdr));
@@ -1946,7 +2003,7 @@ ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
     }
     try { await frameJobs.get(out); } catch (_) { return null; }
   }
-  return 'data:image/jpeg;base64,' + (await fs.promises.readFile(out)).toString('base64');
+  return `trully-img://frames/${key}.jpg`;
 });
 
 // lista deschisă de utilizator: căutare și verificare imediată; schimbările ajung prin evenimentul „devices”
@@ -2199,7 +2256,29 @@ let vpnPaused = false;
 
 function startTorrentStats() {
   if (torrentTimer) return;
+  // un singur tick odată: activeVpn() (getmac pe Windows) poate dura câteva secunde, iar tick-urile
+  // suprapuse rulau de două ori aceeași muncă (inclusiv finalizarea unui torrent descărcat)
+  let tickBusy = false;
   torrentTimer = setInterval(async () => {
+    if (tickBusy) return;
+    tickBusy = true;
+    try { await torrentTick(); } catch (e) { log('torrente: ' + e.message); } finally { tickBusy = false; }
+  }, 1500);
+}
+
+// Progresul torrentelor se scrie pe disc la fiecare 1% față de ultima salvare (nu față de tick-ul
+// anterior: o descărcare lentă crește sub 1% pe tick și n-ar mai fi salvată deloc), la final sau la scădere.
+const lastSavedProgress = new Map();
+function progressWorthSaving(infoHash, index, progress) {
+  const key = infoHash + ':' + index;
+  const last = lastSavedProgress.get(key);
+  if (last != null && progress < 1 && progress >= last && progress - last < 0.01) return false;
+  lastSavedProgress.set(key, progress);
+  return true;
+}
+
+async function torrentTick() {
+  {
     if (!torrentFiles.size && !torrentEngine().downloads.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); sendTorrents(); return; }
     // „doar prin VPN”: dacă VPN-ul cade, oprim traficul torrentelor până revine
     const vpnMissing = store.settings.torrentVpnOnly && !(await activeVpn());
@@ -2216,9 +2295,8 @@ function startTorrentStats() {
       const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
       if (saved) {
         saved.progress = saved.progress || {};
-        const before = saved.progress[t.index] || 0;
         saved.progress[t.index] = st.progress;
-        if (st.progress >= 1 || st.progress - before >= 0.01 || st.progress < before) store.save();
+        if (progressWorthSaving(t.infoHash, t.index, st.progress)) store.save();
       }
       const current = cur.info && cur.info.file === file;
       if (current) send('torrent', st);
@@ -2243,7 +2321,7 @@ function startTorrentStats() {
     }
     await backgroundDownloadStats();
     sendTorrents();
-  }, 1500);
+  }
 }
 
 // Până sosesc primele bucăți: arătăm câte surse are torrentul și cât a sosit, ca să nu pară blocat.
@@ -2255,17 +2333,23 @@ async function backgroundDownloadStats() {
   const list = await eng.list().catch(() => []);
   for (const t of list) {
     const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
+    let changed = false;
     for (const index of eng.downloads.get(t.infoHash) || []) {
       const f = t.active[index];
       if (!f) continue;
-      if (saved) { saved.progress = saved.progress || {}; saved.progress[index] = f.progress; }
+      if (saved) {
+        saved.progress = saved.progress || {};
+        saved.progress[index] = f.progress;
+        // pe disc doar la fiecare 1% (sau la final): o salvare scrie tot trully.json cu fsync
+        if (progressWorthSaving(t.infoHash, index, f.progress)) changed = true;
+      }
       if (f.done) {
         log(tr("torrent descărcat complet: {}", f.name));
         addToLibrary([f.file]);
         if (await eng.stopDownload(t.infoHash, index)) eng.remove(t.infoHash).catch((e) => log(e.message));
       }
     }
-    if (saved) store.save();
+    if (saved && changed) store.save();
   }
 }
 // Descărcarea unui episod fără să-l pornești, și oprirea ei.
@@ -2539,7 +2623,7 @@ async function fillTorrentMeta() {
 ipcMain.handle('tmdb:still', async (_e, p) => {
   const id = tmdb && tmdb.enabled ? await tmdb.still(p).catch(() => null) : null;
   const file = id && tmdb.imagePath(id);
-  return file ? 'data:image/jpeg;base64,' + (await fs.promises.readFile(file)).toString('base64') : null;
+  return file ? `trully-img://tmdb/${path.basename(file)}` : null;
 });
 // „Nu e filmul ăsta”: căutăm pe TMDB și ținem minte alegerea
 ipcMain.handle('tmdb:search', async (_e, { infoHash, query }) => {
@@ -2638,6 +2722,7 @@ ipcMain.handle('torrent:stop', async (_e, infoHash) => {
 
 // Scoate torrentul din listă; deleteFiles: șterge și filmele descărcate (doar din folderul Trully Torrents).
 ipcMain.handle('torrent:forget', async (_e, { infoHash, deleteFiles }) => {
+  for (const k of lastSavedProgress.keys()) if (k.startsWith(infoHash + ':')) lastSavedProgress.delete(k);
   const e = savedTorrents().find((x) => x.infoHash === infoHash);
   await stopTorrent(infoHash);
   store.data.torrents = savedTorrents().filter((x) => x.infoHash !== infoHash);
@@ -2645,7 +2730,7 @@ ipcMain.handle('torrent:forget', async (_e, { infoHash, deleteFiles }) => {
   fs.promises.rm(torrentMetaFile(infoHash), { force: true }).catch(() => {});
   if (deleteFiles && e) {
     await deleteTorrentFiles(e);
-    library.scan();
+    await library.scanAsync();
     sendLibrary(true);
   }
   sendTorrents();
@@ -2686,7 +2771,7 @@ function saveRemoteStore() {
 }
 function remoteIdentity() {
   const d = remoteStore();
-  if (!d.identity) { d.identity = makeIdentity(); saveRemoteStore(); }
+  if (!d.identity) { d.identity = tvRemoteModule().makeIdentity(); saveRemoteStore(); }
   return d.identity;
 }
 // Telecomanda e asociată cu televizorul, nu cu un anume dispozitiv din listă: aplicația Trully de pe
@@ -2723,7 +2808,7 @@ function remoteFor(deviceId) {
   let r = remotes.get(deviceId);
   if (!r || r.host !== device.address) {
     r?.close();
-    r = new TvRemote(device.address, remoteIdentity());
+    r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
     remotes.set(deviceId, r);
   }
   return r;
@@ -2752,7 +2837,7 @@ ipcMain.handle('remote:pairStart', async (_e, deviceId) => {
   pendingPairing?.pairing.cancel();
   pendingPairing = null;
   try {
-    pendingPairing = { deviceId, pairing: await startPairing(device.address, remoteIdentity()) };
+    pendingPairing = { deviceId, pairing: await tvRemoteModule().startPairing(device.address, remoteIdentity()) };
   } catch (e) {
     log(tr("asocierea a eșuat: ") + e.message);
     throw new Error(tr("Televizorul nu a pornit asocierea. Verifică să fie pornit și în aceeași rețea."));
@@ -2867,7 +2952,7 @@ async function tvAppReady(device) {
   log(tr("aplicația Trully de pe {} nu răspunde; pornesc televizorul și aplicația", device.name));
   const known = tvAppDevices()[device.tvId] || {};
   if (known.mac) wakeOnLan(known.mac, device.localAddress);
-  const r = new TvRemote(device.address, remoteIdentity());
+  const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   let remoteOk = false;
   let notPaired = false;
   try {
@@ -2908,7 +2993,7 @@ function versionAtLeast(v, min) {
 }
 
 async function tvAppToFront(device) {
-  const r = new TvRemote(device.address, remoteIdentity());
+  const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   try {
     await r.launch('trully://open');
     for (let i = 0; i < 16; i++) {
@@ -3328,7 +3413,7 @@ async function phoneArt() {
   const t = Math.round(Math.min(600, (cur.info.duration || 600) * 0.12));
   const key = cur.info.file + '|' + t;
   if (!phoneArtCache.has(key)) {
-    phoneArtCache.set(key, await media.thumbnail(cur.info.file, Math.min(t, Math.max(0, (cur.info.duration || t) - 5)), 640, !!cur.info.video.hdr));
+    phoneArtCache.set(key, await media.thumbnail(cur.info.file, Math.min(t, Math.max(0, (cur.info.duration || t) - 5)), 640, !!cur.info.video.hdr, true));
     if (phoneArtCache.size > 20) phoneArtCache.delete(phoneArtCache.keys().next().value);
   }
   return phoneArtCache.get(key);
@@ -3407,7 +3492,7 @@ ipcMain.handle('thumb', async (_e, arg) => {
   if (arg && arg.file && arg.file !== cur.info.file) return null;
   const key = cur.info.file + '|' + t;
   if (!thumbCache.has(key)) {
-    const jpg = await media.thumbnail(cur.info.file, t, 320, !!(cur.info.video && cur.info.video.hdr));
+    const jpg = await media.thumbnail(cur.info.file, t, 320, !!(cur.info.video && cur.info.video.hdr), true);
     thumbCache.set(key, 'data:image/jpeg;base64,' + jpg.toString('base64'));
     if (thumbCache.size > 400) thumbCache.delete(thumbCache.keys().next().value);
   }
@@ -3654,7 +3739,9 @@ async function runCreditsQueue() {
           how = tr("imagine");
           const dur = library.duration(file) || (await media.probe(file)).duration;
           const span = Math.min(introLib.SCAN, dur);
-          const r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file), span);
+          let r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file), span);
+          // negăsit din cadrele cheie (pot fi foarte rare): o dată cu toate cadrele, ca înainte
+          if (r == null) r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file, undefined, false), span);
           if (r != null) start = dur - span + r;
         }
       } catch (e) { log(tr("generic: ") + e.message); continue; }

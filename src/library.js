@@ -69,6 +69,32 @@ function parse(file) {
 const code = (s, e) => `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`;
 const keyOf = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+const isVideoFile = (p) => VIDEO_EXT.includes(path.extname(p).toLowerCase()) && !/sample/i.test(path.basename(p));
+// p e chiar r sau un fișier din folderul r
+const isUnder = (p, r) => p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+
+// Fișierele video dintr-un folder (până la 6 niveluri; fără fișiere și foldere ascunse; scurtăturile se urmează)
+function walkSync(p, depth, out) {
+  let st;
+  try { st = fs.statSync(p); } catch (_) { return; }
+  if (st.isDirectory()) {
+    if (depth > 6) return;
+    let entries = [];
+    try { entries = fs.readdirSync(p); } catch (_) { return; }
+    for (const e of entries) if (!e.startsWith('.')) walkSync(path.join(p, e), depth + 1, out);
+  } else if (isVideoFile(p)) out.push(p);
+}
+async function walkAsync(p, depth, out) {
+  let st;
+  try { st = await fs.promises.stat(p); } catch (_) { return; }
+  if (st.isDirectory()) {
+    if (depth > 6) return;
+    let entries = [];
+    try { entries = await fs.promises.readdir(p); } catch (_) { return; }
+    for (const e of entries) if (!e.startsWith('.')) await walkAsync(path.join(p, e), depth + 1, out);
+  } else if (isVideoFile(p)) out.push(p);
+}
+
 class Library {
   constructor(store) {
     this.store = store;
@@ -80,27 +106,79 @@ class Library {
     this.remote = []; // filmele de pe serverele Jellyfin / Plex (căi trully:\…)
     this.remoteAvailable = () => false;
     this.files = [];
-    this.scan();
+    // Lista fișierelor locale de la ultima scanare, ca biblioteca să apară imediat la pornire; discul se
+    // parcurge apoi în fundal (scanAsync), fără să blocheze procesul principal (un HDD adormit îl ținea
+    // câteva secunde, iar odată cu el și serverul care trimite filmul la televizor).
+    this.cacheFile = store.file ? path.join(path.dirname(store.file), 'library-files.json') : null;
+    try { this.localFiles = this.cacheFile ? JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')) : null; } catch (_) { this.localFiles = null; }
+    // prima pornire după actualizare (încă fără listă): o scanare sincronă, ca înainte, ca biblioteca să nu
+    // apară goală; de la pornirea următoare, lista salvată
+    if (!Array.isArray(this.localFiles)) this.scan();
+    else this.rebuild();
+  }
+
+  // ține minte lista fișierelor locale pentru pornirea următoare (în fundal)
+  saveLocalCache() {
+    if (!this.cacheFile) return;
+    // scrierile una după alta (două deodată ar folosi același .tmp; pe Windows redenumirea poate eșua)
+    const write = async () => {
+      const tmp = this.cacheFile + '.tmp';
+      await fs.promises.writeFile(tmp, JSON.stringify(this.localFiles));
+      await fs.promises.rename(tmp, this.cacheFile);
+    };
+    this.cacheWrite = (this.cacheWrite || Promise.resolve()).then(write).catch(() => {});
+  }
+
+  // Parcurge discul fără să blocheze: true dacă lista fișierelor locale s-a schimbat.
+  // O singură scanare odată; dacă folderele s-au schimbat între timp, încă o dată.
+  // Folderele s-au schimbat (adăugat, scos, ascuns): o scanare în curs, pornită cu lista veche, se reia.
+  markChanged() { if (this.scanning) this.scanAgain = true; }
+
+  scanAsync() {
+    if (this.scanning) { this.scanAgain = true; return this.scanning; }
+    this.scanning = (async () => {
+      let changed = false;
+      do {
+        this.scanAgain = false;
+        const roots = this.roots.filter((r) => !isNetwork(r));
+        const out = [];
+        for (const r of roots) await walkAsync(r, 0, out);
+        if (JSON.stringify(out) !== JSON.stringify(this.localFiles)) { this.localFiles = out; changed = true; }
+      } while (this.scanAgain);
+      if (changed) { this.rebuild(); this.saveLocalCache(); }
+      return changed;
+    })().finally(() => { this.scanning = null; });
+    return this.scanning;
   }
 
   get roots() { return this.store.data.library.roots; }
 
+  // Folderele noi se parcurg acum (tocmai au fost alese, deci discul e treaz); restul rămân din listă.
   addRoots(paths) {
-    let added = 0;
+    const fresh = [];
     for (const p of paths) {
-      if (!this.roots.some((r) => sameRoot(r, p)) && (isNetwork(p) || fs.existsSync(p))) { this.roots.push(p); added++; }
+      if (!this.roots.some((r) => sameRoot(r, p)) && (isNetwork(p) || fs.existsSync(p))) { this.roots.push(p); fresh.push(p); }
     }
     this.store.save();
-    this.scan();
-    return added;
+    const found = [];
+    for (const p of fresh) if (!isNetwork(p)) walkSync(p, 0, found);
+    this.localFiles = [...this.localFiles, ...found.filter((f) => !this.localFiles.includes(f))];
+    this.markChanged();
+    this.rebuild();
+    this.saveLocalCache();
+    return fresh.length;
   }
 
+  // Un folder scos: fișierele lui ies din listă fără să mai citim discul.
   removeRoot(p) {
     this.store.data.library.roots = this.roots.filter((r) => r !== p);
     delete this.store.data.library.netFiles[p];
     delete this.netState[p];
     this.store.save();
-    this.scan();
+    this.localFiles = this.localFiles.filter((f) => !isUnder(f, p) || this.roots.some((r) => isUnder(f, r)));
+    this.markChanged();
+    this.rebuild();
+    this.saveLocalCache();
   }
 
   // Scoate un serial sau un film: îl scoatem din rădăcini dacă e chiar o rădăcină, altfel îl ascundem.
@@ -118,36 +196,29 @@ class Library {
     if (this.localFiles) {
       const under = (f) => files.some((r) => f === r || f.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
       this.localFiles = this.localFiles.filter((f) => !under(f));
+      this.markChanged();
+      this.saveLocalCache();
     }
   }
 
   // Parcurge discul (folderele locale) și reface lista. Reîmprospătarea Jellyfin/Plex/Emby (la 10 minute)
   // folosește rebuild(), fără să citească discul din nou: un HDD adormit nu mai îngheață aplicația.
+  // Parcurgerea sincronă (teste și folosiri rare); aplicația folosește scanAsync().
   scan() {
     const out = [];
-    const walk = (p, depth) => {
-      let st;
-      try { st = fs.statSync(p); } catch (_) { return; }
-      if (st.isDirectory()) {
-        if (depth > 6) return;
-        let entries = [];
-        try { entries = fs.readdirSync(p); } catch (_) { return; }
-        for (const e of entries) if (!e.startsWith('.')) walk(path.join(p, e), depth + 1);
-      } else if (VIDEO_EXT.includes(path.extname(p).toLowerCase()) && !/sample/i.test(path.basename(p))) {
-        out.push(p);
-      }
-    };
-    for (const r of this.roots) if (!isNetwork(r)) walk(r, 0);
+    for (const r of this.roots) if (!isNetwork(r)) walkSync(r, 0, out);
     this.localFiles = out;
+    this.saveLocalCache();
     return this.rebuild();
   }
 
   // Lista finală din ce știm deja: fișierele locale de la ultima scanare, folderele din rețea, serverele media.
   rebuild() {
-    if (!this.localFiles) return this.scan();
     const hidden = new Set(this.store.data.library.hidden || []);
     const net = this.store.data.library.netFiles;
-    const out = [...this.localFiles];
+    // doar fișierele din folderele de acum (lista salvată sau o scanare veche pot avea și foldere scoase)
+    const localRoots = this.roots.filter((r) => !isNetwork(r));
+    const out = this.localFiles.filter((f) => localRoots.some((r) => isUnder(f, r)));
     for (const r of this.roots) if (isNetwork(r)) out.push(...(net[r] || []));
     out.push(...this.remote);
     // un singur exemplar din fiecare fișier, chiar dacă e prins de două foldere sau scris cu alte majuscule

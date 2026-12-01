@@ -58,6 +58,25 @@ const ENCODERS = {
 
 let encoderPromise = null;
 
+// ---------- Segmente HLS vechi ----------
+// Segmentele rămase cu mai mult de PRUNE_BEHIND în urma celui cerut acum de televizor se șterg din
+// folderul temporar (în fundal, cel mult o dată la 10 cereri). Fără asta, un film transcodat 2 ore lăsa
+// câțiva GB, iar unul în modul „copiere” (segmente la bitrate-ul original) ocupa cât tot filmul.
+// O derulare înapoi mai departe de atât regenerează segmentele (un FFmpeg nou, ca la orice derulare).
+const PRUNE_BEHIND = 30; // segmente de 6 s = 3 minute
+function pruneBehind(session, n) {
+  session.pruneTick = (session.pruneTick || 0) + 1;
+  if (session.pruneTick % 10 !== 1 || n <= PRUNE_BEHIND) return;
+  // de aici în jos segmentele pot lipsi: highestReady() începe numărătoarea de aici, nu de la startSeg
+  session.prunedBelow = Math.max(session.prunedBelow || 0, n - PRUNE_BEHIND);
+  fsp.readdir(session.dir).then((names) => {
+    for (const name of names) {
+      const m = /^seg_(\d+)\.ts$/.exec(name);
+      if (m && +m[1] < n - PRUNE_BEHIND) fsp.rm(path.join(session.dir, name), { force: true }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
 // ---------- Decodare pe placa video ----------
 // La conversie, FFmpeg decodează filmul pe placa video (D3D11VA pe Windows: NVIDIA, Intel, AMD;
 // VideoToolbox pe Mac) și doar filtrele și encoderul lucrează pe cadrele copiate în memorie. Un 4K HEVC
@@ -166,6 +185,42 @@ function hdrInfo(v) {
   else if (v.color_transfer === 'arib-std-b67') hdr = 'HLG';
   if (dovi) hdr = 'Dolby Vision';
   return { hdr, dvProfile: dovi ? dovi.dv_profile : null, transfer: v.color_transfer || null };
+}
+
+// probe() cu rezultatul ținut pe disc (în cacheDir), pentru fișierele locale: la repornire, un film deja
+// analizat nu mai pornește ffprobe (0,3–3 s pe un HDD sau NAS). Cheia: calea, mărimea, data modificării și
+// versiunea formatului (PROBE_VERSION: crește-o când se schimbă ce întoarce probe()). Subtitrările de lângă
+// film (.srt) nu se țin în cache: pot apărea oricând, fără ca filmul să se schimbe.
+const PROBE_VERSION = 1;
+async function probeCached(file, cacheDir) {
+  if (!cacheDir || isStreaming(file)) return probe(file);
+  const st = await fsp.stat(file);
+  const key = require('crypto').createHash('sha1').update(`${PROBE_VERSION}|${file}|${st.size}|${st.mtimeMs}`).digest('hex');
+  const cacheFile = path.join(cacheDir, key + '.json');
+  try {
+    const info = JSON.parse(await fsp.readFile(cacheFile, 'utf8'));
+    if (info && info.file === file) {
+      // folosit acum: data fișierului din cache se actualizează (curățarea șterge doar ce nu se mai folosește)
+      const now = new Date();
+      fsp.utimes(cacheFile, now, now).catch(() => {});
+      return { ...info, external: await findExternalSubs(file) };
+    }
+  } catch (_) { /* nu e în cache */ }
+  const info = await probe(file);
+  const { external, ...rest } = info;
+  fsp.mkdir(cacheDir, { recursive: true }).then(() => fsp.writeFile(cacheFile, JSON.stringify(rest))).catch(() => {});
+  return info;
+}
+
+// Șterge din cache rezultatele nefolosite de mult (fișiere mutate, șterse sau înlocuite).
+async function pruneCache(dir, maxAgeDays = 90) {
+  const limit = Date.now() - maxAgeDays * 86400000;
+  const names = await fsp.readdir(dir).catch(() => []);
+  for (const n of names) {
+    const f = path.join(dir, n);
+    const st = await fsp.stat(f).catch(() => null);
+    if (st && st.mtimeMs < limit) await fsp.rm(f, { force: true }).catch(() => {});
+  }
 }
 
 async function findExternalSubs(file) {
@@ -365,7 +420,7 @@ class HlsSession {
   ready(n) { return fs.existsSync(this.segPath(n)); }
 
   highestReady() {
-    let n = Math.max(this.startSeg, 0);
+    let n = Math.max(this.startSeg, this.prunedBelow || 0, 0);
     while (n < this.count && fs.existsSync(this.segPath(n))) n++;
     return n - 1;
   }
@@ -374,7 +429,9 @@ class HlsSession {
     if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     await fsp.mkdir(this.dir, { recursive: true });
     if (!this.ready(n)) {
-      const ahead = this.proc && n >= this.startSeg && n <= this.highestReady() + 3;
+      // FFmpeg-ul care rulează îl produce curând doar dacă n e după începutul lui și după segmentele șterse
+      // (un segment șters, de dinainte, cere un FFmpeg nou: altfel am aștepta 90 s după unul care nu vine)
+      const ahead = this.proc && n >= Math.max(this.startSeg, this.prunedBelow || 0) && n <= this.highestReady() + 3;
       if (!ahead) this.startAt(n);
       const t0 = Date.now();
       while (!this.ready(n)) {
@@ -387,12 +444,15 @@ class HlsSession {
         await new Promise((r) => setTimeout(r, 150));
       }
     }
+    pruneBehind(this, n);
     return this.segPath(n);
   }
 
   startAt(n) {
     this.kill();
     this.startSeg = n;
+    // un FFmpeg nou (derulare): segmentele vechi de după n nu mai contează pentru numărătoare
+    this.prunedBelow = 0;
     this.done = false;
     const start = n * SEGMENT;
     const info = this.info;
@@ -723,6 +783,7 @@ class CopyHlsSession {
     if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     const file = await this.make(n);
     for (const k of this.streaming ? [n + 1] : [n + 1, n + 2, n + 3]) if (k < this.count) this.make(k).catch(() => {});
+    pruneBehind(this, n);
     return file;
   }
 
@@ -875,14 +936,22 @@ async function cachedSubtitleVtt(file, choice, cacheDir) {
 }
 
 // Un cadru JPEG mic la secunda `t`, pentru previzualizarea de la derulare.
-// Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată).
-let thumbActive = 0;
-const thumbWaiting = [];
-function thumbnail(file, t, width = 320, hdr = false) {
-  return new Promise((resolve, reject) => {
-    const go = () => { thumbActive++; thumbnailNow(file, t, width, hdr).then(resolve, reject).finally(() => { thumbActive--; const n = thumbWaiting.shift(); if (n) n(); }); };
-    if (thumbActive < 3) go(); else thumbWaiting.push(go);
+// Câte procese deodată: limitator simplu, cu coadă; urgent = în fața cozii.
+function limiter(max) {
+  let active = 0;
+  const waiting = [];
+  const next = () => { const n = waiting.shift(); if (n) n(); };
+  return (fn, urgent = false) => new Promise((resolve, reject) => {
+    const go = () => { active++; Promise.resolve().then(fn).then(resolve, reject).finally(() => { active--; next(); }); };
+    if (active < max) go(); else if (urgent) waiting.unshift(go); else waiting.push(go);
   });
+}
+
+// Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată). Previzualizarea la derulare
+// și imaginea de pe telefon trec în fața cozii (urgent): altfel așteptau după toate plăcile din bibliotecă.
+const thumbLimit = limiter(3);
+function thumbnail(file, t, width = 320, hdr = false, urgent = false) {
+  return thumbLimit(() => thumbnailNow(file, t, width, hdr), urgent);
 }
 
 function thumbnailNow(file, t, width, hdr) {
@@ -942,7 +1011,7 @@ function shiftVtt(text, offset) {
 
 module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
-  probe, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder,
+  probe, probeCached, pruneCache, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,
   setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };
