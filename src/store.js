@@ -70,8 +70,10 @@ class Store {
   getPosition(file) {
     if (this.data.positions[file]) return this.data.positions[file];
     if (process.platform !== 'win32') return null;
-    const low = String(file).toLowerCase();
-    const k = Object.keys(this.data.positions).find((x) => x.toLowerCase() === low);
+    // Windows: aceeași cale cu altă literă mare / mică. Un index lowercase -> cheie, refăcut doar după o
+    // scriere (biblioteca întreabă pentru fiecare fișier; o căutare liniară costa fișiere × poziții)
+    if (!this.posIndex) this.posIndex = new Map(Object.keys(this.data.positions).map((k) => [k.toLowerCase(), k]));
+    const k = this.posIndex.get(String(file).toLowerCase());
     return k ? this.data.positions[k] : null;
   }
 
@@ -94,6 +96,9 @@ class Store {
   }
 
   save() {
+    this.posIndex = null; // orice schimbare poate atinge pozițiile
+    // cine ține o vedere calculată din setări (lista bibliotecii) o invalidează aici
+    if (this.onChange) try { this.onChange(); } catch (_) {}
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       try { this.flush(); } catch (e) { console.log('[trully] salvarea setărilor a eșuat: ' + e.message); }

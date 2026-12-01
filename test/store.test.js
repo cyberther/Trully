@@ -49,3 +49,20 @@ test('un trully.json care nu se poate citi (dar nu e stricat) rămâne pe loc', 
     assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith('trully.json.corrupt-')));
   } finally { fs.chmodSync(file, 0o644); }
 });
+
+test('getPosition găsește aceeași cale cu altă literă (Windows) și vede scrierile noi', { skip: process.platform !== 'win32' }, () => {
+  const s = new Store(tmpDir());
+  s.setPosition('C:\\Filme\\A.mkv', 100, 7200);
+  assert.strictEqual(s.getPosition('c:\\filme\\a.mkv').pos, 100);
+  s.setPosition('C:\\Filme\\B.mkv', 200, 7200);
+  assert.strictEqual(s.getPosition('c:\\filme\\b.mkv').pos, 200, 'indexul se reface după o scriere');
+});
+
+test('orice salvare anunță schimbarea (invalidează vederea bibliotecii)', () => {
+  const s = new Store(tmpDir());
+  let n = 0;
+  s.onChange = () => n++;
+  s.setPosition('/filme/a.mkv', 100, 7200);
+  s.clearPosition('/filme/a.mkv');
+  assert.strictEqual(n, 2);
+});

@@ -473,6 +473,7 @@ app.whenReady().then(async () => {
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
+  store.onChange = () => invalidateLibraryView();
   // limba aleasă în installer: la prima pornire după fiecare instalare (apoi o schimbi din Setări)
   let installedAt = null;
   try { installedAt = app.isPackaged ? fs.statSync(path.join(path.dirname(process.execPath), 'installer-language.txt')).mtimeMs : null; } catch (_) {}
@@ -514,6 +515,8 @@ app.whenReady().then(async () => {
   createTray();
   applyOpenAtLogin();
   setTimeout(() => enrichLibrary(), 4000);
+  // cache-ul ffprobe: rezultatele nefolosite de 90 de zile (fișiere mutate sau șterse), după pornire
+  setTimeout(() => media.pruneCache(probeCacheDir()).catch(() => {}), 60000);
   // folderele din rețea: acum, apoi la 10 minute (episoade noi pe NAS)
   setTimeout(refreshNetwork, 1500);
   setInterval(refreshNetwork, 10 * 60 * 1000);
@@ -630,6 +633,7 @@ function addToQueue(paths) {
 
 let libTimer = null;
 function sendLibrary(now) {
+  invalidateLibraryView();
   clearTimeout(libTimer);
   const go = () => send('library', libraryView());
   if (now) go(); else libTimer = setTimeout(go, 800);
@@ -816,7 +820,20 @@ let tmdb = null;
 let enriching = false;
 
 // Biblioteca, cu ce știm deja de la TMDB (fără rețea).
+// Vederea bibliotecii (cu datele TMDB) e cerută des: telecomanda de pe telefon o cere la fiecare secundă,
+// lista „Continuă” și „Biblioteca” de pe telefon la fel. O reconstruim doar după o schimbare (o salvare în
+// setări: poziții, văzute, foldere; o trimitere a bibliotecii către interfață) sau după cel mult 5 s,
+// ca plasă de siguranță pentru o schimbare care n-a trecut prin niciuna dintre acestea.
+let libViewCache = null;
+let libViewAt = 0;
+function invalidateLibraryView() { libViewCache = null; }
 function libraryView() {
+  if (libViewCache && Date.now() - libViewAt < 5000) return libViewCache;
+  libViewCache = buildLibraryView();
+  libViewAt = Date.now();
+  return libViewCache;
+}
+function buildLibraryView() {
   const v = library.view();
   v.servers = servers ? servers.view() : [];
   if (!tmdb || !tmdb.enabled) return v;
@@ -906,8 +923,10 @@ async function playFile({ file, deviceId, fromStart = false }) {
   return play({ index: 0, deviceId, startAt: fromStart ? 0 : null });
 }
 
+// Analiza ffprobe a unui fișier: în memorie pe durata sesiunii, pe disc între porniri (fișierele locale)
+const probeCacheDir = () => path.join(app.getPath('userData'), 'probe-cache');
 async function getInfo(file) {
-  if (!infoCache.has(file)) infoCache.set(file, media.probe(file).catch((e) => { infoCache.delete(file); throw e; }));
+  if (!infoCache.has(file)) infoCache.set(file, media.probeCached(file, probeCacheDir()).catch((e) => { infoCache.delete(file); throw e; }));
   return infoCache.get(file);
 }
 
@@ -1923,18 +1942,22 @@ ipcMain.handle('media:summary', async (_e, file) => {
 
 // Cadre din fișiere (pentru Acasă și bibliotecă), păstrate pe disc.
 const frameJobs = new Map();
+// ffprobe pentru plăcile bibliotecii: cel mult 2 odată (o grilă nouă cerea câte unul pentru fiecare placă,
+// toate deodată). Redarea nu trece prin limitatorul ăsta.
+const frameProbeLimit = media.limiter(2);
 ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
   const crypto = require('crypto');
-  let st;
-  try { st = fs.statSync(file); } catch (_) { return null; }
+  // fără I/O sincron pe procesul principal (un HDD adormit bloca interfața și serverul pentru televizor)
+  const st = await fs.promises.stat(file).catch(() => null);
+  if (!st) return null;
   const at = Math.max(0, Math.round(t != null ? t : Math.min(600, (library.duration(file) || 600) * 0.12)));
   const key = crypto.createHash('sha1').update(`${file}|${st.size}|${at}|${width}`).digest('hex');
   const out = path.join(app.getPath('userData'), 'frames', key + '.jpg');
-  if (!fs.existsSync(out)) {
+  if (!(await fs.promises.access(out).then(() => true, () => false))) {
     if (!frameJobs.has(out)) {
       // dacă poziția cerută e după sfârșitul fișierului (durată estimată greșit), luăm un cadru din interior
       const grab = async () => {
-        const inf = await getInfo(file).catch(() => null);
+        const inf = await frameProbeLimit(() => getInfo(file)).catch(() => null);
         const hdr = !!(inf && inf.video && inf.video.hdr);
         return media.thumbnail(file, at, width, hdr).catch(() =>
           media.thumbnail(file, Math.min(at, ((inf && inf.duration) || 0) * 0.4), width, hdr));
@@ -2199,7 +2222,29 @@ let vpnPaused = false;
 
 function startTorrentStats() {
   if (torrentTimer) return;
+  // un singur tick odată: activeVpn() (getmac pe Windows) poate dura câteva secunde, iar tick-urile
+  // suprapuse rulau de două ori aceeași muncă (inclusiv finalizarea unui torrent descărcat)
+  let tickBusy = false;
   torrentTimer = setInterval(async () => {
+    if (tickBusy) return;
+    tickBusy = true;
+    try { await torrentTick(); } catch (e) { log('torrente: ' + e.message); } finally { tickBusy = false; }
+  }, 1500);
+}
+
+// Progresul torrentelor se scrie pe disc la fiecare 1% față de ultima salvare (nu față de tick-ul
+// anterior: o descărcare lentă crește sub 1% pe tick și n-ar mai fi salvată deloc), la final sau la scădere.
+const lastSavedProgress = new Map();
+function progressWorthSaving(infoHash, index, progress) {
+  const key = infoHash + ':' + index;
+  const last = lastSavedProgress.get(key);
+  if (last != null && progress < 1 && progress >= last && progress - last < 0.01) return false;
+  lastSavedProgress.set(key, progress);
+  return true;
+}
+
+async function torrentTick() {
+  {
     if (!torrentFiles.size && !torrentEngine().downloads.size) { clearInterval(torrentTimer); torrentTimer = null; send('torrent', null); sendTorrents(); return; }
     // „doar prin VPN”: dacă VPN-ul cade, oprim traficul torrentelor până revine
     const vpnMissing = store.settings.torrentVpnOnly && !(await activeVpn());
@@ -2216,9 +2261,8 @@ function startTorrentStats() {
       const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
       if (saved) {
         saved.progress = saved.progress || {};
-        const before = saved.progress[t.index] || 0;
         saved.progress[t.index] = st.progress;
-        if (st.progress >= 1 || st.progress - before >= 0.01 || st.progress < before) store.save();
+        if (progressWorthSaving(t.infoHash, t.index, st.progress)) store.save();
       }
       const current = cur.info && cur.info.file === file;
       if (current) send('torrent', st);
@@ -2243,7 +2287,7 @@ function startTorrentStats() {
     }
     await backgroundDownloadStats();
     sendTorrents();
-  }, 1500);
+  }
 }
 
 // Până sosesc primele bucăți: arătăm câte surse are torrentul și cât a sosit, ca să nu pară blocat.
@@ -2255,17 +2299,23 @@ async function backgroundDownloadStats() {
   const list = await eng.list().catch(() => []);
   for (const t of list) {
     const saved = savedTorrents().find((x) => x.infoHash === t.infoHash);
+    let changed = false;
     for (const index of eng.downloads.get(t.infoHash) || []) {
       const f = t.active[index];
       if (!f) continue;
-      if (saved) { saved.progress = saved.progress || {}; saved.progress[index] = f.progress; }
+      if (saved) {
+        saved.progress = saved.progress || {};
+        saved.progress[index] = f.progress;
+        // pe disc doar la fiecare 1% (sau la final): o salvare scrie tot trully.json cu fsync
+        if (progressWorthSaving(t.infoHash, index, f.progress)) changed = true;
+      }
       if (f.done) {
         log(tr("torrent descărcat complet: {}", f.name));
         addToLibrary([f.file]);
         if (await eng.stopDownload(t.infoHash, index)) eng.remove(t.infoHash).catch((e) => log(e.message));
       }
     }
-    if (saved) store.save();
+    if (saved && changed) store.save();
   }
 }
 // Descărcarea unui episod fără să-l pornești, și oprirea ei.
@@ -3328,7 +3378,7 @@ async function phoneArt() {
   const t = Math.round(Math.min(600, (cur.info.duration || 600) * 0.12));
   const key = cur.info.file + '|' + t;
   if (!phoneArtCache.has(key)) {
-    phoneArtCache.set(key, await media.thumbnail(cur.info.file, Math.min(t, Math.max(0, (cur.info.duration || t) - 5)), 640, !!cur.info.video.hdr));
+    phoneArtCache.set(key, await media.thumbnail(cur.info.file, Math.min(t, Math.max(0, (cur.info.duration || t) - 5)), 640, !!cur.info.video.hdr, true));
     if (phoneArtCache.size > 20) phoneArtCache.delete(phoneArtCache.keys().next().value);
   }
   return phoneArtCache.get(key);
@@ -3407,7 +3457,7 @@ ipcMain.handle('thumb', async (_e, arg) => {
   if (arg && arg.file && arg.file !== cur.info.file) return null;
   const key = cur.info.file + '|' + t;
   if (!thumbCache.has(key)) {
-    const jpg = await media.thumbnail(cur.info.file, t, 320, !!(cur.info.video && cur.info.video.hdr));
+    const jpg = await media.thumbnail(cur.info.file, t, 320, !!(cur.info.video && cur.info.video.hdr), true);
     thumbCache.set(key, 'data:image/jpeg;base64,' + jpg.toString('base64'));
     if (thumbCache.size > 400) thumbCache.delete(thumbCache.keys().next().value);
   }
