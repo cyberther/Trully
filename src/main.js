@@ -2722,6 +2722,7 @@ ipcMain.handle('torrent:stop', async (_e, infoHash) => {
 
 // Scoate torrentul din listă; deleteFiles: șterge și filmele descărcate (doar din folderul Trully Torrents).
 ipcMain.handle('torrent:forget', async (_e, { infoHash, deleteFiles }) => {
+  for (const k of lastSavedProgress.keys()) if (k.startsWith(infoHash + ':')) lastSavedProgress.delete(k);
   const e = savedTorrents().find((x) => x.infoHash === infoHash);
   await stopTorrent(infoHash);
   store.data.torrents = savedTorrents().filter((x) => x.infoHash !== infoHash);
@@ -3738,7 +3739,9 @@ async function runCreditsQueue() {
           how = tr("imagine");
           const dur = library.duration(file) || (await media.probe(file)).duration;
           const span = Math.min(introLib.SCAN, dur);
-          const r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file), span);
+          let r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file), span);
+          // negăsit din cadrele cheie (pot fi foarte rare): o dată cu toate cadrele, ca înainte
+          if (r == null) r = introLib.creditsFromBrightness(await introLib.brightness(media.FFMPEG, file, undefined, false), span);
           if (r != null) start = dur - span + r;
         }
       } catch (e) { log(tr("generic: ") + e.message); continue; }

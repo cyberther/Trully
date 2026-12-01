@@ -82,3 +82,28 @@ test('un folder scos din bibliotecă: fișierele lui ies fără recitirea discul
   lib.removeRoot(b);
   assert.deepStrictEqual(lib.files.map((f) => path.basename(f)), ['Unu.2020.mkv']);
 });
+
+test('un folder adăugat sau scos în timpul unei scanări nu se pierde, respectiv nu revine', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
+  const mk = (name, files) => { const d = path.join(dir, name); fs.mkdirSync(d); for (const f of files) fs.writeFileSync(path.join(d, f), ''); return d; };
+  const a = mk('a', ['Unu.2020.mkv']);
+  const b = mk('b', ['Doi.2021.mkv']);
+  const c = mk('c', ['Trei.2022.mkv']);
+  const lib = new Library(new Store(dir));
+  lib.addRoots([a, b]);
+  const scan = lib.scanAsync();
+  lib.addRoots([c]); // în timpul scanării
+  lib.removeRoot(b);
+  await scan;
+  assert.deepStrictEqual(lib.files.map((f) => path.basename(f)).sort(), ['Trei.2022.mkv', 'Unu.2020.mkv']);
+});
+
+test('prima pornire fără lista salvată: biblioteca nu e goală', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
+  const m = path.join(dir, 'm');
+  fs.mkdirSync(m);
+  fs.writeFileSync(path.join(m, 'Film.2020.mkv'), '');
+  const store = new Store(dir);
+  store.data.library = { roots: [m] };
+  assert.strictEqual(new Library(store).files.length, 1);
+});

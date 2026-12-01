@@ -33,3 +33,7 @@ test('nicio ieșire din folder și niciun nume nepermis', async () => {
 test('o imagine care lipsește: 404', async () => {
   assert.strictEqual((await imageResponse('trully-img://frames/' + 'b'.repeat(40) + '.jpg', dirs)).status, 404);
 });
+
+test('un % stricat în adresă: 404, nu eroare', async () => {
+  assert.strictEqual((await imageResponse('trully-img://frames/%E0%A4%A.jpg', dirs)).status, 404);
+});

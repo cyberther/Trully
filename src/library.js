@@ -111,19 +111,29 @@ class Library {
     // câteva secunde, iar odată cu el și serverul care trimite filmul la televizor).
     this.cacheFile = store.file ? path.join(path.dirname(store.file), 'library-files.json') : null;
     try { this.localFiles = this.cacheFile ? JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')) : null; } catch (_) { this.localFiles = null; }
-    if (!Array.isArray(this.localFiles)) this.localFiles = [];
-    this.rebuild();
+    // prima pornire după actualizare (încă fără listă): o scanare sincronă, ca înainte, ca biblioteca să nu
+    // apară goală; de la pornirea următoare, lista salvată
+    if (!Array.isArray(this.localFiles)) this.scan();
+    else this.rebuild();
   }
 
   // ține minte lista fișierelor locale pentru pornirea următoare (în fundal)
   saveLocalCache() {
     if (!this.cacheFile) return;
-    const tmp = this.cacheFile + '.tmp';
-    fs.promises.writeFile(tmp, JSON.stringify(this.localFiles)).then(() => fs.promises.rename(tmp, this.cacheFile)).catch(() => {});
+    // scrierile una după alta (două deodată ar folosi același .tmp; pe Windows redenumirea poate eșua)
+    const write = async () => {
+      const tmp = this.cacheFile + '.tmp';
+      await fs.promises.writeFile(tmp, JSON.stringify(this.localFiles));
+      await fs.promises.rename(tmp, this.cacheFile);
+    };
+    this.cacheWrite = (this.cacheWrite || Promise.resolve()).then(write).catch(() => {});
   }
 
   // Parcurge discul fără să blocheze: true dacă lista fișierelor locale s-a schimbat.
   // O singură scanare odată; dacă folderele s-au schimbat între timp, încă o dată.
+  // Folderele s-au schimbat (adăugat, scos, ascuns): o scanare în curs, pornită cu lista veche, se reia.
+  markChanged() { if (this.scanning) this.scanAgain = true; }
+
   scanAsync() {
     if (this.scanning) { this.scanAgain = true; return this.scanning; }
     this.scanning = (async () => {
@@ -153,6 +163,7 @@ class Library {
     const found = [];
     for (const p of fresh) if (!isNetwork(p)) walkSync(p, 0, found);
     this.localFiles = [...this.localFiles, ...found.filter((f) => !this.localFiles.includes(f))];
+    this.markChanged();
     this.rebuild();
     this.saveLocalCache();
     return fresh.length;
@@ -165,6 +176,7 @@ class Library {
     delete this.netState[p];
     this.store.save();
     this.localFiles = this.localFiles.filter((f) => !isUnder(f, p) || this.roots.some((r) => isUnder(f, r)));
+    this.markChanged();
     this.rebuild();
     this.saveLocalCache();
   }
@@ -184,6 +196,8 @@ class Library {
     if (this.localFiles) {
       const under = (f) => files.some((r) => f === r || f.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
       this.localFiles = this.localFiles.filter((f) => !under(f));
+      this.markChanged();
+      this.saveLocalCache();
     }
   }
 
@@ -202,7 +216,9 @@ class Library {
   rebuild() {
     const hidden = new Set(this.store.data.library.hidden || []);
     const net = this.store.data.library.netFiles;
-    const out = [...this.localFiles];
+    // doar fișierele din folderele de acum (lista salvată sau o scanare veche pot avea și foldere scoase)
+    const localRoots = this.roots.filter((r) => !isNetwork(r));
+    const out = this.localFiles.filter((f) => localRoots.some((r) => isUnder(f, r)));
     for (const r of this.roots) if (isNetwork(r)) out.push(...(net[r] || []));
     out.push(...this.remote);
     // un singur exemplar din fiecare fișier, chiar dacă e prins de două foldere sau scris cu alte majuscule
