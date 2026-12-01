@@ -221,7 +221,7 @@ function createWindow() {
     // bară de titlu proprie; butoanele de fereastră rămân cele native (Windows: dreapta, Mac: semafoarele din stânga)
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } }
-      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#0B0B0F', symbolColor: '#BDB7AE', height: 52 } }),
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#BDB7AE', height: 52 } }),
     icon: path.join(__dirname, 'renderer', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -1788,6 +1788,7 @@ async function stopPlayback(disconnect) {
   cancelDolbyUpgrade();
   stopPolling();
   savePosition(true);
+  cur.finishedFile = null;
   if (cur.session) {
     if (disconnect) await cur.session.stop();
     else { try { await cur.session.pause(); } catch (_) {} await cur.session.stop(); }
@@ -1827,6 +1828,7 @@ function onStatus(st) {
     }
     prefetchNextEpisode(st);
     prewarmNextSubtitle(st);
+    prewarmNextTorrent();
   }
   if (st.playerState === 'IDLE' && st.idleReason === 'FINISHED' && !cur.loading) {
     if (cur.info) store.setPosition(cur.info.file, cur.info.duration, cur.info.duration);
@@ -1860,6 +1862,8 @@ function onStatus(st) {
 function savePosition(force) {
   const st = cur.status;
   if (!cur.info || !st || !st.currentTime) return;
+  // marcat văzut (trecut la următorul din generic): poziția de acum nu-l mai face „început”
+  if (cur.finishedFile === cur.info.file) return;
   // pauza e un moment bun de salvat: cine pune pauză poate închide calculatorul
   const paused = st.playerState === 'PAUSED' && cur.lastSavedState !== 'PAUSED';
   cur.lastSavedState = st.playerState;
@@ -2123,7 +2127,11 @@ async function control(action, value) {
     case 'skip': return s.seek(Math.max(0, currentPosition() + value));
     case 'volume': return s.setVolume(value);
     case 'mute': return s.setMuted(!!value);
-    case 'next': if (cur.index + 1 < queue.length) return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 }); return;
+    case 'next':
+      if (cur.index + 1 >= queue.length) return;
+      // „următorul” apăsat din genericul de final: episodul de acum e văzut
+      if (inCredits()) finishCurrent();
+      return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 });
     case 'prev': if (cur.index > 0) return play({ index: cur.index - 1, deviceId: cur.deviceId, startAt: 0 }); return;
   }
 }
@@ -2320,6 +2328,9 @@ async function torrentTick() {
       }
     }
     await backgroundDownloadStats();
+    const playingTorrent = [...torrentFiles].find(([file]) => cur.info && cur.info.file === file);
+    const running = lastSentStatus && ['PLAYING', 'BUFFERING', 'LOADING'].includes(lastSentStatus.state);
+    await torrentEngine().balance(playingTorrent && running ? playingTorrent[1].infoHash : null).catch((e) => log(e.message));
     sendTorrents();
   }
 }
@@ -2394,6 +2405,42 @@ function prewarmNextSubtitle(st) {
     log(tr("subtitrarea episodului următor e gata ({} s)", ((Date.now() - t0) / 1000).toFixed(1)));
   })().catch((e) => log(tr("subtitrarea episodului următor: ") + e.message));
 }
+
+// Începutul și finalul episodului următor din torrent, cu prioritate mică, după primul minut și jumătate
+// din cel curent: dacă îl pornești înainte de descărcarea din ultimele 15 minute, pornește imediat.
+function prewarmNextTorrent() {
+  const q = queue[cur.index];
+  const next = queue[cur.index + 1];
+  if (!q || !q.torrent || !next || !next.torrent || next.torrent.infoHash !== q.torrent.infoHash) return;
+  if (cur.warmedNext === next.file || cur.loading || !cur.loadStartedAt || Date.now() - cur.loadStartedAt < 90000) return;
+  cur.warmedNext = next.file;
+  prewarmTorrent(next.torrent).catch((e) => log(tr("torrent: ") + e.message));
+}
+
+// Pregătire înainte de clic (pagina torrentului, mouse-ul peste un episod, episodul următor): torrentul
+// se conectează și ia începutul și finalul fișierului. Un torrent deschis doar pentru asta se închide
+// după 3 minute dacă nu pornești nimic din el.
+const warmTimers = new Map();
+async function prewarmTorrent({ infoHash, index }) {
+  if (!infoHash || index == null || vpnPaused) return false;
+  const saved = savedTorrents().find((x) => x.infoHash === infoHash);
+  if (!saved || (saved.progress && saved.progress[index] >= 1)) return false;
+  if (store.settings.torrentVpnOnly && !(await activeVpn())) return false;
+  const eng = torrentEngine();
+  const wasOpen = await eng.isOpen(infoHash);
+  await ensureTorrentOpen(infoHash);
+  const warmed = await eng.prewarm(infoHash, index);
+  if (!wasOpen || warmTimers.has(infoHash)) {
+    clearTimeout(warmTimers.get(infoHash));
+    warmTimers.set(infoHash, setTimeout(() => {
+      warmTimers.delete(infoHash);
+      if (eng.selected.has(infoHash) || eng.downloads.has(infoHash)) return;
+      eng.remove(infoHash).then(() => sendTorrents()).catch((e) => log(e.message));
+    }, 3 * 60000));
+  }
+  return warmed;
+}
+ipcMain.handle('torrent:prewarm', (_e, args) => prewarmTorrent(args || {}).catch((e) => { log(tr("torrent: ") + e.message); return false; }));
 
 function prefetchNextEpisode(st) {
   const q = queue[cur.index];
@@ -2489,6 +2536,8 @@ async function ensureTorrentOpen(infoHash) {
 // Înainte de redarea unui fișier din torrent: îl alegem pentru descărcare și îl servim cât sosește.
 async function prepareTorrent(q) {
   const { infoHash, index } = q.torrent;
+  clearTimeout(warmTimers.get(infoHash));
+  warmTimers.delete(infoHash);
   const saved = savedTorrents().find((x) => x.infoHash === infoHash);
   const complete = saved && saved.progress && saved.progress[index] >= 1 && fs.existsSync(q.file);
   if (complete) { media.setInput(q.file, null); server.removeStream(q.file); return; }
@@ -2876,6 +2925,11 @@ ipcMain.handle('track:subtitle', (_e, id) => setSubtitle(id));
 // Ecran complet pentru toată fereastra (nu doar pentru film), ca bara de comenzi să rămână la îndemână.
 // La ieșire, fereastra revine maximizată dacă era maximizată înainte.
 // (forma ferestrei se reface în evenimentul leave-full-screen, din createWindow)
+// Culoarea simbolurilor ferestrei (minimizare, mărire, închidere), după tema aleasă.
+ipcMain.handle('window:symbols', (_e, color) => {
+  if (!win || win.isDestroyed() || process.platform === 'darwin' || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return;
+  try { win.setTitleBarOverlay({ color: '#00000000', symbolColor: color, height: 52 }); } catch (e) { log(e.message); }
+});
 ipcMain.handle('window:fullscreen', (_e, on) => {
   if (!win || win.isDestroyed()) return false;
   const want = typeof on === 'boolean' ? on : !win.isFullScreen();
@@ -3705,6 +3759,12 @@ function creditsStore() {
 function saveCredits() {
   fs.promises.writeFile(path.join(app.getPath('userData'), 'credits.json'), JSON.stringify(creditsStore())).catch((e) => log(e.message));
 }
+// v2: luminozitatea se măsoară pe 8 biți (format=gray). Un „negăsit” fără v2 era pe măsurătoarea veche.
+const CREDITS_VERSION = 2;
+function creditsKnown(file) {
+  const e = creditsStore()[file];
+  return !!e && !(e.none && e.v !== CREDITS_VERSION);
+}
 function creditsFor(file) {
   const e = creditsStore()[file];
   return e && e.start ? { start: e.start } : null;
@@ -3721,7 +3781,7 @@ function chapterCredits(file) {
 }
 function queueCredits(file) {
   const e = library.entry(file);
-  if (!e || e.kind !== 'episode' || media.isStreaming(file) || torrentIncomplete(file) || creditsStore()[file] || creditsQueue.includes(file)) return;
+  if (!e || e.kind !== 'episode' || media.isStreaming(file) || torrentIncomplete(file) || creditsKnown(file) || creditsQueue.includes(file)) return;
   creditsQueue.push(file);
   runCreditsQueue();
 }
@@ -3731,7 +3791,7 @@ async function runCreditsQueue() {
   try {
     while (creditsQueue.length) {
       const file = creditsQueue.shift();
-      if (creditsStore()[file]) continue;
+      if (creditsKnown(file)) continue;
       let start = null, how = tr("capitol");
       try {
         start = await chapterCredits(file);
@@ -3745,7 +3805,7 @@ async function runCreditsQueue() {
           if (r != null) start = dur - span + r;
         }
       } catch (e) { log(tr("generic: ") + e.message); continue; }
-      creditsStore()[file] = start != null ? { start: +start.toFixed(1), at: Date.now() } : { none: true, at: Date.now() };
+      creditsStore()[file] = start != null ? { start: +start.toFixed(1), at: Date.now() } : { none: true, v: CREDITS_VERSION, at: Date.now() };
       saveCredits();
       if (start != null) log(tr("genericul din {} începe la {} ({})", path.basename(file), fmtClock(start), how));
     }
@@ -3773,7 +3833,7 @@ function checkNextPrompt(st) {
   const pos = st.currentTime || 0;
   // cu temporizatorul „după episodul ăsta”, nu trecem mai departe
   if (!nextQ || !e || e.kind !== 'episode' || !dur || cur.loading || (sleepTimer && sleepTimer.mode === 'episode')) return setNextPrompt(null);
-  if (!creditsStore()[file] && dur - pos < 600) queueCredits(file);
+  if (!creditsKnown(file) && dur - pos < 600) queueCredits(file);
   const c = creditsFor(file);
   const at = c ? c.start : dur - 20;
   if (pos < at - 2) { if (cur.nextDismissed === file) cur.nextDismissed = null; return setNextPrompt(null); }
@@ -3790,11 +3850,27 @@ function checkNextPrompt(st) {
   if (p.remaining <= 0) return nextEpisodeNow();
   setNextPrompt(p);
 }
+// Episodul curent e văzut: din generic, sau aproape de final, trecerea la următorul îl marchează așa.
+function finishCurrent() {
+  if (!cur.info) return;
+  store.setPosition(cur.info.file, cur.info.duration, cur.info.duration);
+  cur.finishedFile = cur.info.file;
+}
+// Suntem în genericul de final? (genericul găsit; altfel ultimele 7% din episod sau ultimele 20 s)
+function inCredits() {
+  const file = cur.info && cur.info.file;
+  const st = cur.status;
+  const dur = (st && st.media && st.media.duration) || (cur.info && cur.info.duration) || 0;
+  const pos = (st && st.currentTime) || 0;
+  if (!file || !dur || !pos) return false;
+  const c = creditsFor(file);
+  return c ? pos >= c.start - 2 : pos >= Math.min(dur - 20, dur * 0.93);
+}
 function nextEpisodeNow() {
   if (!cur.info || cur.index + 1 >= queue.length) return null;
   cur.nextDismissed = cur.info.file;
   setNextPrompt(null);
-  store.setPosition(cur.info.file, cur.info.duration, cur.info.duration); // văzut
+  finishCurrent(); // văzut
   log(tr("episodul următor"));
   return play({ index: cur.index + 1, deviceId: cur.deviceId, startAt: 0 }).catch((e) => log(e.message));
 }

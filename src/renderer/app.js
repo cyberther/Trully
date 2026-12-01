@@ -1481,6 +1481,16 @@ async function torrentDownload(t, it, on) {
     if (on) toast(tr("Descarc {}. Îl poți porni oricând.", it.code || it.title || it.name), 'info', 3500);
   } catch (e) { toast(cleanErr(e), 'err'); }
 }
+// Pregătire înainte de clic: o dată pe fișier, la deschiderea paginii (episodul următor / filmul)
+// și când ții mouse-ul peste un episod.
+const warmed = new Set();
+function prewarm(t, it) {
+  if (!t || !it || it.downloaded >= 1 || it.playing) return;
+  const key = t.infoHash + '|' + it.index;
+  if (warmed.has(key)) return;
+  warmed.add(key);
+  api.invoke('torrent:prewarm', { infoHash: t.infoHash, index: it.index }).catch(() => {});
+}
 function renderTorrentDetail(t) {
   $('torTitle').textContent = t.title;
   const m = t.meta;
@@ -1523,6 +1533,7 @@ function renderTorrentDetail(t) {
       ? (label ? tr("Continuă {}", label) : tr("Continuă"))
       : (label ? tr("Pornește {}", label) : tr("Pornește"));
     tp.onclick = () => playTorrent(t, target);
+    prewarm(t, target);
   }
 
   // sezoanele: ale torrentului, plus cele ale aceluiași serial venite în alte torrente
@@ -1560,6 +1571,11 @@ function renderTorrentDetail(t) {
   for (const it of shown) {
     const r = h('div', 'ep-row');
     r.setAttribute('role', 'row');
+    if (it.downloaded < 1) {
+      let hover = null;
+      r.addEventListener('mouseenter', () => { hover = setTimeout(() => prewarm(t, it), 400); });
+      r.addEventListener('mouseleave', () => clearTimeout(hover));
+    }
     if (it.watched) r.classList.add('watched');
     if (t.kind === 'series' && target && target.index === it.index && !it.playing) r.classList.add('next');
     if (it.playing) r.classList.add('playing');
@@ -1917,6 +1933,9 @@ function applyTheme() {
   else document.documentElement.dataset.theme = t;
   try { localStorage.setItem('trully-theme', t); } catch (_) {}
   document.querySelectorAll('#sTheme .theme-card').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.theme === t)));
+  // simbolurile ferestrei (–, □, ×) în culoarea textului secundar al temei
+  const sym = getComputedStyle(document.documentElement).getPropertyValue('--text-2').trim();
+  if (/^#[0-9a-f]{6}$/i.test(sym)) api.invoke('window:symbols', sym).catch(() => {});
 }
 // ultima temă, aplicată imediat la pornire (fără să clipească întâi tema Clasic)
 try { const t = localStorage.getItem('trully-theme'); if (t && t !== 'classic') document.documentElement.dataset.theme = t; } catch (_) {}

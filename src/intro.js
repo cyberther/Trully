@@ -158,6 +158,9 @@ function commonSegment(a, b, { min = MIN_INTRO, max = MAX_INTRO } = {}) {
 
 // Genericul de final: melodia diferă des de la un episod la altul, deci îl căutăm după imagine: luminozitatea medie a ultimelor minute, un cadru la 2 s.
 // Genericul e text pe fundal negru: luminozitate aproape de negru (16), câteva zeci de secunde la rând.
+// format=gray: măsurăm mereu pe 8 biți. La video pe 10 biți (x265, HDR) negrul e 64, nu 16, iar genericul nu era găsit niciodată.
+// format=gray întinde valorile pe toată scala: negrul e 0 (nu 16). Pragul 12 e vechiul 24 pe scala nouă, cu loc pentru
+// textul alb al genericului; o scenă de noapte rămâne peste el (17-30).
 const SCAN = 360;
 // keyOnly (implicit): doar cadrele cheie (-skip_frame nokey) și cel mult 2 fire: o mostră la 2 s nu cere
 // decodarea fiecărui cadru din ultimele 6 minute (mii de cadre 4K) și nu concurează cu conversia filmului.
@@ -169,7 +172,7 @@ function brightness(ffmpeg, input, signal, keyOnly = true) {
 function brightnessScan(ffmpeg, input, signal, keyOnly) {
   return new Promise((resolve, reject) => {
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-threads', '2', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-sseof', String(-SCAN), '-i', input, '-an', '-sn', '-dn',
-      '-vf', 'fps=0.5,scale=96:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'];
+      '-vf', 'fps=0.5,scale=96:-2,format=gray,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'];
     const proc = spawn(ffmpeg, args, { windowsHide: true });
     let out = '';
     proc.stdout.on('data', (d) => { out += d; });
@@ -196,7 +199,7 @@ function brightnessScan(ffmpeg, input, signal, keyOnly) {
 // începutul genericului (secunde de la începutul zonei citite), sau null.
 // Zona întunecată cea mai lungă care ține până aproape de final (logoul studioului de la sfârșit e permis).
 function creditsFromBrightness(samples, span) {
-  const dark = samples.map((s) => s.y <= 24);
+  const dark = samples.map((s) => s.y <= 12);
   let best = null;
   // capătul zonei: orice cadru întunecat din ultimele 45 s (după el poate veni logoul studioului, luminos)
   for (let e = dark.length - 1; e >= 0 && span - samples[e].t <= 45; e--) {

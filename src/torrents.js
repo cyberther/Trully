@@ -5,6 +5,7 @@
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
+const { Transform, pipeline } = require('stream');
 const EventEmitter = require('events');
 
 const VIDEO = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|wmv|mpg|mpeg|ogv)$/i;
@@ -34,6 +35,13 @@ const PUBLIC_TRACKERS = [
   'http://tracker.renfei.net:8080/announce',
 ];
 
+// Cât cerem urgent în fața locului unde citește playerul: piesele urgente se cer de la mai mulți
+// parteneri deodată, iar cele de la un partener lent trec la unul mai rapid.
+const READ_AHEAD = 8 << 20;
+// Cât film descărcat în fața redării ajunge ca să lăsăm și descărcările din fundal să meargă.
+const BUFFER_LOW = 32 << 20;
+const BUFFER_OK = 128 << 20;
+
 // Criptarea protocolului (MSE/PE, ca în qBittorrent): 0 oprită, 1 preferată, 2 obligatorie.
 const ENCRYPTION = { off: 0, prefer: 1, require: 2 };
 
@@ -47,6 +55,8 @@ class TorrentEngine extends EventEmitter {
     this.selected = new Map(); // infoHash -> indexul fișierului pornit
     this.downloads = new Map(); // infoHash -> Set de indexuri descărcate în fundal (fără să ruleze)
     this.errors = new Map(); // infoHash -> ultima eroare a torrentului
+    this.readAt = new Map(); // infoHash -> { index, piece }: unde citește acum playerul
+    this.yielded = new Map(); // infoHash -> Set de descărcări din fundal oprite cât redarea are nevoie de viteză
     this.privacy = { encryption: 'prefer', stealth: true, ...privacy };
   }
 
@@ -173,6 +183,8 @@ class TorrentEngine extends EventEmitter {
     if (!file) throw new Error('fișier necunoscut');
     const background = this.downloads.get(infoHash);
     if (background) background.delete(index); // îl pornim: nu mai e o descărcare din fundal
+    const paused = this.yielded.get(infoHash);
+    if (paused) paused.delete(index);
     t.files.forEach((f, i) => { if (i !== index && !(background && background.has(i))) f.deselect(); });
     file.select(1); // cel care rulează are prioritate față de cele din fundal
     this.selected.set(infoHash, index);
@@ -189,8 +201,94 @@ class TorrentEngine extends EventEmitter {
       length: file.length,
       done: () => file.done || file.progress >= 1,
       // flux de citire pentru un interval de octeți (blochează până sosesc bucățile)
-      open: (start, end) => file.createReadStream({ start, end }),
+      open: (start, end) => this.readStream(t, file, infoHash, index, start, end),
     };
+  }
+
+  // Citirea filmului care rulează. Pe măsură ce avansează (sau după o derulare), piesele din fața ei
+  // devin urgente. WebTorrent singur marchează doar piesa la care a ajuns, abia când o așteaptă.
+  readStream(t, file, infoHash, index, start, end) {
+    const piece = t.pieceLength;
+    const ahead = Math.max(2, Math.min(16, Math.ceil(READ_AHEAD / piece)));
+    const lastPiece = Math.floor((file.offset + file.length - 1) / piece);
+    let marked = -1;
+    const mark = (pos) => {
+      const p = Math.floor((file.offset + Math.min(pos, file.length - 1)) / piece);
+      this.readAt.set(infoHash, { index, piece: p });
+      if (p === marked || t.destroyed) return;
+      marked = p;
+      try { t.critical(p, Math.min(lastPiece, p + ahead)); } catch (_) {}
+    };
+    mark(start || 0);
+    let pos = start || 0;
+    const counter = new Transform({
+      transform(chunk, _enc, done) { pos += chunk.length; mark(pos); done(null, chunk); },
+    });
+    // închiderea cititorului (de exemplu la o derulare) închide și fluxul din torrent
+    return pipeline(file.createReadStream({ start, end }), counter, () => {});
+  }
+
+  // Câți octeți din film sunt deja descărcați, la rând, de unde citește playerul.
+  async bufferedAhead(infoHash) {
+    const at = this.readAt.get(infoHash);
+    const t = at && await this.torrent(infoHash).catch(() => null);
+    const file = t && t.files[at.index];
+    if (!file || !t.bitfield) return 0;
+    if (file.done || file.progress >= 1) return Infinity;
+    const lastPiece = Math.floor((file.offset + file.length - 1) / t.pieceLength);
+    let p = at.piece;
+    while (p <= lastPiece && t.bitfield.get(p)) p++;
+    return p > lastPiece ? Infinity : (p - at.piece) * t.pieceLength;
+  }
+
+  // Cât rulează un film din torrent cu puțin descărcat în față, descărcările din fundal (episoadele
+  // următoare, din oricare torrent) stau, ca toată viteza să meargă la film; pornesc iar când bufferul
+  // e plin. playing: infoHash-ul filmului care rulează, sau null (nimic, sau e pe pauză).
+  async balance(playing) {
+    const ahead = playing ? await this.bufferedAhead(playing) : Infinity;
+    const client = this.current;
+    if (!client) return;
+    if (ahead < BUFFER_LOW) {
+      let added = 0;
+      for (const [hash, set] of this.downloads) {
+        const t = await this.torrent(hash).catch(() => null);
+        if (!t) continue;
+        for (const i of set) {
+          const f = t.files[i];
+          if (!f || f.done || f.progress >= 1 || (this.yielded.get(hash) || new Set()).has(i)) continue;
+          if (hash === playing && this.selected.get(hash) === i) continue;
+          f.deselect();
+          if (!this.yielded.has(hash)) this.yielded.set(hash, new Set());
+          this.yielded.get(hash).add(i);
+          added++;
+        }
+      }
+      if (added) this.log('torrent: descărcările din fundal așteaptă, filmul are prioritate');
+    } else if (ahead >= BUFFER_OK && this.yielded.size) {
+      for (const [hash, set] of this.yielded) {
+        const t = await this.torrent(hash).catch(() => null);
+        const still = this.downloads.get(hash);
+        if (t) for (const i of set) if (still && still.has(i) && t.files[i]) t.files[i].select(0);
+      }
+      this.yielded.clear();
+      this.log('torrent: bufferul e plin, descărcările din fundal continuă');
+    }
+  }
+
+  // Pregătire înainte de clic: torrentul e deja conectat, iar începutul și finalul fișierului (unde țin
+  // MKV și MP4 indexul) se descarcă cu prioritate mică. La clic, filmul pornește din ce e deja aici.
+  async prewarm(infoHash, index) {
+    const t = await this.torrent(infoHash);
+    const file = t.files[index];
+    if (!file || file.done || file.progress >= 1) return false;
+    const piece = t.pieceLength;
+    const first = Math.floor(file.offset / piece);
+    const last = Math.floor((file.offset + file.length - 1) / piece);
+    const head = Math.max(1, Math.ceil((4 << 20) / piece));
+    const tail = Math.max(1, Math.ceil((2 << 20) / piece));
+    t.select(first, Math.min(last, first + head - 1), 0);
+    t.select(Math.max(first, last - tail + 1), last, 0);
+    return true;
   }
 
   // Descarcă un fișier fără să-l pornească (episodul următor, de exemplu).
@@ -210,6 +308,8 @@ class TorrentEngine extends EventEmitter {
     const set = this.downloads.get(infoHash);
     if (set) set.delete(index);
     if (set && !set.size) this.downloads.delete(infoHash);
+    const paused = this.yielded.get(infoHash);
+    if (paused) { paused.delete(index); if (!paused.size) this.yielded.delete(infoHash); }
     const t = await this.torrent(infoHash).catch(() => null);
     if (t && t.files[index] && this.selected.get(infoHash) !== index) t.files[index].deselect();
     return !this.selected.has(infoHash) && !this.downloads.has(infoHash);
@@ -282,6 +382,8 @@ class TorrentEngine extends EventEmitter {
     const single = t.files.length === 1 ? path.join(this.dir, t.files[0].path) : null;
     this.selected.delete(infoHash);
     this.downloads.delete(infoHash);
+    this.readAt.delete(infoHash);
+    this.yielded.delete(infoHash);
     await new Promise((resolve) => client.remove(t, { destroyStore: false }, () => resolve()));
     if (deleteFiles) {
       const target = single || dir;
