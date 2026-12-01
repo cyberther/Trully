@@ -512,6 +512,9 @@ app.whenReady().then(async () => {
   } else if (!['ro', 'en', 'fr', 'it', 'es', 'ja'].includes(store.settings.language)) store.settings.language = installedLanguage();
   setLanguage(store.settings.language);
   library = new Library(store);
+  // biblioteca apare din lista de la pornirea trecută; discul se parcurge în fundal
+  library.scanAsync().then((changed) => { if (changed) { sendLibrary(true); fillDurations(); enrichLibrary(); } })
+    .catch((e) => log(tr("scanarea bibliotecii: ") + e.message));
   servers = new MediaServers({ dir: app.getPath('userData'), secret, version: app.getVersion(), log });
   library.remoteAvailable = (f) => servers.available(f);
   applyRemote();
@@ -1919,7 +1922,7 @@ ipcMain.handle('library:pick', async (_e, { folder } = {}) => {
 });
 ipcMain.handle('library:hide', (_e, files) => { library.hide(files || []); sendLibrary(true); });
 ipcMain.handle('library:removeRoot', (_e, p) => { library.removeRoot(p); sendLibrary(true); });
-ipcMain.handle('library:rescan', async () => { library.scan(); await Promise.all([refreshNetwork(), refreshRemote()]); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
+ipcMain.handle('library:rescan', async () => { await library.scanAsync(); await Promise.all([refreshNetwork(), refreshRemote()]); fillDurations(); sendLibrary(true); enrichLibrary(); return libraryView(); });
 ipcMain.handle('library:watched', (_e, { files, watched }) => {
   for (const f of files || []) { library.markWatched(f, watched); if (watched) store.clearPosition(f); }
   sendLibrary(true);
@@ -2726,7 +2729,7 @@ ipcMain.handle('torrent:forget', async (_e, { infoHash, deleteFiles }) => {
   fs.promises.rm(torrentMetaFile(infoHash), { force: true }).catch(() => {});
   if (deleteFiles && e) {
     await deleteTorrentFiles(e);
-    library.scan();
+    await library.scanAsync();
     sendLibrary(true);
   }
   sendTorrents();

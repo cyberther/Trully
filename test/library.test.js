@@ -47,3 +47,38 @@ test('un folder scos din bibliotecă nu revine la reîmprospătarea serverelor m
   lib.setRemote([]);
   assert.deepStrictEqual(lib.files.map((f) => path.basename(f)), ['Unu.2020.mkv']);
 });
+
+test('pornire: biblioteca apare din lista salvată, apoi scanarea asincronă o actualizează', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
+  const movies = path.join(dir, 'filme');
+  fs.mkdirSync(path.join(movies, 'Sub'), { recursive: true });
+  fs.writeFileSync(path.join(movies, 'A.2020.mkv'), '');
+  fs.writeFileSync(path.join(movies, 'Sub', 'B.2021.mp4'), '');
+  const store = new Store(dir);
+  const lib = new Library(store);
+  lib.addRoots([movies]);
+  store.flush();
+  await new Promise((r) => setTimeout(r, 100)); // lista se scrie în fundal
+
+  fs.writeFileSync(path.join(movies, 'C.2022.mkv'), '');
+  fs.rmSync(path.join(movies, 'A.2020.mkv'));
+  const next = new Library(new Store(dir)); // pornirea următoare
+  assert.deepStrictEqual(next.files.map((f) => path.basename(f)).sort(), ['A.2020.mkv', 'B.2021.mp4'], 'imediat, din lista salvată');
+  assert.strictEqual(await next.scanAsync(), true);
+  assert.deepStrictEqual(next.files.map((f) => path.basename(f)).sort(), ['B.2021.mp4', 'C.2022.mkv'], 'după scanare, ce e pe disc');
+  assert.strictEqual(await next.scanAsync(), false, 'nicio schimbare: false');
+});
+
+test('un folder scos din bibliotecă: fișierele lui ies fără recitirea discului', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
+  const a = path.join(dir, 'a');
+  const b = path.join(dir, 'b');
+  fs.mkdirSync(a);
+  fs.mkdirSync(b);
+  fs.writeFileSync(path.join(a, 'Unu.2020.mkv'), '');
+  fs.writeFileSync(path.join(b, 'Doi.2021.mkv'), '');
+  const lib = new Library(new Store(dir));
+  lib.addRoots([a, b]);
+  lib.removeRoot(b);
+  assert.deepStrictEqual(lib.files.map((f) => path.basename(f)), ['Unu.2020.mkv']);
+});
