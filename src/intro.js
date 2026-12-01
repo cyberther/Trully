@@ -161,7 +161,9 @@ function commonSegment(a, b, { min = MIN_INTRO, max = MAX_INTRO } = {}) {
 const SCAN = 360;
 function brightness(ffmpeg, input, signal) {
   return new Promise((resolve, reject) => {
-    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-sseof', String(-SCAN), '-i', input, '-an', '-sn', '-dn',
+    // doar cadrele cheie (-skip_frame nokey) și cel mult 2 fire: o mostră la 2 s nu cere decodarea fiecărui
+    // cadru din ultimele 6 minute (mii de cadre 4K), iar scanarea nu mai concurează cu conversia filmului
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-threads', '2', '-skip_frame', 'nokey', '-sseof', String(-SCAN), '-i', input, '-an', '-sn', '-dn',
       '-vf', 'fps=0.5,scale=96:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'];
     const proc = spawn(ffmpeg, args, { windowsHide: true });
     let out = '';

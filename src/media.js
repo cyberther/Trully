@@ -58,6 +58,25 @@ const ENCODERS = {
 
 let encoderPromise = null;
 
+// ---------- Segmente HLS vechi ----------
+// Segmentele rămase cu mai mult de PRUNE_BEHIND în urma celui cerut acum de televizor se șterg din
+// folderul temporar (în fundal, cel mult o dată la 10 cereri). Fără asta, un film transcodat 2 ore lăsa
+// câțiva GB, iar unul în modul „copiere” (segmente la bitrate-ul original) ocupa cât tot filmul.
+// O derulare înapoi mai departe de atât regenerează segmentele (un FFmpeg nou, ca la orice derulare).
+const PRUNE_BEHIND = 30; // segmente de 6 s = 3 minute
+function pruneBehind(session, n) {
+  session.pruneTick = (session.pruneTick || 0) + 1;
+  if (session.pruneTick % 10 !== 1 || n <= PRUNE_BEHIND) return;
+  // de aici în jos segmentele pot lipsi: highestReady() începe numărătoarea de aici, nu de la startSeg
+  session.prunedBelow = Math.max(session.prunedBelow || 0, n - PRUNE_BEHIND);
+  fsp.readdir(session.dir).then((names) => {
+    for (const name of names) {
+      const m = /^seg_(\d+)\.ts$/.exec(name);
+      if (m && +m[1] < n - PRUNE_BEHIND) fsp.rm(path.join(session.dir, name), { force: true }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
 // ---------- Decodare pe placa video ----------
 // La conversie, FFmpeg decodează filmul pe placa video (D3D11VA pe Windows: NVIDIA, Intel, AMD;
 // VideoToolbox pe Mac) și doar filtrele și encoderul lucrează pe cadrele copiate în memorie. Un 4K HEVC
@@ -401,7 +420,7 @@ class HlsSession {
   ready(n) { return fs.existsSync(this.segPath(n)); }
 
   highestReady() {
-    let n = Math.max(this.startSeg, 0);
+    let n = Math.max(this.startSeg, this.prunedBelow || 0, 0);
     while (n < this.count && fs.existsSync(this.segPath(n))) n++;
     return n - 1;
   }
@@ -423,6 +442,7 @@ class HlsSession {
         await new Promise((r) => setTimeout(r, 150));
       }
     }
+    pruneBehind(this, n);
     return this.segPath(n);
   }
 
@@ -759,6 +779,7 @@ class CopyHlsSession {
     if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     const file = await this.make(n);
     for (const k of this.streaming ? [n + 1] : [n + 1, n + 2, n + 3]) if (k < this.count) this.make(k).catch(() => {});
+    pruneBehind(this, n);
     return file;
   }
 

@@ -1,5 +1,10 @@
 // Procesul principal Trully: leagă descoperirea, serverul media, transcodarea și controlul Cast.
-const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker, shell, safeStorage, Tray, Menu, nativeImage, protocol } = require('electron');
+
+// Imaginile bibliotecii (cadre din filme, postere TMDB) vin direct de pe disc prin trully-img://, nu ca
+// base64 prin IPC (+33% mărime, codare pe procesul principal, decodare și păstrare în renderer).
+// CORS pornit: interfața citește culoarea medie a imaginii (lumina din jur) dintr-un canvas.
+protocol.registerSchemesAsPrivileged([{ scheme: 'trully-img', privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true } }]);
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -8,9 +13,11 @@ const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery, localAddressFor: subnetAddressFor } = require('./discovery');
 const { DlnaSession, dlnaCaps, dlnaPrefs } = require('./dlna');
-const { CastSession } = require('./cast');
+// Cast și telecomanda Android TV se încarcă la prima folosire (castv2-client cu protobufjs și
+// criptografia pentru asociere: ~50 ms la fiecare pornire, deși multe sesiuni nu le folosesc)
+const castModule = () => require('./cast');
+const tvRemoteModule = () => require('./tvremote');
 const { LocalSession } = require('./local-session');
-const { TvRemote, startPairing, makeIdentity } = require('./tvremote');
 const { TorrentEngine } = require('./torrents');
 const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
@@ -447,11 +454,23 @@ async function smokeTest() {
     webtorrent: () => import('webtorrent'),
     'webrtc-polyfill': () => import('webrtc-polyfill'),
     'castv2-client': async () => require('castv2-client'),
+    // modulele încărcate la prima folosire trebuie să existe în pachet
+    'cast.js + tvremote.js': async () => { castModule(); tvRemoteModule(); return 'ok'; },
     'bonjour-service': async () => require('bonjour-service'),
     'tesseract.js': async () => require('tesseract.js'),
     ffmpeg: () => new Promise((resolve, reject) => require('child_process').execFile(media.FFMPEG, ['-hide_banner', '-version'],
       { windowsHide: true, timeout: 15000 }, (e, out) => (e ? reject(e) : resolve(out.split('\n')[0])))),
     encoder: () => media.detectEncoder(),
+    // imaginile bibliotecii prin trully-img:// (protocolul înregistrat în aplicația împachetată)
+    'trully-img': async () => {
+      const dir = IMG_DIRS.frames();
+      const name = 'f'.repeat(40) + '.jpg';
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, name), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      const res = await require('electron').net.fetch(`trully-img://frames/${name}`);
+      if (res.status !== 200 || (await res.arrayBuffer()).byteLength !== 4) throw new Error('HTTP ' + res.status);
+      return 'ok';
+    },
     // informativ: pe runnerele fără placă video iese „procesor”, nu e o eroare
     decodare: async () => (await media.detectHwDecoder()) || 'procesor',
   };
@@ -466,8 +485,19 @@ async function smokeTest() {
   process.stdout.write(`[smoke] done ${total - failed}/${total}\n`, () => app.exit(failed ? 1 : 0));
 }
 
+// trully-img://frames/<sha1>.jpg și trully-img://tmdb/<id>.jpg (vezi imgproto.js)
+const IMG_DIRS = {
+  frames: () => path.join(app.getPath('userData'), 'frames'),
+  tmdb: () => path.join(app.getPath('userData'), 'tmdb-images'),
+};
+function registerImageProtocol() {
+  const { imageResponse } = require('./imgproto');
+  protocol.handle('trully-img', (req) => imageResponse(req.url, IMG_DIRS));
+}
+
 app.whenReady().then(async () => {
   if (!primaryInstance) return;
+  registerImageProtocol();
   if (process.env.TRULLY_SMOKE === '1') return smokeTest();
   fileLog('──── Trully ' + app.getVersion() + ' pornit' + (runningElevated() ? ' CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)' : '') + ' · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
@@ -884,8 +914,7 @@ async function enrichLibrary() {
 
 ipcMain.handle('tmdb:image', async (_e, id) => {
   const p = tmdb && tmdb.imagePath(id);
-  if (!p) return null;
-  return 'data:image/jpeg;base64,' + (await fs.promises.readFile(p)).toString('base64');
+  return p ? `trully-img://tmdb/${path.basename(p)}` : null;
 });
 ipcMain.handle('tmdb:check', async () => {
   if (!tmdb || !tmdb.enabled) return { ok: false, empty: true };
@@ -1168,7 +1197,7 @@ async function ensureSession(deviceId) {
     : device.dlna ? new DlnaSession(device, log)
     : device.native ? new MpvSession({ audioDevice: await nativeAudioDevice(), geometry: nativeGeometry(), log, getPosition: () => store.settings.subPosition || 0,
       extraArgs: process.env.TRULLY_MPV_ARGS && !app.isPackaged ? JSON.parse(process.env.TRULLY_MPV_ARGS) : undefined })
-      : new CastSession(device);
+      : new (castModule().CastSession)(device);
   await s.connect();
   s.on('status', (st) => {
     if (!cur.loading && cur.session === s) onStatus(st);
@@ -1538,7 +1567,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       }
       queueIntro(q.file);
       if (queue[index + 1]) queueIntro(queue[index + 1].file);
-      queueCredits(q.file);
+      // genericul se caută după primul minut de redare: la pornire, discul și procesorul sunt ale filmului
+      // (iar când mai rămân sub 10 minute, checkNextPrompt îl cere oricum)
+      setTimeout(() => { if (cur.info && cur.info.file === q.file) queueCredits(q.file); }, 60000);
       setNextPrompt(null);
       tvPromptSent = '';
       if (autoPicked && !preparedDolby && !media.isStreaming(q.file)) {
@@ -1969,7 +2000,7 @@ ipcMain.handle('frame', async (_e, { file, t, width = 480 }) => {
     }
     try { await frameJobs.get(out); } catch (_) { return null; }
   }
-  return 'data:image/jpeg;base64,' + (await fs.promises.readFile(out)).toString('base64');
+  return `trully-img://frames/${key}.jpg`;
 });
 
 // lista deschisă de utilizator: căutare și verificare imediată; schimbările ajung prin evenimentul „devices”
@@ -2589,7 +2620,7 @@ async function fillTorrentMeta() {
 ipcMain.handle('tmdb:still', async (_e, p) => {
   const id = tmdb && tmdb.enabled ? await tmdb.still(p).catch(() => null) : null;
   const file = id && tmdb.imagePath(id);
-  return file ? 'data:image/jpeg;base64,' + (await fs.promises.readFile(file)).toString('base64') : null;
+  return file ? `trully-img://tmdb/${path.basename(file)}` : null;
 });
 // „Nu e filmul ăsta”: căutăm pe TMDB și ținem minte alegerea
 ipcMain.handle('tmdb:search', async (_e, { infoHash, query }) => {
@@ -2736,7 +2767,7 @@ function saveRemoteStore() {
 }
 function remoteIdentity() {
   const d = remoteStore();
-  if (!d.identity) { d.identity = makeIdentity(); saveRemoteStore(); }
+  if (!d.identity) { d.identity = tvRemoteModule().makeIdentity(); saveRemoteStore(); }
   return d.identity;
 }
 // Telecomanda e asociată cu televizorul, nu cu un anume dispozitiv din listă: aplicația Trully de pe
@@ -2773,7 +2804,7 @@ function remoteFor(deviceId) {
   let r = remotes.get(deviceId);
   if (!r || r.host !== device.address) {
     r?.close();
-    r = new TvRemote(device.address, remoteIdentity());
+    r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
     remotes.set(deviceId, r);
   }
   return r;
@@ -2802,7 +2833,7 @@ ipcMain.handle('remote:pairStart', async (_e, deviceId) => {
   pendingPairing?.pairing.cancel();
   pendingPairing = null;
   try {
-    pendingPairing = { deviceId, pairing: await startPairing(device.address, remoteIdentity()) };
+    pendingPairing = { deviceId, pairing: await tvRemoteModule().startPairing(device.address, remoteIdentity()) };
   } catch (e) {
     log(tr("asocierea a eșuat: ") + e.message);
     throw new Error(tr("Televizorul nu a pornit asocierea. Verifică să fie pornit și în aceeași rețea."));
@@ -2917,7 +2948,7 @@ async function tvAppReady(device) {
   log(tr("aplicația Trully de pe {} nu răspunde; pornesc televizorul și aplicația", device.name));
   const known = tvAppDevices()[device.tvId] || {};
   if (known.mac) wakeOnLan(known.mac, device.localAddress);
-  const r = new TvRemote(device.address, remoteIdentity());
+  const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   let remoteOk = false;
   let notPaired = false;
   try {
@@ -2958,7 +2989,7 @@ function versionAtLeast(v, min) {
 }
 
 async function tvAppToFront(device) {
-  const r = new TvRemote(device.address, remoteIdentity());
+  const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   try {
     await r.launch('trully://open');
     for (let i = 0; i < 16; i++) {

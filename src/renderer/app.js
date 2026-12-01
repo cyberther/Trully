@@ -56,14 +56,14 @@ function loadFrame(img, file, t, width = 480) {
   img.dataset.want = `${file}|${t}`;
   const cached = frames.get(frameKey(file, t, width));
   if (typeof cached === 'string' && !img.isConnected) {
-    img.src = cached;
+    setImg(img, cached);
     img.classList.add('ready');
     return;
   }
   frameUrl(file, t, width).then((url) => {
     if (!url || img.dataset.want !== `${file}|${t}`) return;
     img.onload = () => img.classList.add('ready');
-    img.src = url;
+    setImg(img, url);
   });
 }
 // Imaginea de la TMDB, dacă o avem; altfel un cadru din film.
@@ -82,7 +82,7 @@ function loadArt(img, entry, file, t, width) {
     if (img.dataset.want !== 'tmdb|' + id) return;
     if (!url) { loadFrame(img, file, t, width); return; }
     img.onload = () => img.classList.add('ready');
-    img.src = url;
+    setImg(img, url);
   });
 }
 const keptImgs = new Map();
@@ -99,7 +99,7 @@ function loadTmdbImg(img, id, fallback, onReady) {
     if (img.dataset.want !== 'tmdb|' + id) return;
     if (!url) { if (fallback) fallback(); return; }
     img.onload = () => { img.classList.add('ready'); if (onReady) onReady(img); };
-    img.src = url;
+    setImg(img, url);
   });
 }
 // cadrul unui episod de la TMDB, descărcat doar când apare pe ecran
@@ -113,8 +113,13 @@ function loadStill(img, p, fallback) {
     if (img.dataset.want !== 'still|' + p) return;
     if (!url) { stillUrls.delete(p); if (fallback) fallback(); return; }
     img.onload = () => img.classList.add('ready');
-    img.src = url;
+    setImg(img, url);
   });
+}
+// Imaginile de pe disc (trully-img://) se încarcă cu CORS, ca citirea culorii din canvas să meargă.
+function setImg(img, url) {
+  if (url && url.startsWith('trully-img:')) img.crossOrigin = 'anonymous';
+  img.src = url;
 }
 // Culoarea medie a cadrului devine lumina din jur (semnătura: filmul luminează camera).
 function glowFrom(img) {
@@ -719,7 +724,7 @@ function renderSeries() {
       if (!url) return;
       const im = new Image();
       im.onload = () => glowFrom(im);
-      im.src = url;
+      setImg(im, url);
     });
   }
   const seasons = s.seasons;
@@ -1173,7 +1178,7 @@ async function pumpThumb() {
   try {
     const url = await api.invoke('thumb', want);
     // răspunsul vine pentru filmul cerut; dacă între timp s-a schimbat filmul, nu-l arătăm
-    if (url && !$('preview').hidden && state.np && state.np.file === want.file) $('previewImg').src = url;
+    if (url && !$('preview').hidden && state.np && state.np.file === want.file) setImg($('previewImg'), url);
   } catch (_) {}
   thumbs.pending = false; pumpThumb();
 }
@@ -1447,7 +1452,7 @@ async function runMatch() {
       const b = h('button', 'match-item' + (t.meta && t.meta.id === it.id ? ' current' : ''));
       b.type = 'button';
       const pv = h('span', 'm-poster');
-      if (it.poster) { const img = h('img'); img.alt = ''; pv.appendChild(img); tmdbUrl(it.poster).then((u) => { if (u) img.src = u; }); }
+      if (it.poster) { const img = h('img'); img.alt = ''; pv.appendChild(img); tmdbUrl(it.poster).then((u) => { if (u) setImg(img, u); }); }
       const txt = h('span');
       const head = h('span');
       head.append(h('b', null, it.title), h('span', 'm-year', it.year || ''));
