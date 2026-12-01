@@ -429,7 +429,9 @@ class HlsSession {
     if (n < 0 || n >= this.count) throw new Error(tr("segment inexistent"));
     await fsp.mkdir(this.dir, { recursive: true });
     if (!this.ready(n)) {
-      const ahead = this.proc && n >= this.startSeg && n <= this.highestReady() + 3;
+      // FFmpeg-ul care rulează îl produce curând doar dacă n e după începutul lui și după segmentele șterse
+      // (un segment șters, de dinainte, cere un FFmpeg nou: altfel am aștepta 90 s după unul care nu vine)
+      const ahead = this.proc && n >= Math.max(this.startSeg, this.prunedBelow || 0) && n <= this.highestReady() + 3;
       if (!ahead) this.startAt(n);
       const t0 = Date.now();
       while (!this.ready(n)) {
@@ -449,6 +451,8 @@ class HlsSession {
   startAt(n) {
     this.kill();
     this.startSeg = n;
+    // un FFmpeg nou (derulare): segmentele vechi de după n nu mai contează pentru numărătoare
+    this.prunedBelow = 0;
     this.done = false;
     const start = n * SEGMENT;
     const info = this.info;

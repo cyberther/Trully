@@ -158,3 +158,25 @@ test('după ștergerea segmentelor vechi, FFmpeg-ul care rulează nu e repornit 
   await s.getSegment(106);
   assert.strictEqual(restarts, 0);
 });
+
+test('derulare înapoi peste segmentele șterse, apoi înainte: FFmpeg repornește unde trebuie (nu așteaptă 90 s)', async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-prune3-'));
+  const s = Object.create(media.HlsSession.prototype);
+  Object.assign(s, { dir, count: 1000, startSeg: 0, proc: {}, failures: 0 });
+  const starts = [];
+  s.kill = () => {};
+  const realStart = media.HlsSession.prototype.startAt;
+  s.startAt = function (n) { starts.push(n); this.startSeg = n; this.prunedBelow = 0; }; // ca startAt real: resetează
+  assert.match(realStart.toString(), /this\.prunedBelow = 0/, 'startAt real resetează prunedBelow');
+  for (let k = 460; k <= 510; k++) fs.writeFileSync(s.segPath(k), '');
+  s.prunedBelow = 470; // am redat până la 500, segmentele de sub 470 au fost șterse
+  setTimeout(() => fs.writeFileSync(s.segPath(100), ''), 50);
+  await s.getSegment(100); // derulare înapoi: segment șters → FFmpeg nou de la 100
+  assert.deepStrictEqual(starts, [100]);
+  setTimeout(() => fs.writeFileSync(s.segPath(400), ''), 50);
+  await s.getSegment(400); // apoi înainte: FFmpeg-ul de la 100 e departe → FFmpeg nou de la 400
+  assert.deepStrictEqual(starts, [100, 400]);
+});

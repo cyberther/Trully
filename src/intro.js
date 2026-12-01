@@ -159,11 +159,16 @@ function commonSegment(a, b, { min = MIN_INTRO, max = MAX_INTRO } = {}) {
 // Genericul de final: melodia diferă des de la un episod la altul, deci îl căutăm după imagine: luminozitatea medie a ultimelor minute, un cadru la 2 s.
 // Genericul e text pe fundal negru: luminozitate aproape de negru (16), câteva zeci de secunde la rând.
 const SCAN = 360;
-function brightness(ffmpeg, input, signal) {
+// keyOnly (implicit): doar cadrele cheie (-skip_frame nokey) și cel mult 2 fire: o mostră la 2 s nu cere
+// decodarea fiecărui cadru din ultimele 6 minute (mii de cadre 4K) și nu concurează cu conversia filmului.
+// Un fișier cu cadre cheie foarte rare (un minut între ele) dă prea puține mostre: cine nu găsește genericul
+// așa reîncearcă o dată cu keyOnly = false (toate cadrele).
+function brightness(ffmpeg, input, signal, keyOnly = true) {
+  return brightnessScan(ffmpeg, input, signal, keyOnly);
+}
+function brightnessScan(ffmpeg, input, signal, keyOnly) {
   return new Promise((resolve, reject) => {
-    // doar cadrele cheie (-skip_frame nokey) și cel mult 2 fire: o mostră la 2 s nu cere decodarea fiecărui
-    // cadru din ultimele 6 minute (mii de cadre 4K), iar scanarea nu mai concurează cu conversia filmului
-    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-threads', '2', '-skip_frame', 'nokey', '-sseof', String(-SCAN), '-i', input, '-an', '-sn', '-dn',
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-threads', '2', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-sseof', String(-SCAN), '-i', input, '-an', '-sn', '-dn',
       '-vf', 'fps=0.5,scale=96:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'];
     const proc = spawn(ffmpeg, args, { windowsHide: true });
     let out = '';

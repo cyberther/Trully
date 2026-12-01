@@ -10,7 +10,8 @@ async function imageResponse(url, dirs) {
   let u;
   try { u = new URL(url); } catch (_) { return new Response(null, { status: 400 }); }
   const dir = Object.prototype.hasOwnProperty.call(dirs, u.hostname) ? dirs[u.hostname] : null;
-  const name = decodeURIComponent(u.pathname.replace(/^\//, ''));
+  let name;
+  try { name = decodeURIComponent(u.pathname.replace(/^\//, '')); } catch (_) { return new Response(null, { status: 404 }); }
   if (!dir || !NAME.test(name)) return new Response(null, { status: 404 });
   const data = await fs.promises.readFile(path.join(dir(), name)).catch(() => null);
   if (!data) return new Response(null, { status: 404 });
