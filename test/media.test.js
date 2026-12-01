@@ -80,3 +80,45 @@ test('decodarea pe placa video care eșuează trece singură pe procesor', { ski
     assert.ok(logs.some((l) => /decodarea pe procesor/.test(l)));
   } finally { await s.destroy(); }
 });
+
+test('limitatorul: cel mult N deodată, iar cererile urgente trec în fața cozii', async () => {
+  const limit = media.limiter(2);
+  let active = 0;
+  let peak = 0;
+  const order = [];
+  const job = (name, ms) => () => new Promise((r) => {
+    active++; peak = Math.max(peak, active);
+    setTimeout(() => { active--; order.push(name); r(name); }, ms);
+  });
+  const all = [limit(job('a', 30)), limit(job('b', 30)), limit(job('c', 5)), limit(job('d', 5)), limit(job('urgent', 5), true)];
+  await Promise.all(all);
+  assert.strictEqual(peak, 2);
+  assert.ok(order.indexOf('urgent') < order.indexOf('c'), `ordinea: ${order}`);
+});
+
+test('cache-ul ffprobe pe disc: a doua oară fără ffprobe; subtitrările .srt noi se văd; fișier schimbat = analiză nouă', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 60000 }, async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-probe-'));
+  const film = path.join(dir, 'Film.2020.mkv');
+  require('child_process').execFileSync(media.FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:d=2',
+    '-c:v', 'libx264', '-preset', 'ultrafast', film]);
+  const cache = path.join(dir, 'cache');
+  const first = await media.probeCached(film, cache);
+  await new Promise((r) => setTimeout(r, 100)); // scrierea în cache e în fundal
+  assert.strictEqual(fs.readdirSync(cache).length, 1);
+  const json = JSON.parse(fs.readFileSync(path.join(cache, fs.readdirSync(cache)[0]), 'utf8'));
+  assert.strictEqual(json.external, undefined, 'subtitrările de lângă film nu se țin în cache');
+
+  fs.writeFileSync(path.join(dir, 'Film.2020.ro.srt'), '1\n00:00:00,000 --> 00:00:01,000\nSalut\n');
+  const second = await media.probeCached(film, cache);
+  assert.strictEqual(second.duration, first.duration);
+  assert.strictEqual(second.external.length, 1, 'subtitrarea adăugată după analiză apare');
+
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(film, later, later);
+  await media.probeCached(film, cache);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.strictEqual(fs.readdirSync(cache).length, 2, 'fișierul modificat are altă cheie');
+});

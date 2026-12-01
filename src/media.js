@@ -168,6 +168,42 @@ function hdrInfo(v) {
   return { hdr, dvProfile: dovi ? dovi.dv_profile : null, transfer: v.color_transfer || null };
 }
 
+// probe() cu rezultatul ținut pe disc (în cacheDir), pentru fișierele locale: la repornire, un film deja
+// analizat nu mai pornește ffprobe (0,3–3 s pe un HDD sau NAS). Cheia: calea, mărimea, data modificării și
+// versiunea formatului (PROBE_VERSION: crește-o când se schimbă ce întoarce probe()). Subtitrările de lângă
+// film (.srt) nu se țin în cache: pot apărea oricând, fără ca filmul să se schimbe.
+const PROBE_VERSION = 1;
+async function probeCached(file, cacheDir) {
+  if (!cacheDir || isStreaming(file)) return probe(file);
+  const st = await fsp.stat(file);
+  const key = require('crypto').createHash('sha1').update(`${PROBE_VERSION}|${file}|${st.size}|${st.mtimeMs}`).digest('hex');
+  const cacheFile = path.join(cacheDir, key + '.json');
+  try {
+    const info = JSON.parse(await fsp.readFile(cacheFile, 'utf8'));
+    if (info && info.file === file) {
+      // folosit acum: data fișierului din cache se actualizează (curățarea șterge doar ce nu se mai folosește)
+      const now = new Date();
+      fsp.utimes(cacheFile, now, now).catch(() => {});
+      return { ...info, external: await findExternalSubs(file) };
+    }
+  } catch (_) { /* nu e în cache */ }
+  const info = await probe(file);
+  const { external, ...rest } = info;
+  fsp.mkdir(cacheDir, { recursive: true }).then(() => fsp.writeFile(cacheFile, JSON.stringify(rest))).catch(() => {});
+  return info;
+}
+
+// Șterge din cache rezultatele nefolosite de mult (fișiere mutate, șterse sau înlocuite).
+async function pruneCache(dir, maxAgeDays = 90) {
+  const limit = Date.now() - maxAgeDays * 86400000;
+  const names = await fsp.readdir(dir).catch(() => []);
+  for (const n of names) {
+    const f = path.join(dir, n);
+    const st = await fsp.stat(f).catch(() => null);
+    if (st && st.mtimeMs < limit) await fsp.rm(f, { force: true }).catch(() => {});
+  }
+}
+
 async function findExternalSubs(file) {
   const dir = path.dirname(file);
   const base = path.basename(file, path.extname(file)).toLowerCase();
@@ -875,14 +911,22 @@ async function cachedSubtitleVtt(file, choice, cacheDir) {
 }
 
 // Un cadru JPEG mic la secunda `t`, pentru previzualizarea de la derulare.
-// Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată).
-let thumbActive = 0;
-const thumbWaiting = [];
-function thumbnail(file, t, width = 320, hdr = false) {
-  return new Promise((resolve, reject) => {
-    const go = () => { thumbActive++; thumbnailNow(file, t, width, hdr).then(resolve, reject).finally(() => { thumbActive--; const n = thumbWaiting.shift(); if (n) n(); }); };
-    if (thumbActive < 3) go(); else thumbWaiting.push(go);
+// Câte procese deodată: limitator simplu, cu coadă; urgent = în fața cozii.
+function limiter(max) {
+  let active = 0;
+  const waiting = [];
+  const next = () => { const n = waiting.shift(); if (n) n(); };
+  return (fn, urgent = false) => new Promise((resolve, reject) => {
+    const go = () => { active++; Promise.resolve().then(fn).then(resolve, reject).finally(() => { active--; next(); }); };
+    if (active < max) go(); else if (urgent) waiting.unshift(go); else waiting.push(go);
   });
+}
+
+// Cel mult 3 procese de miniaturi deodată (biblioteca poate cere zeci odată). Previzualizarea la derulare
+// și imaginea de pe telefon trec în fața cozii (urgent): altfel așteptau după toate plăcile din bibliotecă.
+const thumbLimit = limiter(3);
+function thumbnail(file, t, width = 320, hdr = false, urgent = false) {
+  return thumbLimit(() => thumbnailNow(file, t, width, hdr), urgent);
 }
 
 function thumbnailNow(file, t, width, hdr) {
@@ -942,7 +986,7 @@ function shiftVtt(text, offset) {
 
 module.exports = {
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
-  probe, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder,
+  probe, probeCached, pruneCache, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,
   setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };
