@@ -525,6 +525,7 @@ app.whenReady().then(async () => {
   server = new MediaServer(log);
   server.remote = phoneRemote();
   await server.start(PHONE_PORT);
+  log(tr("telecomanda de pe telefon: portul {}", server.phonePort));
   discovery = new Discovery(log);
   // televizorul pe care rulează acum un film rămâne în listă, chiar dacă ratează câteva verificări
   discovery.keep = (id) => !!(cur.deviceId === id && cur.session && !cur.session.closed);
@@ -3265,6 +3266,7 @@ const PHONE_PORT = 47821;
 const PHONE_PAGES = {
   'index.html': 'text/html; charset=utf-8', 'remote.css': 'text/css; charset=utf-8', 'remote.js': 'text/javascript; charset=utf-8',
   'manifest.webmanifest': 'application/manifest+json; charset=utf-8', 'icon-192.png': 'image/png', 'icon-512.png': 'image/png',
+  'sw.js': 'text/javascript; charset=utf-8',
 };
 // textele paginii, traduse la servire
 const PHONE_TEXT = ['Sari peste intro', 'Episodul anterior', 'Înapoi 10 secunde', 'Redă sau pauză', 'Înainte 30 de secunde', 'Episodul următor',
@@ -3288,8 +3290,8 @@ function lanAddress() {
   return localAddressFor(tv ? tv.address : null);
 }
 // după nume (trully.local), nu după IP: routerul poate da calculatorului alt IP
-function phoneUrl() { return `http://${LOCAL_NAME}:${server.port}/r/${phoneToken()}/`; }
-function phoneIpUrl() { return `http://${lanAddress()}:${server.port}/r/${phoneToken()}/`; }
+function phoneUrl() { return `http://${LOCAL_NAME}:${server.phonePort}/r/${phoneToken()}/`; }
+function phoneIpUrl() { return `http://${lanAddress()}:${server.phonePort}/r/${phoneToken()}/`; }
 
 function phoneContinue() {
   const lib = libraryView();
@@ -3337,7 +3339,7 @@ function phoneState() {
   }
   return {
     lang: store.settings.language || 'ro', theme: store.settings.theme || 'classic', version: app.getVersion(), device: device ? device.name : '', deviceId: device ? device.id : null,
-    devices: phoneDevices(), now, continue: phoneContinue(),
+    devices: phoneDevices(), now, continue: phoneContinue(), lan: lanAddress() + ':' + server.phonePort,
   };
 }
 

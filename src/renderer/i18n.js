@@ -256,6 +256,7 @@
     "Din meniul browserului alege „Adaugă pe ecranul de start”.": "From the browser menu choose “Add to Home screen”.",
     "Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.": "Tap the Share button, then “Add to Home Screen”.",
     "Telecomanda Trully": "Trully remote",
+    "telecomanda de pe telefon: portul {}": "phone remote: port {}",
     "telefon conectat: {}": "phone connected: {}",
     "Telefonul s-a conectat. Îl poți pune pe ecranul de start ca aplicație.": "The phone is connected. You can add the remote to its home screen as an app.",
     "Întârziere sunet": "Audio delay",

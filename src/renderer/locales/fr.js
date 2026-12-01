@@ -257,6 +257,7 @@
   "Din meniul browserului alege „Adaugă pe ecranul de start”.": "Dans le menu du navigateur, choisis « Ajouter à l'écran d'accueil ».",
   "Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.": "Touche le bouton Partager, puis « Sur l'écran d'accueil ».",
   "Telecomanda Trully": "Télécommande Trully",
+  "telecomanda de pe telefon: portul {}": "télécommande du téléphone : port {}",
   "telefon conectat: {}": "téléphone connecté : {}",
   "Telefonul s-a conectat. Îl poți pune pe ecranul de start ca aplicație.": "Le téléphone est connecté. Tu peux ajouter la télécommande à son écran d'accueil, comme une application.",
   "Întârziere sunet": "Décalage du son",

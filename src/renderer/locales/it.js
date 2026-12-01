@@ -257,6 +257,7 @@
   "Din meniul browserului alege „Adaugă pe ecranul de start”.": "Dal menu del browser scegli «Aggiungi a schermata Home».",
   "Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.": "Tocca il pulsante Condividi, poi «Aggiungi alla schermata Home».",
   "Telecomanda Trully": "Telecomando Trully",
+  "telecomanda de pe telefon: portul {}": "telecomando del telefono: porta {}",
   "telefon conectat: {}": "telefono collegato: {}",
   "Telefonul s-a conectat. Îl poți pune pe ecranul de start ca aplicație.": "Il telefono è collegato. Puoi aggiungere il telecomando alla sua schermata Home, come un'app.",
   "Întârziere sunet": "Ritardo audio",

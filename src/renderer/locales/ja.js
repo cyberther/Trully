@@ -257,6 +257,7 @@
   "Din meniul browserului alege „Adaugă pe ecranul de start”.": "ブラウザーのメニューで「ホーム画面に追加」を選んでください。",
   "Apasă pe butonul Partajează, apoi „Adaugă pe ecranul principal”.": "共有ボタンをタップし、「ホーム画面に追加」を選んでください。",
   "Telecomanda Trully": "Trully リモコン",
+  "telecomanda de pe telefon: portul {}": "スマートフォンのリモコン: ポート {}",
   "telefon conectat: {}": "スマートフォンが接続しました: {}",
   "Telefonul s-a conectat. Îl poți pune pe ecranul de start ca aplicație.": "スマートフォンが接続されました。リモコンをアプリのようにホーム画面に追加できます。",
   "Întârziere sunet": "音声の遅延",

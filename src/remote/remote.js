@@ -1,12 +1,13 @@
-// Telecomanda pe telefon: citește starea de la Trully o dată pe secundă și trimite comenzi.
-// Adresa paginii conține codul secret; cererile merg relativ la ea.
+// Telecomanda pe telefon: primește starea de la Trully pe o conexiune deschisă (o dată la schimbare) și trimite comenzi.
+// Adresa paginii conține codul secret; cererile merg relativ la ea. Dacă Trully nu mai răspunde la adresa asta
+// (calculatorul a primit alt IP), telecomanda îl caută în rețea pe aceeași cale secretă și continuă de acolo.
 (() => {
   const $ = (id) => document.getElementById(id);
-  const base = location.pathname.replace(/\/$/, '');
+  const path = location.pathname.replace(/\/$/, '');
+  let base = path; // cu altă adresă: 'http://IP:port' + path
   let st = null;
   let seeking = false;
   let artKey = '';
-  let busy = false;
   // cât degetul e pe ecran nu refacem listele: altfel butonul atins dispare înainte de click
   let touching = false;
   let touchTimer = null;
@@ -25,20 +26,19 @@
   };
   const paint = (r) => r.style.setProperty('--pct', ((r.value / (r.max || 1)) * 100) + '%');
 
+  // Fiecare apăsare pleacă imediat (nu mai așteaptă după cea dinainte); vibrația confirmă atingerea pe loc.
   async function cmd(action, value) {
-    if (busy && action !== 'seek') return;
-    busy = true;
+    if (navigator.vibrate) navigator.vibrate(12);
     try {
       const r = await fetch(base + '/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, value }) });
       if (r.ok) render(await r.json());
-    } catch (_) { /* reîncercăm la următoarea citire */ }
-    finally { busy = false; }
-    if (navigator.vibrate) navigator.vibrate(12);
+    } catch (_) { /* conexiunea se reface singură */ }
   }
 
   function render(s) {
     st = s;
     $('err').hidden = true;
+    if (s.lan) remember(s.lan);
     document.documentElement.lang = s.lang || 'ro';
     if (s.theme && s.theme !== 'classic') document.documentElement.dataset.theme = s.theme;
     else delete document.documentElement.dataset.theme;
@@ -143,6 +143,63 @@
   }
   $('device').onclick = () => showDevices($('devPanel').hidden);
 
+  // ---------- legătura cu Trully ----------
+  // adresele unde a fost găsit (IP:port), cele mai noi întâi
+  const known = () => { try { return JSON.parse(localStorage.getItem('trully-hosts') || '[]'); } catch (_) { return []; } };
+  function remember(host) {
+    const list = known();
+    if (list[0] === host) return;
+    try { localStorage.setItem('trully-hosts', JSON.stringify([host, ...list.filter((h) => h !== host)].slice(0, 6))); } catch (_) {}
+  }
+  const originOf = (host) => 'http://' + host;
+  async function answers(origin) {
+    try {
+      const r = await fetch((origin === location.origin ? '' : origin) + path + '/state', { cache: 'no-store', signal: AbortSignal.timeout(1500) });
+      return r.ok;
+    } catch (_) { return false; }
+  }
+  // Unde e Trully acum: adresa paginii, adresele știute, trully.local, apoi toată rețeaua (același port, aceeași cale).
+  let searching = null;
+  function findTrully() {
+    if (searching) return searching;
+    searching = (async () => {
+      const hosts = known();
+      const port = (hosts[0] || '').split(':')[1] || location.port || '47821';
+      const first = [location.origin, ...hosts.map(originOf), 'http://trully.local:' + port];
+      for (const o of [...new Set(first)]) if (await answers(o)) return o;
+      const ip = (hosts[0] || location.hostname).split(':')[0];
+      const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec(ip);
+      if (!m) return null;
+      const all = Array.from({ length: 254 }, (_, i) => `http://${m[1]}.${i + 1}:${port}`);
+      let found = null;
+      let next = 0;
+      const worker = async () => { while (!found && next < all.length) { const o = all[next++]; if (await answers(o)) found = found || o; } };
+      await Promise.all(Array.from({ length: 24 }, worker));
+      return found;
+    })().finally(() => { searching = null; });
+    return searching;
+  }
+
+  let es = null;
+  let failures = 0;
+  async function connect() {
+    if (es) { es.close(); es = null; }
+    if (!window.EventSource) return poll();
+    es = new EventSource(base + '/events');
+    es.onmessage = (e) => { failures = 0; try { render(JSON.parse(e.data)); } catch (_) {} };
+    es.onerror = async () => {
+      es.close(); es = null;
+      failures++;
+      if (failures >= 2) $('err').hidden = false;
+      // după a doua încercare eșuată, poate s-a schimbat adresa: o căutăm
+      if (failures >= 2) {
+        const o = await findTrully();
+        if (o) base = (o === location.origin ? '' : o) + path;
+      }
+      setTimeout(connect, Math.min(5000, 400 * failures));
+    };
+  }
+  // telefoanele vechi, fără EventSource: o întrebare pe secundă, ca înainte
   async function poll() {
     try {
       const r = await fetch(base + '/state', { cache: 'no-store' });
@@ -150,9 +207,14 @@
       render(await r.json());
     } catch (_) {
       $('err').hidden = false;
+      const o = await findTrully();
+      if (o) base = (o === location.origin ? '' : o) + path;
     }
     setTimeout(poll, document.hidden ? 5000 : 1000);
   }
+  // ecranul telefonului s-a aprins din nou: legătura poate fi moartă, o refacem imediat
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !es && window.EventSource) connect(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
   document.querySelectorAll('[data-cmd]').forEach((b) => {
     b.onclick = () => {
@@ -435,5 +497,5 @@
     $('install').hidden = true;
     try { localStorage.setItem('trully-install-tip', '1'); } catch (_) {}
   };
-  poll();
+  connect();
 })();

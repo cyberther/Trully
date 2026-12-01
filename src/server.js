@@ -33,11 +33,12 @@ class MediaServer {
 
   // Port fix (preferred), ca linkul telecomenzii de pe telefon să rămână valabil; dacă e ocupat, oricare.
   start(preferred = 0) {
-    this.server = http.createServer((req, res) => this.handle(req, res).catch((e) => {
+    const handler = (req, res) => this.handle(req, res).catch((e) => {
       this.log('eroare server: ' + e.message);
       if (!res.headersSent) res.writeHead(500, CORS);
       res.end();
-    }));
+    });
+    this.server = http.createServer(handler);
     const listen = (port) => new Promise((resolve, reject) => {
       const onError = (e) => { this.server.off('listening', onOk); reject(e); };
       const onOk = () => { this.server.off('error', onError); resolve(); };
@@ -47,8 +48,29 @@ class MediaServer {
     });
     return listen(preferred).catch(() => listen(0)).then(() => {
       this.port = this.server.address().port;
+      // portul la care îl găsește telecomanda de pe telefon (cel fix, salvat în linkul de pe telefon)
+      this.phonePort = this.port;
+      if (preferred && this.port !== preferred) this.claimLater(handler, preferred);
       return this.port;
     });
+  }
+
+  // Portul fix e ocupat la pornire (Trully vechi încă se închide după o actualizare, de exemplu): pornim pe
+  // altul, ca aplicația să nu aștepte, și preluăm portul fix imediat ce se eliberează (până la 2 minute).
+  // Așa linkul telecomenzii salvat pe telefon merge mai departe.
+  claimLater(handler, port) {
+    this.log(`portul ${port} e ocupat: îl preiau pentru telecomandă când se eliberează`);
+    let tries = 0;
+    const attempt = () => {
+      const extra = http.createServer(handler);
+      extra.once('error', () => {
+        extra.close();
+        if (++tries < 120) this.claimTimer = setTimeout(attempt, 1000);
+        else this.log(`portul ${port} a rămas ocupat: telecomanda de pe telefon are nevoie de linkul nou`);
+      });
+      extra.listen(port, '0.0.0.0', () => { this.extra = extra; this.phonePort = port; this.log(`portul ${port} e liber acum: telecomanda îl folosește`); });
+    };
+    attempt();
   }
 
   // ---------- Telecomanda de pe telefon (/r/<cod secret>/...) ----------
@@ -58,14 +80,44 @@ class MediaServer {
     const got = Buffer.from(token);
     const headers = {
       'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' http:; connect-src 'self' http:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     };
+    // Telecomanda deschisă de la adresa veche cere datele de la adresa nouă: permitem cererile din altă origine.
+    // Ce le apără e calea secretă (codul), verificată mai jos, nu originea.
+    const cors = { 'Access-Control-Allow-Origin': '*' };
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) { res.writeHead(404, headers); return res.end(); }
     // fără „/” la final, adresele relative (stil, script, manifest) n-ar merge
     if (rest === '') { res.writeHead(301, { ...headers, Location: `/r/${token}/` }); return res.end(); }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { ...headers, ...cors, 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Private-Network': 'true', 'Access-Control-Max-Age': '600' });
+      return res.end();
+    }
+    // Starea, trimisă de îndată ce se schimbă, pe o singură conexiune deschisă (în loc de o întrebare pe secundă).
+    if (rest === '/events' && req.method === 'GET') {
+      if (this.remote.seen) this.remote.seen(req.socket.remoteAddress);
+      res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive' });
+      req.socket.setTimeout(0);
+      req.socket.setNoDelay(true);
+      let last = '';
+      let busy = false;
+      const tick = async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          const s = JSON.stringify(await this.remote.state());
+          if (s !== last) { last = s; res.write('data: ' + s + '\n\n'); }
+        } catch (_) {} finally { busy = false; }
+      };
+      await tick();
+      const iv = setInterval(tick, 400);
+      const hb = setInterval(() => res.write(': \n\n'), 15000);
+      req.on('close', () => { clearInterval(iv); clearInterval(hb); });
+      return;
+    }
     if (rest === '/state' && req.method === 'GET') {
       if (this.remote.seen) this.remote.seen(req.socket.remoteAddress);
-      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(await this.remote.state()));
     }
     if (rest === '/cmd' && req.method === 'POST') {
@@ -74,28 +126,28 @@ class MediaServer {
       let data;
       try { data = JSON.parse(body); } catch (_) { res.writeHead(400, headers); return res.end(); }
       const out = await this.remote.command(data);
-      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(out));
     }
     if (rest === '/torrents' && req.method === 'GET' && this.remote.torrents) {
-      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(await this.remote.torrents()));
     }
     if (rest === '/library' && req.method === 'GET' && this.remote.library) {
-      res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(await this.remote.library()));
     }
     const img = rest.match(/^\/img-([0-9a-f]{16})\.jpg$/);
     if (img && req.method === 'GET' && this.remote.image) {
       const jpg = await this.remote.image(img[1]).catch(() => null);
       if (!jpg) { res.writeHead(404, headers); return res.end(); }
-      res.writeHead(200, { ...headers, 'Cache-Control': 'private, max-age=86400', 'Content-Type': 'image/jpeg', 'Content-Length': jpg.length });
+      res.writeHead(200, { ...headers, ...cors, 'Cache-Control': 'private, max-age=86400', 'Content-Type': 'image/jpeg', 'Content-Length': jpg.length });
       return res.end(jpg);
     }
     if (rest === '/art' && req.method === 'GET') {
       const jpg = await this.remote.art().catch(() => null);
       if (!jpg) { res.writeHead(204, headers); return res.end(); }
-      res.writeHead(200, { ...headers, 'Content-Type': 'image/jpeg', 'Content-Length': jpg.length });
+      res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'image/jpeg', 'Content-Length': jpg.length });
       return res.end(jpg);
     }
     const page = req.method === 'GET' && this.remote.page(rest === '' || rest === '/' ? 'index.html' : rest.slice(1));
@@ -204,7 +256,7 @@ class MediaServer {
     res.on('close', () => stream.destroy());
   }
 
-  stop() { try { this.server.close(); } catch (_) {} }
+  stop() { clearTimeout(this.claimTimer); try { this.server.close(); } catch (_) {} try { if (this.extra) this.extra.close(); } catch (_) {} }
 }
 
 // Alege adresa IP a PC-ului din aceeași subrețea cu televizorul.
