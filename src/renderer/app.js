@@ -193,7 +193,7 @@ function renderDevices() {
     const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? (dev.needsMpv ? tr("Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)") : tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)")) : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
           : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? sleepingLine(dev) : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     // un dispozitiv care redă simultan arată starea lui în loc de model
-    const canMirror = !dev.local && !dev.native && !dev.sleeping && !dev.otherNetwork && !!d && dev.id !== d.id && dev.castId !== d.id && d.castId !== dev.id;
+    const canMirror = !dev.local && !dev.native && !dev.otherNetwork && !!d && dev.id !== d.id && dev.castId !== d.id && d.castId !== dev.id;
     const mirrorOn = canMirror && (state.settings.mirrorDevices || []).includes(dev.id);
     const ml = mirrorOn ? mirrorLine(dev) : null;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere && !ml ? ' d-move' : '') + (ml ? ' ' + ml.cls : ''), ml ? ml.text : moveHere ? tr("Mută filmul aici") : model));
@@ -1762,19 +1762,76 @@ function pvReset() {
   if (pvHls) { pvHls.destroy(); pvHls = null; }
   pv.pause();
   pv.removeAttribute('src');
-  pv.querySelectorAll('track').forEach((t) => t.remove());
+  pv.querySelectorAll('track').forEach((t) => { try { t.track.mode = 'disabled'; } catch (_) { /* oricum se scoate */ } t.remove(); });
+  pvCueList = [];
+  pvCueKey = null;
+  pvCues.replaceChildren();
   pv.load();
 }
+
+// Subtitrările: playerul doar încarcă replicile (mod „hidden”), iar Trully le desenează după timpul filmului. Randarea
+// nativă lăsa uneori replica veche pe ecran peste cea nouă (mai ales între replici apropiate, după derulări sau oprirea
+// transcodării din mers); așa, ce se vede e mereu ce e activ acum.
+const pvCues = $('pvCues');
+let pvCueList = [];
+let pvCueKey = null;
+let pvCueRaf = 0;
+function pvCollect() {
+  pvCueList = [];
+  for (const el of pv.querySelectorAll('track')) {
+    const t = el.track;
+    if (t && t.mode !== 'disabled' && t.cues) pvCueList.push(...t.cues);
+  }
+  pvCueList.sort((a, b) => a.startTime - b.startTime);
+  pvCueKey = null;
+  pvDrawCues();
+  pvCueLoop();
+}
+function pvDrawCues() {
+  const t = pv.currentTime || 0;
+  const active = [];
+  for (const c of pvCueList) {
+    if (c.startTime > t) break;
+    if (c.endTime > t) active.push(c);
+  }
+  const key = active.map((c) => c.startTime + '|' + c.text).join('\u0001');
+  if (key === pvCueKey) return;
+  pvCueKey = key;
+  pvCues.replaceChildren(...active.map((c) => { const d = document.createElement('div'); d.className = 'pv-cue'; d.appendChild(c.getCueAsHTML()); return d; }));
+  // înălțimea cerută în fișier (setarea „subtitrarea mai sus”): marginea de jos a replicii stă la X% din înălțime
+  const first = active[0];
+  pvCues.style.bottom = first && typeof first.line === 'number' && first.snapToLines === false ? Math.max(0, 100 - first.line) + '%' : '';
+}
+function pvCueLoop() {
+  if (pvCueRaf || !pvCueList.length) return;
+  const step = () => {
+    pvCueRaf = 0;
+    pvDrawCues();
+    if (pvCueList.length && !pv.paused && !pv.ended) pvCueRaf = requestAnimationFrame(step);
+  };
+  pvCueRaf = requestAnimationFrame(step);
+}
+for (const ev of ['play', 'playing']) pv.addEventListener(ev, pvCueLoop);
+for (const ev of ['pause', 'seeking', 'seeked', 'timeupdate', 'loadedmetadata']) pv.addEventListener(ev, pvDrawCues);
+function pvCueSize() {
+  const scale = parseFloat(pv.style.getPropertyValue('--cue-scale')) || 1;
+  pvCues.style.fontSize = Math.max(14, pv.clientHeight * 0.0575 * scale) + 'px'; // ca „::cue”: 5% din înălțime × 1,15
+}
+if (window.ResizeObserver) new ResizeObserver(pvCueSize).observe(pv);
+
 function pvTracks(ids) {
-  [...pv.textTracks].forEach((t, i) => {
-    const el = pv.querySelectorAll('track')[i];
-    t.mode = el && ids.includes(+el.dataset.id) ? 'showing' : 'disabled';
-  });
+  for (const el of pv.querySelectorAll('track')) {
+    if (el.track) el.track.mode = ids.includes(+el.dataset.id) ? 'hidden' : 'disabled';
+  }
+  pvCollect();
 }
 function pvStyle(style) {
   if (!style) return;
   pv.style.setProperty('--cue-scale', style.fontScale || 1);
-  pv.classList.toggle('cue-bg', /^#000000(?!00)/i.test(style.backgroundColor || '') && !/00$/i.test(style.backgroundColor || ''));
+  const bg = /^#000000(?!00)/i.test(style.backgroundColor || '') && !/00$/i.test(style.backgroundColor || '');
+  pv.classList.toggle('cue-bg', bg);
+  pvCues.classList.toggle('cue-bg', bg);
+  pvCueSize();
 }
 // Ecranul complet e al ferestrei: bara de redare apare peste film când miști mouse-ul.
 const exitFullscreen = () => api.invoke('window:fullscreen', false).catch(() => {});
@@ -1811,6 +1868,7 @@ api.on('local:load', ({ seq, media, opts }) => {
     el.srclang = t.language || 'und';
     el.src = t.trackContentId;
     el.dataset.id = t.trackId;
+    el.addEventListener('load', () => pvCollect());
     pv.appendChild(el);
   }
   pvStyle(media.textTrackStyle);

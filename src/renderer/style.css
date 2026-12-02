@@ -189,6 +189,12 @@ body.in-player #views { padding: 0; overflow: hidden; }
 .pv-stage video { width: 100%; height: 100%; object-fit: contain; background: #000; cursor: pointer; }
 .pv-stage video::cue { font-family: var(--font); font-size: calc(var(--cue-scale, 1) * 1.15em); color: #fff; background: transparent; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
 .pv-stage video.cue-bg::cue { background: rgb(0 0 0 / .66); text-shadow: none; }
+/* Subtitrările le desenează Trully (după timpul filmului), nu playerul: replica veche nu mai rămâne pe ecran peste cea nouă */
+.pv-cues { position: absolute; left: 6%; right: 6%; bottom: 6%; display: flex; flex-direction: column; align-items: center; gap: .08em; pointer-events: none;
+  text-align: center; color: #fff; font-family: var(--font); line-height: 1.25; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
+.pv-cues:empty { display: none; }
+.pv-cue { white-space: pre-wrap; max-width: 100%; }
+.pv-cues.cue-bg .pv-cue { background: rgb(0 0 0 / .66); padding: 0 .3em; text-shadow: none; }
 .pv-top { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 14px 16px; background: linear-gradient(rgb(0 0 0 / .65), transparent); opacity: 0; transition: opacity .25s var(--ease); }
 .pv-stage:hover .pv-top, .pv-stage:focus-within .pv-top { opacity: 1; }
 .pv-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
