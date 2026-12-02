@@ -9,6 +9,7 @@ const DEFAULTS = {
   subSize: 1.0,
   subBackground: false,
   lastDevice: null,
+  mirrorDevices: [],     // dispozitivele pe care se redă simultan același film, pe lângă cel ales (id-uri)
   volumeStep: 0.05,
   copyVideo: true,       // copiază video H.264 în loc să-l re-encodeze
   hwDecode: true,        // la conversie, decodează filmul pe placa video (dacă testul de la pornire merge)

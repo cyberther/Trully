@@ -1,6 +1,6 @@
 // Doar pentru dezvoltare (TRULLY_SELFTEST=<json>, aplicație nepachetată): rulează un scenariu
 // pe un televizor real, prin aceleași funcții ca interfața, și scrie ce se întâmplă.
-// cfg: { device, files: [...], scenario: 'basic' | 'surround', watch }
+// cfg: { device, files: [...], scenario: 'basic' | 'surround' | 'mirror' | ..., watch, addByIp: [adrese], mirrors: [nume] }
 module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMain, app }) {
   const cfg = JSON.parse(process.env.TRULLY_SELFTEST);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -131,7 +131,35 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     out('descărcare:', list.map((x) => `${x.name} ${(x.progress * 100).toFixed(1)}% ${(x.down / 1e6).toFixed(1)} MB/s ${x.peers} surse`).join('; '));
   }
 
+  // Redare simultană: dispozitivul cfg.device e principalul, cfg.mirrors primesc același film. Urmărește stările, pauza,
+  // reluarea, derularea, „Sincronizează acum” și scoaterea unui dispozitiv.
+  async function mirror() {
+    const view = async () => (await invoke('init')).mirrors.map((m) => `${m.name}: ${m.state}${m.drift != null ? ' decalaj ' + m.drift + ' s' : ''}${m.error ? ' EROARE ' + m.error : ''}`).join(' | ');
+    const pos = async () => { const st = await status().catch(() => null); return st ? `${st.playerState} ${(st.currentTime || 0).toFixed(1)}` : '-'; };
+    const ids = (cfg.mirrors || []).map((n) => {
+      const d = discovery.list().find((x) => x.name === n);
+      if (!d) throw new Error('dispozitivul însoțitor lipsește: ' + n);
+      return d.id;
+    });
+    const toggleAll = async () => { for (const id of ids) await invoke('mirror:toggle', { deviceId: id, on: true }); };
+    const dev = discovery.list().find((x) => x.name === cfg.device);
+    // cfg.late: dispozitivul însoțitor se bifează abia când filmul rulează deja
+    if (!cfg.late) await toggleAll();
+    await play({ index: 0, deviceId: dev.id, startAt: cfg.startAt || 0 });
+    out('principal pornit:', await pos(), '| simultan:', await view());
+    const watch = async (label, n) => { for (let i = 0; i < n; i++) { await sleep(3000); out(label, '| principal', await pos(), '|', await view()); } };
+    if (cfg.late) { await sleep(8000); out('>> bifez dispozitivul însoțitor cât rulează filmul'); await toggleAll(); }
+    await watch('rulează', 6);
+    out('>> pauză'); await invoke('control', { action: 'pause' }); await watch('pauză', 2);
+    out('>> reluare'); await invoke('control', { action: 'play' }); await watch('reluat', 3);
+    out('>> derulare la 120 s'); await invoke('control', { action: 'seek', value: 120 }); await watch('după derulare', 5);
+    out('>> Sincronizează acum'); await invoke('mirror:sync'); await watch('după sincronizare', 3);
+    if (cfg.files && cfg.files.length > 1) { out('>> următorul film'); await invoke('control', { action: 'next' }); await watch('film nou', 5); }
+    if (ids.length) { out('>> scot primul dispozitiv însoțitor'); await invoke('mirror:toggle', { deviceId: ids[0], on: false }); await watch('după scoatere', 2); }
+  }
+
   (async () => {
+    for (const ip of cfg.addByIp || []) await invoke('devices:add', ip).then((id) => out('adăugat', ip, id), (e) => out('nu pot adăuga', ip, e.message));
     let dev;
     for (let i = 0; i < 40 && !(dev = discovery.list().find((d) => d.name === cfg.device)); i++) await sleep(250);
     if (!dev) throw new Error('televizorul nu a fost găsit');
@@ -139,7 +167,7 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     if (cfg.settings) await invoke('settings:set', cfg.settings);
     if (cfg.files) addToQueue(cfg.files);
     try {
-      await ({ surround, library: libraryFlow, switching, torrent }[cfg.scenario] || basic)(dev);
+      await ({ surround, library: libraryFlow, switching, torrent, mirror }[cfg.scenario] || basic)(dev);
     } finally {
       // setările utilizatorului rămân cum erau
       if (cfg.settings) await invoke('settings:set', Object.fromEntries(Object.keys(cfg.settings).map((k) => [k, before[k]])));

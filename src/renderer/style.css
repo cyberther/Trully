@@ -153,6 +153,18 @@ body.platform-darwin .titlebar { padding: 0 18px 0 86px; } /* Mac: semafoarele f
 .device-list li button.d-forget:hover { color: var(--text); background: var(--surface-2); }
 .device-list li button.d-forget .ic { width: 16px; height: 16px; color: inherit; }
 .device-list li.away > button:first-child { opacity: .55; }
+/* Redare simultană: un buton „+” pe fiecare rând; când e pornită, rândul arată starea și decalajul */
+.device-list li.has-mirror { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; gap: 2px; }
+.device-list li.has-mirror.forgettable { grid-template-columns: minmax(0, 1fr) 32px 32px; }
+.device-list li button.d-mirror { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border-radius: 9px; color: var(--text-3); border: 1px solid transparent; }
+.device-list li button.d-mirror:hover { color: var(--text); background: var(--surface-2); }
+.device-list li button.d-mirror.on { color: var(--amber); border-color: var(--amber); }
+.device-list li button.d-mirror .ic { width: 16px; height: 16px; color: inherit; }
+.device-list .d-model.d-mirror-line { color: var(--amber); }
+.device-list .d-model.d-mirror-err { color: var(--red, #e5594f); }
+.mirror-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 4px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-2); }
+.mirror-foot[hidden] { display: none; }
+.mirror-foot span { flex: 1; min-width: 0; }
 .help-link { display: block; width: 100%; margin-top: 8px; padding: 6px 4px; background: none; border: 0; color: var(--text-2); font-size: 12.5px; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
 .help-link:hover { color: var(--text); }
 .ip-form { display: flex; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }

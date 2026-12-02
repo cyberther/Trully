@@ -747,7 +747,30 @@
   "Televizorul știe HDR": "The TV supports HDR",
   "Convertește în SDR": "Convert to SDR",
   "Separat, fără conversie": "Separately, no conversion",
-  "În imagine, pe orice televizor": "In the picture, on any TV"
+  "În imagine, pe orice televizor": "In the picture, on any TV",
+  "Acest dispozitiv nu poate reda simultan.": "This device cannot play at the same time.",
+  "{} a refuzat redarea directă ({}); trec pe conversie": "{} refused direct playback ({}); switching to conversion",
+  "{} a refuzat imaginea copiată ({}); trec pe conversie completă": "{} refused the copied video ({}); switching to full conversion",
+  "{} s-a deconectat; nu mai redă simultan": "{} disconnected; it no longer plays along",
+  "{} s-a deconectat și nu mai redă simultan.": "{} disconnected and no longer plays along.",
+  "redare simultană pe {}": "playing along on {}",
+  "redare simultană pe {}: ": "playing along on {}: ",
+  "Nu pot reda simultan pe {}: {}": "Can’t play along on {}: {}",
+  "redare simultană: ": "playing along: ",
+  "Televizorul a oprit redarea.": "The TV stopped playback.",
+  "Simultan · pornește odată cu filmul": "Together · starts with the movie",
+  "Simultan · nu merge: {}": "Together · not working: {}",
+  "Simultan · pornește…": "Together · starting…",
+  "Simultan · pe pauză": "Together · paused",
+  "Simultan · pornit": "Together · playing",
+  "Simultan · sincronizat": "Together · in sync",
+  "Simultan · decalaj {} s": "Together · {} s off",
+  "Nu mai reda și pe {}": "Stop playing on {} too",
+  "Redă același film și pe {}": "Play the same movie on {} too",
+  "Pe {} se va reda și filmul pe care îl pornești acum.": "The movie you start now will also play on {}.",
+  "Am adus dispozitivele la același punct.": "Brought the devices to the same point.",
+  "Filmul rulează simultan pe mai multe dispozitive. Pauza și derularea merg la toate; volumul rămâne al fiecăruia.": "The movie is playing on several devices at once. Pause and seeking go to all of them; volume stays separate.",
+  "Sincronizează acum": "Sync now"
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };

@@ -15,6 +15,7 @@ Filmele și serialele de pe PC, pe televizor prin Chromecast / Google TV sau dir
 ### Unde rulează
 - Găsește singur Chromecast-urile și televizoarele Google TV din rețea (mDNS); dacă unul nu apare, îl adaugi după IP.
 - „Acest calculator”: același film rulează și pe PC, în fereastra aplicației. Îl poți muta între PC și televizor din același punct.
+- **Același film pe mai multe dispozitive deodată** (două televizoare sau mai multe): în lista „Trimite pe” apeși „+” lângă fiecare dispozitiv care să redea și el. Cel ales sus rămâne principalul și comandă: pauza, reluarea și derularea (și de pe telefon) merg la toate, volumul rămâne al fiecăruia. Fiecare televizor primește fluxul lui (direct, copiat sau convertit, după ce știe), pornit din același punct, iar Trully le compară din când în când și îl derulează pe cel rămas în urmă sau care a luat-o înainte. Dispozitivele bifate rămân bifate: următorul episod pornește pe toate. Subtitrarea și sunetul de pe principal le primesc și celelalte la pornire. „Sincronizează acum” aduce totul la același punct.
 
 ### Imagine și sunet
 - Redă direct MP4/MKV cu H.264 sau HEVC, inclusiv 4K și HDR (HDR10, HLG). Pe televizoarele fără HDR, imaginea se convertește în SDR cu tone mapping.
@@ -68,6 +69,7 @@ La prima redare, Windows Firewall întreabă dacă Trully poate folosi rețeaua.
 - `src/discovery.js`: găsirea televizoarelor (mDNS)
 - `src/cast.js`: controlul televizorului (protocolul Cast)
 - `src/local-session.js`: redarea pe acest calculator
+- `src/mirror.js`: redarea simultană pe mai multe dispozitive: când se derulează un dispozitiv însoțitor (funcție pură, testată)
 - `src/server.js`: serverul HTTP local din care citesc televizorul și telefonul
 - `src/media.js`: analiză FFprobe, decizia direct / copiere / transcodare, sesiuni HLS, subtitrări, miniaturi
 - `src/library.js`: biblioteca, serialele și episoadele
