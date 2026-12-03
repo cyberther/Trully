@@ -147,16 +147,17 @@ body.platform-darwin .titlebar { padding: 0 18px 0 86px; } /* Mac: semafoarele f
 .device-list .ic { color: var(--text-2); }
 .device-list [aria-selected="true"] .check { color: var(--amber); }
 .device-list .none { color: var(--text-2); padding: 10px 8px; font-size: 13px; }
-.device-list li.forgettable { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; }
-.device-list li button.d-forget { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border-radius: 9px; color: var(--text-3); opacity: 0; transition: opacity .15s; }
+/* Toate rândurile au aceleași trei coloane: dispozitivul, „x” (scoate din listă) și „+” (redare simultană). Un rând fără
+   unul dintre butoane îi păstrează locul, ca semnele și butoanele să stea aliniate. */
+.device-list li { display: grid; grid-template-columns: minmax(0, 1fr) 32px 32px; align-items: center; gap: 2px; }
+.device-list li.none { display: block; }
+.device-list li button.d-forget { grid-column: 2; grid-row: 1; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border-radius: 9px; color: var(--text-3); opacity: 0; transition: opacity .15s; }
 .device-list li:hover button.d-forget, .device-list li button.d-forget:focus-visible { opacity: 1; }
 .device-list li button.d-forget:hover { color: var(--text); background: var(--surface-2); }
 .device-list li button.d-forget .ic { width: 16px; height: 16px; color: inherit; }
 .device-list li.away > button:first-child { opacity: .55; }
 /* Redare simultană: un buton „+” pe fiecare rând; când e pornită, rândul arată starea și decalajul */
-.device-list li.has-mirror { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; gap: 2px; }
-.device-list li.has-mirror.forgettable { grid-template-columns: minmax(0, 1fr) 32px 32px; }
-.device-list li button.d-mirror { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border-radius: 9px; color: var(--text-3); border: 1px solid transparent; }
+.device-list li button.d-mirror { grid-column: 3; grid-row: 1; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border-radius: 9px; color: var(--text-3); border: 1px solid transparent; }
 .device-list li button.d-mirror:hover { color: var(--text); background: var(--surface-2); }
 .device-list li button.d-mirror.on { color: var(--amber); border-color: var(--amber); }
 .device-list li button.d-mirror .ic { width: 16px; height: 16px; color: inherit; }

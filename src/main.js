@@ -1075,7 +1075,14 @@ function deviceList() {
   // adăugate după IP: se pot „uita” din listă
   const manual = new Set(manualDevices().map((m) => m.address));
   return all.filter((d) => !hidden.has(d.id))
-    .map((d) => (!d.forgettable && (d.model === 'manual' || (d.dlna && manual.has(d.address))) ? { ...d, forgettable: true } : d));
+    .map((d) => (!d.forgettable && (d.model === 'manual' || (d.dlna && manual.has(d.address))) ? { ...d, forgettable: true } : d))
+    .sort(deviceOrder);
+}
+// Ordine stabilă în listă: întâi calculatorul, apoi dispozitivele din rețea după nume. Un televizor care adoarme sau se
+// trezește (ori care răspunde mai târziu la căutare) rămâne pe același loc.
+function deviceOrder(a, b) {
+  const rank = (d) => (d.local ? 0 : d.native ? 1 : 2);
+  return rank(a) - rank(b) || String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base', numeric: true }) || String(a.id).localeCompare(String(b.id));
 }
 // Chromecast-ul de la aceeași adresă cu aplicația Trully (același televizor)
 function castTwin(d) {
