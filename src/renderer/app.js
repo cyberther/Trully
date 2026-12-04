@@ -155,24 +155,11 @@ function sleepingLine(dev) {
   if (dev.otherNetwork) return tr("Aplicația Trully · ținut minte din altă rețea, nu e aici");
   return dev.lastSeen ? tr("Aplicația Trully · văzut {} · o pornesc când trimiți un film", ago(dev.lastSeen)) : tr("Aplicația Trully · o pornesc când trimiți un film");
 }
-// Redare simultană: ce se vede în dreptul unui dispozitiv bifat
-function mirrorLine(dev) {
-  const m = (state.mirrors || []).find((x) => x.id === dev.id);
-  if (!m || m.state === 'IDLE') return { text: tr("Simultan · pornește odată cu filmul"), cls: 'd-mirror-line' };
-  if (m.error || m.state === 'ERROR') return { text: tr("Simultan · nu merge: {}", m.error || ''), cls: 'd-mirror-err' };
-  if (m.state === 'LOADING' || m.state === 'BUFFERING') return { text: tr("Simultan · pornește…"), cls: 'd-mirror-line' };
-  if (m.state === 'PAUSED') return { text: tr("Simultan · pe pauză"), cls: 'd-mirror-line' };
-  if (m.drift == null) return { text: tr("Simultan · pornit"), cls: 'd-mirror-line' };
-  const d = Math.abs(m.drift);
-  return { text: d < 0.6 ? tr("Simultan · sincronizat") : tr("Simultan · decalaj {} s", d.toFixed(1)), cls: 'd-mirror-line' };
-}
-const mirrorList = () => (state.settings.mirrorDevices || []).filter((id) => state.devices.some((x) => x.id === id));
 const currentDevice = () => state.devices.find((d) => d.id === state.settings.lastDevice || (d.castId && d.castId === state.settings.lastDevice)) || state.devices[0] || null;
 function renderDevices() {
   const d = currentDevice();
   if (state.remotePaired) renderRemote();
-  const extra = d ? mirrorList().filter((id) => id !== d.id && id !== d.castId && !state.devices.some((x) => x.id === d.id && x.castId === id)).length : 0;
-  $('deviceName').textContent = d ? d.name + (extra ? ' +' + extra : '') : tr("Caut televizoare…");
+  $('deviceName').textContent = d ? d.name : tr("Caut televizoare…");
   $('deviceBtn').querySelector('svg:not(.sm) use').setAttribute('href', d && (d.local || d.native) ? '#i-pc' : '#i-tv');
   const live = !!state.np && ['PLAYING', 'BUFFERING'].includes(state.status.state);
   $('deviceDot').className = 'dot' + (live ? ' live' : d ? ' ready' : '');
@@ -192,11 +179,7 @@ function renderDevices() {
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
     const model = dev.missing ? tr("Nu răspunde acum. Verifică să fie pornit.") : dev.local ? tr("Redă în fereastra Trully") : dev.native ? (dev.needsMpv ? tr("Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)") : tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)")) : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
           : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? sleepingLine(dev) : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
-    // un dispozitiv care redă simultan arată starea lui în loc de model
-    const canMirror = !dev.local && !dev.native && !dev.otherNetwork && !dev.missing && !!d && dev.id !== d.id && dev.castId !== d.id && d.castId !== dev.id;
-    const mirrorOn = canMirror && (state.settings.mirrorDevices || []).includes(dev.id);
-    const ml = mirrorOn ? mirrorLine(dev) : null;
-    t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere && !ml ? ' d-move' : '') + (ml ? ' ' + ml.cls : ''), ml ? ml.text : moveHere ? tr("Mută filmul aici") : model));
+    t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
     b.onclick = async () => {
@@ -212,26 +195,6 @@ function renderDevices() {
       }
     };
     li.appendChild(b);
-    if (canMirror) {
-      const mb = h('button', 'd-mirror' + (mirrorOn ? ' on' : ''));
-      mb.type = 'button';
-      mb.setAttribute('aria-pressed', String(mirrorOn));
-      mb.title = mirrorOn ? tr("Nu mai reda și pe {}", dev.name) : tr("Redă același film și pe {}", dev.name);
-      mb.setAttribute('aria-label', mb.title);
-      mb.appendChild(icon(mirrorOn ? 'check' : 'plus'));
-      mb.onclick = async (ev) => {
-        ev.stopPropagation();
-        try {
-          const r = await api.invoke('mirror:toggle', { deviceId: dev.id, on: !mirrorOn });
-          state.settings.mirrorDevices = r.mirrorDevices;
-          state.mirrors = r.mirrors;
-          renderDevices();
-          if (!mirrorOn && !state.np) toast(tr("Pe {} se va reda și filmul pe care îl pornești acum.", dev.name), 'info', 4000);
-        } catch (e) { toast(cleanErr(e), 'err'); }
-      };
-      li.classList.add('has-mirror');
-      li.appendChild(mb);
-    }
     // ținut minte dintr-o rețea în care nu mai ești: arătat estompat, ca să nu pară găsit acum
     li.classList.toggle('away', !!(dev.otherNetwork || dev.missing));
     if (dev.forgettable) {
@@ -249,16 +212,6 @@ function renderDevices() {
       li.appendChild(f);
     }
     list.appendChild(li);
-  }
-  const foot = $('mirrorFoot');
-  if (foot) foot.hidden = !(state.np && mirrorList().some((id) => !d || id !== d.id));
-  const lead = state.np ? (state.mirrors || []).find((x) => x.follow) : null;
-  $('mirrorTrim').hidden = !lead;
-  if (lead) {
-    $('mirrorTrimText').textContent = tr("Corecție {}: {} s", lead.name, lead.offset.toLocaleString(locale(), { minimumFractionDigits: 1 }));
-    for (const [id, step] of [['mirrorLess', -1], ['mirrorMore', 1]]) {
-      $(id).onclick = async () => { state.mirrors = await api.invoke('mirror:offset', { deviceId: lead.id, step }); renderDevices(); };
-    }
   }
   // pasul de la prima pornire
   const step = $('stepTv');
@@ -2334,11 +2287,6 @@ $('osForm').addEventListener('submit', (e) => { if (e.submitter && e.submitter.v
 
 // ---------- evenimente din aplicație ----------
 api.on('devices', (d) => { state.devices = d; renderDevices(); if (state.view === 'home') renderHero(); });
-api.on('mirrors', (m) => { state.mirrors = m; renderDevices(); });
-$('mirrorSync').onclick = async () => {
-  try { state.mirrors = await api.invoke('mirror:sync'); renderDevices(); toast(tr("Am adus dispozitivele la același punct."), 'info', 2500); }
-  catch (e) { toast(cleanErr(e), 'err'); }
-};
 api.on('library', (l) => { state.library = l; if (state.view === 'torrents') refreshTorrents(); else render(); });
 // „Episodul următor” de la începutul genericului, cu numărătoare (o ține Trully, pentru toate ecranele)
 function renderNextPrompt() {
@@ -2418,7 +2366,7 @@ api.on('queue', () => {});
   setLanguage(init.settings.language);
   localizeMarkup(document);
   Object.assign(state, { devices: init.devices, settings: init.settings, np: init.nowPlaying,
-    library: init.library, dolbyProgress: init.dolbyProgress, remotePaired: init.remotePaired || [], mirrors: init.mirrors || [] });
+    library: init.library, dolbyProgress: init.dolbyProgress, remotePaired: init.remotePaired || [] });
   applyTheme();
   renderRemote();
   if (init.status) state.status = init.status;

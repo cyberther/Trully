@@ -75,7 +75,6 @@ class LocalSession extends EventEmitter {
   play() { this._cmd('play'); return Promise.resolve(); }
   pause() { this._cmd('pause'); return Promise.resolve(); }
   seek(t) { this._cmd('seek', t); return Promise.resolve(); }
-  setRate(rate) { this._cmd('rate', rate); } // doar aici: urmărirea unui televizor în redare simultană
   setTracks(ids, style) { this.activeTrackIds = ids; this._cmd('tracks', { ids, style }); return Promise.resolve(); }
   setVolume(level) { this.volume = { ...this.volume, level: Math.max(0, Math.min(1, level)) }; this._cmd('volume', this.volume); return Promise.resolve(this.volume); }
   setMuted(muted) { this.volume = { ...this.volume, muted }; this._cmd('volume', this.volume); return Promise.resolve(this.volume); }

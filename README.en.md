@@ -15,7 +15,6 @@ Movies and series from your PC, on the TV through Chromecast / Google TV or righ
 ### Where it plays
 - Finds Chromecasts and Google TVs on the network by itself (mDNS); if one doesn't show up, add it by IP.
 - "This computer": the same movie also plays on the PC, in the app window. You can move it between the PC and the TV from the same point.
-- **The same movie on several devices at once** (two TVs or more): in the "Cast to" list, press "+" next to each device that should play it too. The one picked at the top stays the main one and is in charge: pause, resume and seeking (from the phone too) go to all of them, while volume stays separate. Each TV gets its own stream (direct, copied or converted, whatever it supports), started from the same point, and Trully compares them from time to time and seeks the one that fell behind or ran ahead. Ticked devices stay ticked, so the next episode starts on all of them. The subtitle and audio track of the main device are used by the others at start. "Sync now" brings everything to the same point.
 
 ### Picture and sound
 - Plays MP4/MKV with H.264 or HEVC directly, including 4K and HDR (HDR10, HLG). On TVs without HDR, the picture is converted to SDR with tone mapping.

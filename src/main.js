@@ -18,7 +18,6 @@ const { DlnaSession, dlnaCaps, dlnaPrefs } = require('./dlna');
 const castModule = () => require('./cast');
 const tvRemoteModule = () => require('./tvremote');
 const { LocalSession } = require('./local-session');
-const mirrorSync = require('./mirror');
 const { TorrentEngine } = require('./torrents');
 const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
@@ -505,8 +504,6 @@ app.whenReady().then(async () => {
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
   store.onChange = () => invalidateLibraryView();
-  // redarea simultană se alege de fiecare dată: un dispozitiv uitat bifat și-ar trezi televizorul la filmele următoare
-  if (store.settings.mirrorDevices?.length) store.setSettings({ mirrorDevices: [] });
   // limba aleasă în installer: la prima pornire după fiecare instalare (apoi o schimbi din Setări)
   let installedAt = null;
   try { installedAt = app.isPackaged ? fs.statSync(path.join(path.dirname(process.execPath), 'installer-language.txt')).mtimeMs : null; } catch (_) {}
@@ -1116,18 +1113,6 @@ const pairAsked = new Set(); // televizoare cu aplicația neasociată pentru car
 // Aplicația de pe televizor n-a răspuns deloc (cererea a expirat sau n-a ajuns): nu are rost să încercăm alt format.
 const noAnswer = (device, e) => !!(device && device.trullyTv) && (e.name === 'AbortError' || /operation was aborted|fetch failed/i.test(e.message));
 const noAnswerError = (device) => Object.assign(new Error(tr("{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.", device.name)), { noAnswer: true });
-const mirrorRetried = new Map(); // id -> filmul pentru care am reîncercat deja
-// Redarea simultană care a căzut din cauza rețelei mai încearcă o dată, peste 20 de secunde.
-function retryMirror(id, m, e) {
-  const file = cur.info && cur.info.file;
-  if (!file || mirrorRetried.get(id) === file || !(e.noAnswer || /fetch failed|aborted|ECONN|ETIMEDOUT|EHOSTUNREACH/i.test(e.message))) return;
-  mirrorRetried.set(id, file);
-  setTimeout(() => {
-    if (mirrors.get(id) !== m || !cur.info || cur.info.file !== file || !mirrorIds().includes(id)) return;
-    log(tr("redare simultană: mai încerc o dată pe {}", m.name || id));
-    startMirror(id).catch((err) => log(tr("redare simultană: ") + err.message));
-  }, 20000);
-}
 let lastPlayError = null; // eroarea ultimei porniri nereușite (nu și una anulată de utilizator)
 async function pickTarget(deviceId) {
   const d = getDevice(deviceId);
@@ -1252,7 +1237,7 @@ function deviceProfile(id) {
   return { ...store.settings, ...audio, ...media.deviceCaps(d, forced) };
 }
 
-// Deschide o conexiune cu un dispozitiv, fără să atingă redarea curentă (o folosesc și dispozitivele care redau simultan).
+// Deschide o conexiune cu un dispozitiv.
 async function createSession(deviceId) {
   const device = getDevice(deviceId);
   if (!device) throw new Error(tr("Televizorul nu mai e în rețea"));
@@ -1319,311 +1304,11 @@ async function ensureSession(deviceId) {
     log(err ? err.message : tr("deconectat"));
     cur.session = null;
     stopPolling();
-    stopAllMirrors().catch(() => {});
-    send('status', { state: 'DISCONNECTED', message: err && err.message });
   });
   cur.session = s;
   cur.deviceId = deviceId;
   store.setSettings({ lastDevice: deviceId });
   return s;
-}
-
-// ---------- Același film pe mai multe dispozitive ----------
-// Dispozitivul ales sus rămâne cel principal: el comandă. Pe lângă el, fiecare dispozitiv bifat în lista „Trimite pe”
-// primește același film, cu propriul flux (fiecare televizor își primește formatul: direct, copiat sau convertit), pornit
-// din punctul în care e principalul. Pauza, reluarea și derularea merg la toate; volumul rămâne al fiecăruia.
-// Din când în când se compară pozițiile, iar cine a rămas în urmă sau a luat-o înainte e derulat (vezi mirror.js).
-const mirrors = new Map(); // id din setări -> { id, deviceId, name, session, token, state, status, at, drift, lastSeekAt, error }
-const mirrorTickets = new Map(); // id -> număr; o pornire mai nouă îl schimbă, iar cea veche se oprește singură
-let mirrorTimer = null;
-let lastMirrorView = '';
-
-const mirrorIds = () => (Array.isArray(store.settings.mirrorDevices) ? store.settings.mirrorDevices : []);
-function primaryPosition() {
-  const st = cur.status;
-  if (!st) return 0;
-  return mirrorSync.expected({ state: st.playerState, pos: st.currentTime, at: cur.statusAt }, Date.now());
-}
-function mirrorView() {
-  return mirrorIds().filter((id) => id !== cur.deviceId).map((id) => {
-    const m = mirrors.get(id);
-    const d = getDevice(id);
-    return { id, follow: !!m && followed() === m, offset: mirrorTune(id).offset || 0, name: (m && m.name) || (d && d.name) || id, state: m ? m.state : cur.info ? 'LOADING' : 'IDLE', drift: m && m.drift != null ? m.drift : null, error: (m && m.error) || null };
-  });
-}
-function sendMirrors() {
-  const view = mirrorView();
-  const key = JSON.stringify(view);
-  if (key === lastMirrorView) return;
-  lastMirrorView = key;
-  send('mirrors', view);
-}
-// Ce a învățat Trully despre fiecare dispozitiv: cât durează să încarce filmul și cât durează reluarea după o derulare.
-// Se păstrează între porniri, ca data viitoare filmul să pornească aproape de sincron.
-const mirrorTune = (id) => (store.data.mirrorTune && store.data.mirrorTune[id]) || {};
-function saveMirrorTune(id, patch) {
-  store.data.mirrorTune = { ...(store.data.mirrorTune || {}), [id]: { ...mirrorTune(id), ...patch } };
-  store.save();
-}
-const bumpMirror = (id) => { const n = (mirrorTickets.get(id) || 0) + 1; mirrorTickets.set(id, n); return n; };
-
-async function teardownMirror(m) {
-  if (m.session) {
-    try { await m.session.pause(); } catch (_) { /* oricum îl oprim */ }
-    try { await m.session.stop(); } catch (_) { /* era deja oprit */ }
-  }
-  if (m.token) discardStream(m.token);
-}
-async function stopMirror(id) {
-  bumpMirror(id);
-  const m = mirrors.get(id);
-  if (!m) return;
-  mirrors.delete(id);
-  await teardownMirror(m);
-  if (!mirrors.size) stopMirrorLoop();
-  sendMirrors();
-}
-async function stopAllMirrors() {
-  await Promise.all([...mirrors.keys()].map((id) => stopMirror(id)));
-}
-
-// Pornește filmul curent pe un dispozitiv însoțitor, din punctul principalului. Nu atinge redarea principală.
-async function startMirror(id) {
-  const ticket = bumpMirror(id);
-  const old = mirrors.get(id);
-  if (old) { mirrors.delete(id); await teardownMirror(old); }
-  if (!cur.info || cur.index < 0 || !queue[cur.index]) return;
-  const q = queue[cur.index];
-  const tune = mirrorTune(id);
-  const m = { id, state: 'LOADING', drift: null, error: null, lastSeekAt: 0, name: (getDevice(id) || {}).name, lead: Number.isFinite(tune.lead) ? tune.lead : undefined };
-  mirrors.set(id, m);
-  sendMirrors();
-  const stale = () => mirrors.get(id) !== m || mirrorTickets.get(id) !== ticket || !cur.info || cur.info.file !== q.file;
-  let session = null;
-  let token = null;
-  try {
-    const target = await pickTarget(id);
-    const device = getDevice(target);
-    if (!mirrorSync.canMirror(device)) throw new Error(tr("Acest dispozitiv nu poate reda simultan."));
-    if (target === cur.deviceId) { mirrors.delete(id); sendMirrors(); return; } // e chiar dispozitivul principal
-    m.deviceId = target;
-    m.name = device.name;
-    const info = cur.info;
-    const audioIndex = cur.audioIndex;
-    const offset = cur.subOffset || 0;
-    const chosen = (cur.choices || []).find((c) => c.id === cur.subtitle) || null;
-    const tvApp = !!device.trullyTv;
-    const dlnaTarget = !!device.dlna;
-    const tvCaps = tvApp ? await tvAppCaps(device) : null;
-    const settings = deviceSettings(target);
-    const tvVideoOk = !tvApp || media.tvAppVideoOk(info.video, tvCaps);
-    const burn = chosen && chosen.kind === 'image' && !tvApp ? chosen.index : null;
-    let surround = dlnaTarget ? null : tvApp ? (tvVideoOk ? tvAppAudioPlan(info, audioIndex, tvCaps) : null) : media.surroundPlan(info, audioIndex, burn, settings);
-    if (surround && surround.kind === 'prepare') surround = null; // copia cu sunet Dolby se pregătește doar pentru dispozitivul principal
-    const streaming = media.isStreaming(q.file);
-    const indexable = !streaming || /\.(mkv|webm|mka)$/i.test(q.file);
-    ({ s: session } = await createSession(target));
-    if (stale()) throw Object.assign(new Error('stale'), { stale: true });
-
-    let noDirect = false;
-    let noCopy = false;
-    let usedMode = null;
-    for (let attempt = 0; ; attempt++) {
-      const direct = !!surround && !noDirect || (tvApp && !noDirect && tvVideoOk) || (!tvApp && !noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
-      let keyframes = null;
-      if (!direct && !dlnaTarget && !noCopy && indexable && burn == null && media.canCopyVideo(info, settings)) {
-        try {
-          const kf = await Promise.race([media.keyframeIndex(q.file, path.join(app.getPath('userData'), 'keyframes')), new Promise((r) => setTimeout(() => r(LATE), 4000))]);
-          if (kf !== LATE && media.CopyHlsSession.usable(kf, info)) keyframes = kf;
-        } catch (_) { /* fără index: conversie completă */ }
-      }
-      const mode = surround && !noDirect ? 'surround' : direct ? 'direct' : dlnaTarget ? 'ts' : keyframes ? 'copy' : 'hls';
-      const item = { file: q.file, contentType: media.contentTypeFor(q.file), subs: new Map() };
-      token = server.register(item);
-      if (dlnaTarget) item.dlna = true;
-      if (mode === 'ts') {
-        item.ts = new media.TsStream({ burnText: null, info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
-          copyVideo: media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(target) / 1000, hwdec: store.settings.hwDecode === false ? null : undefined });
-      } else if (mode === 'copy') {
-        item.hls = new media.CopyHlsSession({ info, audioIndex, keyframes, dir: path.join(TMP, token), log, audioDelay: audioDelayFor(target) / 1000 });
-      } else if (mode === 'hls') {
-        item.hls = new media.HlsSession({ info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
-          dir: path.join(TMP, token), log, audioDelay: audioDelayFor(target) / 1000, hwdec: store.settings.hwDecode === false ? null : undefined });
-      }
-      // subtitrarea aleasă pe principal (celelalte nu se pregătesc: pe dispozitivul însoțitor nu se schimbă din aplicație)
-      const tracks = [];
-      if (chosen && chosen.cast) {
-        const posInFile = device.trullyTv ? 0 : (store.settings.subPosition || 0);
-        let prepared;
-        item.subs.set(1, () => {
-          prepared ??= (chosen.kind === 'ocr' ? fs.promises.readFile(ocrCachePath(q.file, chosen.index), 'utf8')
-            : media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles')))
-            .then((vtt) => media.shiftVtt(vtt, offset)).catch((e) => { prepared = null; throw e; });
-          return posInFile ? prepared.then((vtt) => media.padVtt(vtt, posInFile)) : prepared;
-        });
-        tracks.push({ trackId: 1, type: 'TEXT', subtype: 'SUBTITLES', name: chosen.label, trackContentId: server.urlFor(device.address, token, 'sub/1.vtt', device.localAddress),
-          trackContentType: 'text/vtt', language: castSubtitleLanguage(chosen.kind === 'external' ? null : info.subtitles[chosen.index]?.language) });
-      }
-      const mediaInfo = {
-        contentId: server.urlFor(device.address, token, direct ? 'file' : mode === 'ts' ? 'stream.ts' : 'index.m3u8', device.localAddress),
-        contentType: direct ? item.contentType : mode === 'ts' ? 'video/mp2t' : 'application/x-mpegurl',
-        streamType: 'BUFFERED', duration: info.duration || undefined,
-        metadata: { type: 0, metadataType: 0, title: path.basename(q.file, path.extname(q.file)), subtitle: 'Trully' },
-        tracks, textTrackStyle: textTrackStyle(),
-      };
-      if (!direct && mode !== 'ts') { mediaInfo.hlsSegmentFormat = 'ts'; mediaInfo.hlsVideoSegmentFormat = 'mpeg2_ts'; }
-      if (dlnaTarget) mediaInfo.dlna = { live: mode === 'ts' };
-      if (tvApp) {
-        const preparedFile = mode === 'hls' || mode === 'copy';
-        mediaInfo.tvApp = { audioIndex: preparedFile ? 0 : audioIndex, embeddedSubtitle: !preparedFile && chosen && chosen.kind === 'image' ? chosen.index : null, ...tvHeading(q.file) };
-      }
-      // până se încarcă, principalul mai merge înainte: cât, a învățat Trully de data trecută pe acest dispozitiv
-      const startAt = Math.max(0, primaryPosition() + (Number.isFinite(tune.load) ? tune.load : 3));
-      const loadBegan = Date.now();
-      const autoplay = !cur.status || cur.status.playerState !== 'PAUSED';
-      try {
-        const loaded = await session.load(mediaInfo, { autoplay, currentTime: startAt, activeTrackIds: tracks.length ? [1] : [] });
-        if (loaded?.playerState === 'IDLE' && loaded.idleReason === 'ERROR') throw new Error(tr("Televizorul nu a acceptat fluxul."));
-        if (stale()) throw Object.assign(new Error('stale'), { stale: true });
-        m.status = loaded || null;
-        m.at = Date.now();
-        usedMode = mode;
-        {
-          const took = Math.min(20, Math.max(1, (Date.now() - loadBegan) / 1000));
-          saveMirrorTune(id, { load: Number.isFinite(tune.load) ? Math.round((0.5 * tune.load + 0.5 * took) * 10) / 10 : Math.round(took * 10) / 10 });
-        }
-        break;
-      } catch (e) {
-        discardStream(token);
-        token = null;
-        if (e.stale || attempt >= 2) throw e;
-        if (noAnswer(device, e)) throw noAnswerError(device);
-        if ((mode === 'direct' || mode === 'surround') && !noDirect) { noDirect = true; log(tr("{} a refuzat redarea directă ({}); trec pe conversie", device.name, e.message)); }
-        else if (mode === 'copy' && !noCopy) { noCopy = true; log(tr("{} a refuzat imaginea copiată ({}); trec pe conversie completă", device.name, e.message)); }
-        else throw e;
-      }
-    }
-    m.session = session;
-    m.token = token;
-    // DLNA raportează poziția în secunde întregi, iar fluxul convertit pentru DLNA pornește de la capăt la fiecare derulare:
-    // acolo corectăm doar un decalaj mai mare, ca să nu derulăm degeaba
-    m.tolerance = usedMode === 'ts' ? 4 : device.dlna ? 2.5 : mirrorSync.DRIFT;
-    m.state = (m.status && m.status.playerState) || 'BUFFERING';
-    session.on('status', (st) => { if (mirrors.get(id) === m && st) { m.status = st; m.at = Date.now(); } });
-    session.on('closed', () => {
-      if (mirrors.get(id) !== m) return;
-      mirrors.delete(id);
-      if (m.token) discardStream(m.token);
-      if (!mirrors.size) stopMirrorLoop();
-      log(tr("{} s-a deconectat; nu mai redă simultan", m.name));
-      send('toast', tr("{} s-a deconectat și nu mai redă simultan.", m.name));
-      sendMirrors();
-    });
-    log(tr("redare simultană pe {}", m.name));
-    startMirrorLoop();
-    sendMirrors();
-  } catch (e) {
-    // o pornire mai nouă a luat locul acesteia (alt film, sau a fost oprit): doar facem ordine
-    // dar nu dăm „stop” televizorului care între timp a devenit principal: i-am opri filmul
-    if (session && id !== cur.deviceId && (!m.session || m.session !== session)) { try { await session.stop(); } catch (_) { /* nu s-a conectat */ } }
-    if (token && !(m.session && m.token === token)) discardStream(token);
-    if (e && e.stale) { if (mirrors.get(id) === m) { mirrors.delete(id); sendMirrors(); } return; }
-    if (mirrors.get(id) === m) { m.state = 'ERROR'; m.error = e.message; mirrors.set(id, m); retryMirror(id, m, e); }
-    log(tr("redare simultană pe {}: ", m.name || id) + e.message);
-    send('toast', tr("Nu pot reda simultan pe {}: {}", m.name || id, e.message));
-    sendMirrors();
-  }
-}
-
-// Filmul s-a schimbat (alt episod, alt dispozitiv principal) sau s-a bifat un dispozitiv: pornim ce trebuie, oprim ce a rămas.
-function syncMirrors() {
-  const wanted = mirrorIds().filter((id) => id !== cur.deviceId && getDevice(id));
-  for (const id of [...mirrors.keys()]) if (!wanted.includes(id)) stopMirror(id).catch(() => {});
-  for (const id of wanted) startMirror(id).catch((e) => log(tr("redare simultană: ") + e.message));
-  sendMirrors();
-}
-
-function startMirrorLoop() {
-  if (mirrorTimer) return;
-  mirrorTimer = setInterval(() => mirrorTick(false).catch(() => {}), 2500);
-  if (mirrorTimer.unref) mirrorTimer.unref();
-}
-function stopMirrorLoop() { clearInterval(mirrorTimer); mirrorTimer = null; localRate(1); }
-const localRate = (rate) => { if (cur.session instanceof LocalSession) cur.session.setRate(rate); };
-
-// Televizorul pe care îl urmează calculatorul: primul care redă. DLNA raportează secunde întregi, prea grosier.
-function followed() {
-  if (!(cur.session instanceof LocalSession)) return null;
-  return [...mirrors.values()].find((m) => m.session && !m.session.closed && m.tolerance === mirrorSync.DRIFT
-    && !['ERROR', 'LOADING', 'IDLE'].includes(m.state)) || null;
-}
-
-// Aduce calculatorul la poziția televizorului (minus corecția aleasă de utilizator). Întoarce diferența măsurată.
-async function followTv(m, st) {
-  const local = cur.status;
-  const now = Date.now();
-  const target = mirrorSync.expected({ state: st.playerState, pos: st.currentTime || 0, at: m.at }, now) - (mirrorTune(m.id).offset || 0);
-  const diff = target - mirrorSync.expected({ state: local.playerState, pos: local.currentTime || 0, at: cur.statusAt }, now);
-  const f = mirrorSync.follow(diff);
-  if (f.jump) {
-    localRate(1);
-    if (now - (m.lastJumpAt || 0) > 5000) { m.lastJumpAt = now; await cur.session.seek(Math.max(0, target + 0.2)); }
-  } else localRate(f.rate);
-  return Math.round(diff * 10) / 10;
-}
-
-// Compară fiecare dispozitiv însoțitor cu cel principal și îl aduce la același punct. force: „Sincronizează acum”.
-let mirrorBusy = false;
-let mirrorPolledAt = 0;
-async function mirrorTick(force) {
-  if (mirrorBusy || !cur.status || cur.loading) return;
-  // totul pe pauză: ajunge o întrebare la 10 s (pauza și reluarea date din Trully pleacă oricum imediat)
-  const idle = cur.status.playerState === 'PAUSED' && [...mirrors.values()].every((m) => m.state === 'PAUSED');
-  if (!force && idle && Date.now() - mirrorPolledAt < 10000) return;
-  mirrorPolledAt = Date.now();
-  mirrorBusy = true;
-  try {
-    const primary = { state: cur.status.playerState, pos: cur.status.currentTime || 0, at: cur.statusAt || Date.now() };
-    const leader = followed();
-    if (!leader) localRate(1);
-    for (const m of [...mirrors.values()]) {
-      if (!m.session || m.session.closed) continue;
-      let st = null;
-      const asked = Date.now();
-      try { st = await m.session.status(); } catch (_) { /* tranzitoriu */ }
-      if (!st || mirrors.get(m.id) !== m) continue;
-      m.status = st;
-      m.at = Math.round((asked + Date.now()) / 2); // poziția e de la mijlocul drumului întrebare–răspuns
-      m.state = st.playerState || m.state;
-      if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') { m.error = tr("Televizorul a oprit redarea."); sendMirrors(); continue; }
-      if (m === leader && st.playerState === 'PLAYING' && cur.status.playerState === 'PLAYING') {
-        try { m.drift = await followTv(m, st); } catch (e) { log(tr("redare simultană pe {}: ", m.name) + e.message); }
-        continue;
-      }
-      if (m === leader) localRate(1);
-      const d = mirrorSync.plan(primary, { state: st.playerState, pos: st.currentTime || 0, at: m.at }, { now: Date.now(), lastSeekAt: m.lastSeekAt, force, lead: m.lead, drift: m.tolerance });
-      m.drift = d.drift;
-      // după o derulare, decalajul rămas arată cât durează reluarea pe acest televizor; data viitoare derulăm mai înainte cu atât
-      if (m.seekPending && st.playerState === 'PLAYING' && d.drift != null && Date.now() - m.lastSeekAt > 4000) {
-        m.lead = mirrorSync.nextLead(m.lead, d.drift);
-        m.seekPending = false;
-        saveMirrorTune(m.id, { lead: Math.round(m.lead * 10) / 10 });
-      }
-      try {
-        if (d.action === 'pause') await m.session.pause();
-        else if (d.action === 'play') await m.session.play();
-        else if (d.action === 'seek') { m.lastSeekAt = Date.now(); m.seekPending = true; await m.session.seek(d.to); }
-      } catch (e) { log(tr("redare simultană pe {}: ", m.name) + e.message); }
-    }
-    sendMirrors();
-  } finally { mirrorBusy = false; }
-}
-
-// Comanda dată pe dispozitivul principal se repetă și pe celelalte.
-function mirrorsDo(fn) {
-  for (const m of mirrors.values()) {
-    if (m.session && !m.session.closed) Promise.resolve().then(() => fn(m.session)).catch((e) => log(tr("redare simultană pe {}: ", m.name) + e.message));
-  }
 }
 
 function textTrackStyle() {
@@ -1667,8 +1352,6 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
     deviceId = await pickTarget(deviceId);
     attempt.signal.throwIfAborted();
-    // televizorul reda simultan și devine principal: oprim întâi redarea însoțitoare de pe el
-    if (mirrors.has(deviceId)) await stopMirror(deviceId);
     const sameFile = cur.info && cur.info.file === q.file;
 
     // La trecerea pe Dolby repornim întâi aplicația de pe televizor: un player curat comută
@@ -1970,7 +1653,6 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       onStatus(loaded || { playerState: 'BUFFERING', currentTime: startAt });
       send('queue', queueView());
       send('nowPlaying', nowPlaying());
-      syncMirrors();
       if (backgroundDolby) {
         upgradeToDolbyWhenReady(backgroundDolby, token);
         backgroundDolby = null;
@@ -2194,7 +1876,6 @@ function discardStream(token) {
 
 async function stopPlayback(disconnect) {
   clearSleep();
-  stopAllMirrors().catch(() => {});
   cancelDolbyUpgrade();
   stopPolling();
   savePosition(true);
@@ -2322,7 +2003,7 @@ function currentPosition() { return (cur.status && cur.status.currentTime) || 0;
 ipcMain.handle('init', async () => ({
   devices: deviceList(), settings: publicSettings(store.settings), queue: queueView(), nowPlaying: nowPlaying(),
   version: app.getVersion(), encoder: detectedEncoder, library: libraryView(), dolbyProgress: cur.dolbyUpgrade?.message,
-  remotePaired: remotePairedList(), mirrors: mirrorView(),
+  remotePaired: remotePairedList(),
   status: cur.status ? { state: cur.status.playerState, position: cur.status.currentTime } : null,
 }));
 
@@ -2560,16 +2241,14 @@ async function control(action, value) {
   if (!s) return;
   switch (action) {
     // fără răspuns de la player (aplicația de pe televizor a dispărut fără să anunțe): tot din nou
-    case 'play': mirrorsDo((x) => x.play()); return s.play().catch((e) => { if (canRestart()) return restart(); throw e; });
-    case 'pause': mirrorsDo((x) => x.pause()); return s.pause();
+    case 'play': return s.play().catch((e) => { if (canRestart()) return restart(); throw e; });
+    case 'pause': return s.pause();
     case 'seek': {
       const to = Math.max(0, Math.min(value, (cur.info && cur.info.duration - 1) || value));
-      mirrorsDo((x) => x.seek(to));
       return s.seek(to);
     }
     case 'skip': {
       const to = Math.max(0, currentPosition() + value);
-      mirrorsDo((x) => x.seek(to));
       return s.seek(to);
     }
     case 'volume': return s.setVolume(value);
@@ -2604,28 +2283,6 @@ async function moveTo(deviceId) {
   return play({ ...keep, deviceId: from, startAt: at });
 }
 ipcMain.handle('play:move', (_e, deviceId) => moveTo(deviceId));
-
-// Redare simultană: bifezi un dispozitiv în lista „Trimite pe”; dacă rulează un film, pornește pe el din același punct.
-ipcMain.handle('mirror:toggle', async (_e, { deviceId, on }) => {
-  const device = getDevice(deviceId);
-  if (on && !mirrorSync.canMirror(device)) throw new Error(tr("Acest dispozitiv nu poate reda simultan."));
-  const set = new Set(mirrorIds());
-  if (on) set.add(deviceId); else set.delete(deviceId);
-  store.setSettings({ mirrorDevices: [...set] });
-  if (on) { if (cur.info && deviceId !== cur.deviceId) startMirror(deviceId).catch((e) => log(tr("redare simultană: ") + e.message)); }
-  else await stopMirror(deviceId);
-  sendMirrors();
-  return { mirrorDevices: [...set], mirrors: mirrorView() };
-});
-ipcMain.handle('mirror:sync', async () => { await mirrorTick(true); return mirrorView(); });
-// Corecția fină: cât întârzie imaginea televizorului față de ce raportează el (procesarea imaginii).
-ipcMain.handle('mirror:offset', (_e, { deviceId, step }) => {
-  if (!mirrorIds().includes(deviceId)) return mirrorView();
-  const next = Math.max(-2, Math.min(2, (mirrorTune(deviceId).offset || 0) + (step > 0 ? 0.1 : -0.1)));
-  saveMirrorTune(deviceId, { offset: Math.round(next * 10) / 10 });
-  sendMirrors();
-  return mirrorView();
-});
 
 // ---------- Torrente: redare cât se descarcă ----------
 // Fișierul se salvează în Video\Trully Torrents. Cât nu e complet, FFmpeg și televizorul îl citesc
@@ -3517,10 +3174,8 @@ async function tvAppReady(device) {
   const ping = () => tvRequest(device, null, 'GET', '/info', null, 2500).then(() => true, () => false);
   const info = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
   if (info) {
-    // pornită, dar nu e pe ecran: o deschidem cu telecomanda, înainte de film. În fundal, televizorul o poate
-    // îngheța și atunci nu mai răspunde deloc la cererea de redare
-    log(tr(info.foreground === false ? "aplicația Trully de pe {} nu e pe ecran; o deschid" : "aplicația Trully de pe {} e pe ecran", device.name));
-    if (info.foreground === false) await tvAppToFront(device);
+    // pornită, dar acoperită de altă aplicație (de exemplu după Chromecast): o aducem pe ecran
+    if (info.foreground === false && !versionAtLeast(info.version, '0.2.6')) await tvAppToFront(device);
     return;
   }
   send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
@@ -3528,53 +3183,39 @@ async function tvAppReady(device) {
   const known = tvAppDevices()[device.tvId] || {};
   if (known.mac) wakeOnLan(known.mac, device.localAddress);
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
-  let woke = false;
+  let remoteOk = false;
   let notPaired = false;
-  let tries = 0;
-  let sentAt = 0;
-  const began = Date.now();
-  const answered = () => log(tr("aplicația Trully de pe {} răspunde după {} s", device.name, ((Date.now() - began) / 1000).toFixed(0)));
   try {
-    const end = began + 35000;
-    while (Date.now() < end) {
-      if (await ping()) return answered();
-      // la fiecare 6 s, după ceas: o comandă pierdută (televizor abia aprins) se trimite din nou
-      if (Date.now() - sentAt >= 6000) {
-        sentAt = Date.now();
-        tries++;
+    const end = Date.now() + 25000;
+    for (let i = 0; Date.now() < end; i++) {
+      if (await ping()) return;
+      if (!remoteOk) {
         try {
-          // a doua oară nu mai apăsăm POWER pe un televizor care încă se declară oprit: l-ar stinge la loc
-          if (!woke || r.started !== false) {
-            logWake(device, await r.wake());
-            woke = true;
-            await new Promise((res) => setTimeout(res, 1500));
-          }
+          await r.wake();
+          await new Promise((res) => setTimeout(res, 1500));
           await r.launch('trully://open');
-          log(tr("comanda de deschidere trimisă spre {} (încercarea {})", device.name, tries));
+          remoteOk = true;
         } catch (e) {
-          log(tr("comanda de deschidere n-a ajuns la {}: {}", device.name, e.message));
           if (e.code === 'NOT_PAIRED' && !/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH/.test(e.message)) notPaired = true;
-          if (known.mac) wakeOnLan(known.mac, device.localAddress);
+          if (known.mac && i % 4 === 3) wakeOnLan(known.mac, device.localAddress);
         }
+      } else if (i % 8 === 7) {
+        r.launch('trully://open').catch(() => {}); // încă o dată, dacă televizorul abia s-a aprins
       }
       await new Promise((res) => setTimeout(res, 1000));
     }
   } finally {
     r.close();
   }
-  if (await ping()) return answered();
+  if (await ping()) return;
   throw new Error(notPaired
     ? tr("Ca Trully să poată aprinde televizorul și deschide aplicația, asociază telecomanda: Setări → Sunet → Asociază televizorul. Până atunci, deschide aplicația Trully de pe televizor.")
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
 }
 
-const logWake = (device, w) => w && log(tr("{} se declară {}; am apăsat {}", device.name, w.state, w.key));
 async function tvAppToFront(device) {
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   try {
-    // televizorul poate fi în standby, cu aplicația încă răspunzând: întâi îl aprindem (dacă e deja aprins, nimic)
-    logWake(device, await r.wake());
-    await new Promise((res) => setTimeout(res, 1500));
     await r.launch('trully://open');
     for (let i = 0; i < 16; i++) {
       await new Promise((res) => setTimeout(res, 500));
@@ -3589,6 +3230,14 @@ async function tvAppToFront(device) {
   } finally {
     r.close();
   }
+}
+function versionAtLeast(v, min) {
+  const a = String(v || '0').split('.').map(Number);
+  const b = String(min).split('.').map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return true;
 }
 // Ce acceptă televizorul: sunetul trimis neschimbat la soundbar / receiver și cel decodat de el.
 const tvCapsCache = new Map();
