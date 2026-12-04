@@ -818,5 +818,7 @@
   "comanda de deschidere trimisă spre {} (încercarea {})": "{} に起動コマンドを送りました（{} 回目）",
   "comanda de deschidere n-a ajuns la {}: {}": "起動コマンドが {} に届きませんでした: {}",
   "pe {} prin Chromecast": "{} で（Chromecast 経由）",
-  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "テレビでの再生が停止しました。再生を押すと再開します。"
+  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "テレビでの再生が停止しました。再生を押すと再開します。",
+  "aplicația Trully de pe {} nu e pe ecran; o deschid": "{} の Trully アプリが画面にありません。開きます",
+  "aplicația Trully de pe {} e pe ecran": "{} の Trully アプリは画面に表示されています"
 });

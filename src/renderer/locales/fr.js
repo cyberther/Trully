@@ -818,5 +818,7 @@
   "comanda de deschidere trimisă spre {} (încercarea {})": "commande d’ouverture envoyée à {} (essai {})",
   "comanda de deschidere n-a ajuns la {}: {}": "la commande d’ouverture n’a pas atteint {} : {}",
   "pe {} prin Chromecast": "sur {} via Chromecast",
-  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "La lecture s’est arrêtée sur le téléviseur. Appuyez sur Lecture pour reprendre."
+  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "La lecture s’est arrêtée sur le téléviseur. Appuyez sur Lecture pour reprendre.",
+  "aplicația Trully de pe {} nu e pe ecran; o deschid": "l’application Trully sur {} n’est pas à l’écran ; ouverture",
+  "aplicația Trully de pe {} e pe ecran": "l’application Trully sur {} est à l’écran"
 });
