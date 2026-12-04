@@ -1639,6 +1639,7 @@ function renderTorrentDetail(t) {
     const stc = h('div', 'ep-state');
     const bar = (v) => { const s = h('span', 'bar'); const i = h('i'); i.style.width = `${Math.min(100, v * 100)}%`; s.appendChild(i); return s; };
     if (it.playing) stc.textContent = tr("Rulează acum");
+    else if (it.downloading && it.waiting) stc.append(document.createTextNode(tr("Așteaptă · {}%", pctOf(it.downloaded))), bar(it.downloaded));
     else if (it.downloading) stc.append(document.createTextNode(tr("Se descarcă {}%", pctOf(it.downloaded))), bar(it.downloaded));
     else if (it.watched) stc.append(icon('check', 'sm'), document.createTextNode(tr("Văzut")));
     else if (it.position) stc.append(document.createTextNode(tr("Rămas la {}", fmt(it.position))), bar(it.duration ? it.position / it.duration : 0));
@@ -2030,10 +2031,22 @@ document.addEventListener('keydown', (e) => {
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'range') return;
   if (document.querySelector('dialog[open]') || !state.np) return;
   if (e.code === 'Space') { e.preventDefault(); $('playBtn').click(); }
+  else if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); $('muteBtn').click(); }
+  // săgețile sus / jos doar în player: în rest derulează pagina
+  else if ((e.code === 'ArrowUp' || e.code === 'ArrowDown') && state.view === 'player') { e.preventDefault(); keyVolume(e.code === 'ArrowUp' ? 1 : -1); }
   else if (e.code === 'KeyF' && state.view === 'player') { e.preventDefault(); toggleFullscreen(); }
   else if (e.code === 'ArrowLeft') { e.preventDefault(); api.invoke('control', { action: 'skip', value: e.shiftKey ? -60 : -10 }); }
   else if (e.code === 'ArrowRight') { e.preventDefault(); api.invoke('control', { action: 'skip', value: e.shiftKey ? 60 : 30 }); }
 });
+
+function keyVolume(direction) {
+  if (!$('volUpBtn').hidden) { stepVolume(direction); return; } // televizor asociat: pașii telecomenzii
+  const v = $('vol');
+  const step = (Number(v.max) || 1) / 20;
+  v.value = String(Math.max(Number(v.min) || 0, Math.min(Number(v.max) || 1, Number(v.value) + direction * step)));
+  v.dispatchEvent(new Event('input', { bubbles: true }));
+  v.dispatchEvent(new Event('change', { bubbles: true }));
+}
 
 // ---------- setări ----------
 const AUDIO_HINTS = {
@@ -2115,6 +2128,8 @@ function renderSettings() {
   renderTmdbState();
   $('sTorStealth').checked = s.torrentStealth !== false;
   $('sTorVpn').checked = !!s.torrentVpnOnly;
+  $('sTorDown').value = String(s.torrentDownLimit || 0);
+  $('sTorUp').value = String(s.torrentUpLimit || 0);
   $('sTorClean').checked = !!s.torrentCleanOnQuit;
   $('sMagnet').checked = s.magnetLinks !== false;
   renderMagnetOwner();
@@ -2161,6 +2176,8 @@ $('sNativeScreen').onchange = () => saveSetting({ nativeScreen: $('sNativeScreen
 $('sTorEnc').onchange =() => saveSetting({ torrentEncryption: $('sTorEnc').value });
 $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
+$('sTorDown').onchange = () => saveSetting({ torrentDownLimit: +$('sTorDown').value });
+$('sTorUp').onchange = () => saveSetting({ torrentUpLimit: +$('sTorUp').value });
 $('sTorClean').onchange = () => saveSetting({ torrentCleanOnQuit: $('sTorClean').checked });
 $('sMagnet').onchange = () => saveSetting({ magnetLinks: $('sMagnet').checked });
 $('sTray').onchange = () => saveSetting({ keepInTray: $('sTray').checked });
@@ -2202,14 +2219,19 @@ $('osKey').onchange = () => saveSetting({ osApiKey: $('osKey').value.trim() });
 $('osLangs').onchange = () => saveSetting({ subLanguages: $('osLangs').value.trim() || 'ro,en' });
 async function renderOs() {
   const st = await api.invoke('os:status');
+  $('osKeyHint').hidden = $('osKeyField').hidden = !!st.builtinKey;
   $('osLoggedOut').hidden = !!st.user;
   $('osLoggedIn').hidden = !st.user;
   $('osWho').textContent = st.user ? tr("Conectat ca {}", st.user) + (st.remaining != null ? tr(" · {} descărcări rămase", st.remaining) : '') : '';
 }
 $('osLogin').onclick = async () => {
+  const fail = (text) => { $('osError').textContent = text; $('osError').hidden = false; };
+  $('osError').hidden = true;
+  const username = $('osUser').value.trim();
+  if (username.includes('@')) return fail(tr("Scrie numele de utilizator din profil, nu adresa de e-mail."));
   $('osLogin').disabled = true;
-  try { await api.invoke('os:login', { username: $('osUser').value.trim(), password: $('osPass').value }); $('osPass').value = ''; renderOs(); }
-  catch (e) { toast(cleanErr(e), 'err'); }
+  try { await api.invoke('os:login', { username, password: $('osPass').value }); $('osPass').value = ''; renderOs(); }
+  catch (e) { fail(cleanErr(e)); }
   $('osLogin').disabled = false;
 };
 $('osLogout').onclick = async () => { await api.invoke('os:logout'); renderOs(); };

@@ -58,6 +58,16 @@ class TorrentEngine extends EventEmitter {
     this.readAt = new Map(); // infoHash -> { index, piece }: unde citește acum playerul
     this.yielded = new Map(); // infoHash -> Set de descărcări din fundal oprite cât redarea are nevoie de viteză
     this.privacy = { encryption: 'prefer', stealth: true, ...privacy };
+    this.limits = { down: -1, up: -1 }; // octeți pe secundă; -1 = fără limită
+  }
+
+  // Limitele de viteză, în MB/s; 0 = fără limită. Se aplică imediat și torrentelor care rulează.
+  setLimits(down, up) {
+    const bytes = (v) => (Number(v) > 0 ? Math.round(Number(v) * 1e6) : -1);
+    this.limits = { down: bytes(down), up: bytes(up) };
+    if (!this.current) return;
+    this.current.throttleDownload(this.limits.down);
+    this.current.throttleUpload(this.limits.up);
   }
 
   // Setările noi se aplică imediat dacă nu rulează niciun torrent, altfel la următorul torrent nou.
@@ -93,6 +103,8 @@ class TorrentEngine extends EventEmitter {
           utp: false,
           // TRULLY_NO_WEBSEEDS (doar pentru teste): numai surse BitTorrent, fără descărcare HTTP
           webSeeds: !process.env.TRULLY_NO_WEBSEEDS,
+          downloadLimit: this.limits.down,
+          uploadLimit: this.limits.up,
           secure: ENCRYPTION[this.privacy.encryption] ?? 1,
           // nu cerem ruterului să deschidă porturi (UPnP / NAT-PMP)
           natUpnp: false,
@@ -392,7 +404,8 @@ class TorrentEngine extends EventEmitter {
       const index = this.selected.has(t.infoHash) ? this.selected.get(t.infoHash) : null;
       const f = index != null ? t.files[index] : null;
       const files = {};
-      for (const i of this.active(t.infoHash)) if (t.files[i]) files[i] = { progress: t.files[i].progress, done: !!(t.files[i].done || t.files[i].progress >= 1), file: path.join(this.dir, t.files[i].path), name: t.files[i].name };
+      const paused = this.yielded.get(t.infoHash);
+      for (const i of this.active(t.infoHash)) if (t.files[i]) files[i] = { waiting: !!(paused && paused.has(i)), progress: t.files[i].progress, done: !!(t.files[i].done || t.files[i].progress >= 1), file: path.join(this.dir, t.files[i].path), name: t.files[i].name };
       return { ...this.describe(t), name: f ? f.name : t.name, progress: f ? f.progress : t.progress,
         down: t.downloadSpeed, peers: t.numPeers, selected: index, active: files };
     });

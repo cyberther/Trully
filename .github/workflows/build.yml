@@ -45,6 +45,10 @@ jobs:
         run: |
           vendor/ffmpeg/ffmpeg -hide_banner -encoders | grep -E "videotoolbox|libx264" || true
           vendor/ffmpeg/ffmpeg -hide_banner -filters | grep -E " (zscale|tonemap|subtitles) " || true
+      - name: Cheia OpenSubtitles a aplicației
+        env:
+          OPENSUBTITLES_KEY: ${{ secrets.OPENSUBTITLES_KEY }}
+        run: node scripts/os-key.js
       - name: Installer dmg
         run: npx electron-builder --mac dmg --arm64 --publish never
       - name: Installerul conține webrtc-polyfill
@@ -74,6 +78,8 @@ jobs:
           for f in src/*.js src/renderer/*.js scripts/*.js; do node --check "$f"; done
           npm test
       - name: Installer exe
+        env:
+          OPENSUBTITLES_KEY: ${{ secrets.OPENSUBTITLES_KEY }}
         run: npm run dist -- --publish never
       - name: Installerul conține webrtc-polyfill
         shell: bash

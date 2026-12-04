@@ -157,7 +157,7 @@ class Discovery extends EventEmitter {
       for (const source of this.interfaces.values()) for (const d of source.devices.values()) all.push([source, d]);
       const failed = [];
       await Promise.all(all.map(async ([source, d]) => {
-        if (await this.probe(d.address, d.port)) this.misses.delete(d.id);
+        if (await this.probe(d.address, d.port)) { this.misses.delete(d.id); this.gone?.delete(d.id); }
         else failed.push([source, d]);
       }));
       if (now && failed.length) {
@@ -172,7 +172,10 @@ class Discovery extends EventEmitter {
         const n = (this.misses.get(d.id) || 0) + 1;
         this.misses.set(d.id, n);
         if (n < MISSED_CHECKS || this.keep(d.id) || !source.devices.has(d.id)) continue;
-        this.log(`${d.name} (${d.address}) nu mai răspunde; îl scot din listă`);
+        // un televizor în standby reapare și dispare la câteva minute: o scriem o singură dată
+        this.gone ||= new Set();
+        if (!this.gone.has(d.id)) this.log(`${d.name} (${d.address}) nu mai răspunde; îl scot din listă`);
+        this.gone.add(d.id);
         source.devices.delete(d.id);
         this.misses.delete(d.id);
         // și din lista bibliotecii mDNS: altfel, când revine, n-ar mai anunța „up” și n-ar reapărea

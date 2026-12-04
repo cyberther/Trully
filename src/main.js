@@ -1093,7 +1093,19 @@ function castTwin(d) {
 const pairAsked = new Set(); // televizoare cu aplicația neasociată pentru care am cerut deja codul
 // Aplicația de pe televizor n-a răspuns deloc (cererea a expirat sau n-a ajuns): nu are rost să încercăm alt format.
 const noAnswer = (device, e) => !!(device && device.trullyTv) && (e.name === 'AbortError' || /operation was aborted|fetch failed/i.test(e.message));
-const noAnswerError = (device) => new Error(tr("{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.", device.name));
+const noAnswerError = (device) => Object.assign(new Error(tr("{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.", device.name)), { noAnswer: true });
+const mirrorRetried = new Map(); // id -> filmul pentru care am reîncercat deja
+// Redarea simultană care a căzut din cauza rețelei mai încearcă o dată, peste 20 de secunde.
+function retryMirror(id, m, e) {
+  const file = cur.info && cur.info.file;
+  if (!file || mirrorRetried.get(id) === file || !(e.noAnswer || /fetch failed|aborted|ECONN|ETIMEDOUT|EHOSTUNREACH/i.test(e.message))) return;
+  mirrorRetried.set(id, file);
+  setTimeout(() => {
+    if (mirrors.get(id) !== m || !cur.info || cur.info.file !== file || !mirrorIds().includes(id)) return;
+    log(tr("redare simultană: mai încerc o dată pe {}", m.name || id));
+    startMirror(id).catch((err) => log(tr("redare simultană: ") + err.message));
+  }, 20000);
+}
 let lastPlayError = null; // eroarea ultimei porniri nereușite (nu și una anulată de utilizator)
 async function pickTarget(deviceId) {
   const d = getDevice(deviceId);
@@ -1452,7 +1464,7 @@ async function startMirror(id) {
     if (session && id !== cur.deviceId && (!m.session || m.session !== session)) { try { await session.stop(); } catch (_) { /* nu s-a conectat */ } }
     if (token && !(m.session && m.token === token)) discardStream(token);
     if (e && e.stale) { if (mirrors.get(id) === m) { mirrors.delete(id); sendMirrors(); } return; }
-    if (mirrors.get(id) === m) { m.state = 'ERROR'; m.error = e.message; mirrors.set(id, m); }
+    if (mirrors.get(id) === m) { m.state = 'ERROR'; m.error = e.message; mirrors.set(id, m); retryMirror(id, m, e); }
     log(tr("redare simultană pe {}: ", m.name || id) + e.message);
     send('toast', tr("Nu pot reda simultan pe {}: {}", m.name || id, e.message));
     sendMirrors();
@@ -2584,7 +2596,10 @@ function torrentPrivacy() {
   return { encryption: store.settings.torrentEncryption, stealth: store.settings.torrentStealth };
 }
 function torrentEngine() {
-  if (!torrents) torrents = new TorrentEngine({ dir: torrentDir(), log, privacy: torrentPrivacy() });
+  if (!torrents) {
+    torrents = new TorrentEngine({ dir: torrentDir(), log, privacy: torrentPrivacy() });
+    torrents.setLimits(store.settings.torrentDownLimit, store.settings.torrentUpLimit);
+  }
   return torrents;
 }
 
@@ -2719,11 +2734,28 @@ async function backgroundDownloadStats() {
     if (saved && changed) store.save();
   }
 }
+// Loc pe disc pentru ce mai e de descărcat din fișier (plus o rezervă). Un folder care nu spune cât are liber
+// (unele din rețea) nu blochează descărcarea.
+const SPACE_RESERVE = 500e6;
+async function requireSpace(infoHash, index) {
+  const saved = savedTorrents().find((x) => x.infoHash === infoHash);
+  const file = saved && (saved.files || []).find((f) => f.index === index);
+  if (!file) return;
+  const need = file.length * (1 - Math.min(1, (saved.progress || {})[index] || 0));
+  if (need <= 0) return;
+  const disk = await fs.promises.statfs(torrentDir()).catch(() => null);
+  const free = disk ? disk.bavail * disk.bsize : 0;
+  if (free > 0 && free < need + SPACE_RESERVE) {
+    throw new Error(tr("Nu e destul loc în folderul descărcărilor: mai sunt {} GB, iar filmul cere {} GB.", (free / 1e9).toFixed(1), (need / 1e9).toFixed(1)));
+  }
+}
+
 // Descărcarea unui episod fără să-l pornești, și oprirea ei.
 async function downloadTorrentFile({ infoHash, index }) {
   const saved = savedTorrents().find((x) => x.infoHash === infoHash);
   if (!saved || !(saved.files || []).some((f) => f.index === index)) throw new Error(tr("Torrentul nu mai e în listă."));
   await requireVpn();
+  await requireSpace(infoHash, index);
   await ensureTorrentOpen(infoHash);
   await torrentEngine().download(infoHash, index);
   startTorrentStats();
@@ -2798,10 +2830,29 @@ async function prewarmTorrent({ infoHash, index }) {
 }
 ipcMain.handle('torrent:prewarm', (_e, args) => prewarmTorrent(args || {}).catch((e) => { log(tr("torrent: ") + e.message); return false; }));
 
+function nextSeasonEpisode(q) {
+  const now = parseName(q.name);
+  if (now.kind !== 'episode' || !now.series || !now.season) return null;
+  const series = now.series.toLowerCase();
+  let best = null;
+  for (const e of savedTorrents()) {
+    if (e.infoHash === q.torrent.infoHash) continue;
+    for (const f of e.files || []) {
+      const p = parseName(f.name);
+      if (p.kind !== 'episode' || p.season !== now.season + 1 || (p.series || '').toLowerCase() !== series) continue;
+      if (!best || p.episode < best.episode) {
+        best = { episode: p.episode, name: f.name, file: path.join(torrentDir(), f.path), torrent: { infoHash: e.infoHash, index: f.index } };
+      }
+    }
+  }
+  return best;
+}
+
 function prefetchNextEpisode(st) {
   const q = queue[cur.index];
-  const next = queue[cur.index + 1];
-  if (!q || !q.torrent || !next || !next.torrent || next.torrent.infoHash !== q.torrent.infoHash) return;
+  // după ultimul episod al torrentului: primul din sezonul următor, dacă e în alt torrent din listă
+  const next = queue[cur.index + 1] || (q && q.torrent ? nextSeasonEpisode(q) : null);
+  if (!q || !q.torrent || !next || !next.torrent) return;
   if (cur.prefetched === next.file || cur.loading || Date.now() < (cur.prefetchRetryAt || 0)) return;
   const duration = (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0;
   if (!duration || duration - (st.currentTime || 0) > PREFETCH_SECONDS) return;
@@ -2899,6 +2950,7 @@ async function prepareTorrent(q) {
   const complete = saved && saved.progress && saved.progress[index] >= 1 && fs.existsSync(q.file);
   if (complete) { media.setInput(q.file, null); server.removeStream(q.file); return; }
   await requireVpn();
+  await requireSpace(infoHash, index);
   send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Caut surse pentru torrent…") });
   await ensureTorrentOpen(infoHash);
   let sel;
@@ -2933,7 +2985,7 @@ async function torrentsView() {
         index: f.index, file, name: f.name, length: f.length, kind: p.kind,
         season: p.season || null, episode: p.episode || null, code: p.kind === 'episode' ? epCode(p.season, p.episode) : null,
         title: p.kind === 'episode' ? p.epTitle : p.title, series: p.series || null, year: p.year || null,
-        downloaded, downloading: !!(live && downloaded < 1),
+        downloaded, downloading: !!(live && downloaded < 1), waiting: !!(live && live.waiting),
         background: !!(live && a.selected !== f.index),
         position: pos ? pos.pos : null, lastAt: pos ? pos.at : 0, duration: library.duration(file),
         watched: !!store.data.watched[file], playing: playing === file || loadingFile === file,
@@ -3554,7 +3606,7 @@ ipcMain.handle('subtitle:style', async () => {
 });
 
 const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
-  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentDownLimit', 'torrentUpLimit', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   // sunetul se alege pentru televizorul selectat
@@ -3571,6 +3623,9 @@ ipcMain.handle('settings:set', (_e, patch) => {
     (key) => Object.hasOwn(clean, key) && clean[key] !== store.settings[key],
   )) cancelDolbyUpgrade();
   const saved = store.setSettings(clean);
+  if (torrents && ('torrentDownLimit' in clean || 'torrentUpLimit' in clean)) {
+    torrents.setLimits(store.settings.torrentDownLimit, store.settings.torrentUpLimit);
+  }
   if (torrents && ('torrentEncryption' in clean || 'torrentStealth' in clean)) torrents.configure(torrentPrivacy()).catch((e) => log(e.message));
   if ('magnetLinks' in clean) applyMagnetHandler();
   if ('openAtLogin' in clean) applyOpenAtLogin();
@@ -3969,7 +4024,10 @@ async function autoSubtitle(file, info, choices, token) {
 }
 
 ipcMain.handle('os:status', () => opensubs.status());
-ipcMain.handle('os:login', (_e, { username, password }) => opensubs.login(username, password));
+ipcMain.handle('os:login', (_e, { username, password }) => opensubs.login(username, password).catch((e) => {
+  log(tr("OpenSubtitles, autentificare: ") + e.message);
+  throw e;
+}));
 ipcMain.handle('os:logout', () => opensubs.logout());
 ipcMain.handle('os:search', async (_e, { file, query, languages }) => {
   const r = await opensubs.search({ file, query, languages });

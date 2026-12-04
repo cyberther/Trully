@@ -1,7 +1,7 @@
 {
   "name": "trully",
   "productName": "Trully",
-  "version": "0.29.4",
+  "version": "0.30.0",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Trully",
@@ -10,6 +10,8 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
+    "predist": "node scripts/os-key.js",
+    "predist:mac": "node scripts/os-key.js",
     "icon": "node scripts/make-icon.js",
     "dist": "node scripts/fetch-ffmpeg.js && node scripts/fetch-mpv.js && node scripts/make-icon.js && electron-builder --win nsis --x64",
     "dist:mac": "node scripts/fetch-ffmpeg.js && electron-builder --mac dmg --arm64"

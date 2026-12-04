@@ -20,6 +20,8 @@ const DEFAULTS = {
   torrentEncryption: 'prefer', // prefer | require | off (criptarea protocolului BitTorrent, MSE/PE)
   torrentStealth: true,  // mod discret: fără numele programului, fără căutare în rețeaua locală
   torrentVpnOnly: false, // torrentele pornesc doar cu un VPN activ
+  torrentDownLimit: 0, // MB/s; 0 = fără limită
+  torrentUpLimit: 0,
   torrentDir: '', // folderul descărcărilor; gol = Videos\Trully Torrents
   torrentCleanOnQuit: false, // la închidere șterge filmele descărcate din torrente
   magnetLinks: true,          // linkurile magnet din browser se deschid cu Trully

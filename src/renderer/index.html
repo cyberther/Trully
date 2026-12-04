@@ -406,6 +406,12 @@
           </select></label>
         <label class="switch"><input type="checkbox" id="sTorStealth"><span>Mod discret: fără numele programului și fără căutare în rețeaua locală</span></label>
         <label class="switch"><input type="checkbox" id="sTorVpn"><span>Torrente doar când e pornit un VPN</span></label>
+        <label class="field"><span>Viteza maximă de descărcare</span><select id="sTorDown">
+            <option value="0">Fără limită</option><option value="1">1 MB/s</option><option value="3">3 MB/s</option><option value="5">5 MB/s</option><option value="10">10 MB/s</option><option value="20">20 MB/s</option>
+          </select></label>
+        <label class="field"><span>Viteza maximă de trimitere</span><select id="sTorUp">
+            <option value="0">Fără limită</option><option value="0.1">0,1 MB/s</option><option value="0.5">0,5 MB/s</option><option value="1">1 MB/s</option><option value="3">3 MB/s</option>
+          </select></label>
         <p class="hint">Criptarea ascunde de furnizorul de internet ce fel de trafic e, dar celelalte surse îți văd în continuare adresa IP. Ca s-o ascunzi, folosește un VPN.</p>
         <p class="hint" id="sTorVpnState"></p>
         <div class="field"><span>Folderul descărcărilor</span>
@@ -456,17 +462,18 @@
       </section>
       <section>
         <h3>OpenSubtitles</h3>
-        <p class="hint">Pentru căutarea subtitrărilor ai nevoie de o cheie gratuită: îți faci cont pe opensubtitles.com, apoi <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Trully” și copiezi cheia.</p>
-        <label class="field"><span>Cheie API</span><input id="osKey" type="password" autocomplete="off" spellcheck="false" placeholder="Lipește cheia aici"></label>
+        <p class="hint" id="osKeyHint">Pentru căutarea subtitrărilor ai nevoie de o cheie gratuită: îți faci cont pe opensubtitles.com, apoi <a href="https://www.opensubtitles.com/en/consumers" target="_blank">aici</a> adaugi o aplicație „Trully” și copiezi cheia.</p>
+        <label class="field" id="osKeyField"><span>Cheie API</span><input id="osKey" type="password" autocomplete="off" spellcheck="false" placeholder="Lipește cheia aici"></label>
         <label class="field"><span>Limbi preferate</span><input id="osLangs" spellcheck="false" placeholder="ro,en"></label>
         <label class="switch"><input type="checkbox" id="sAutoSubs"><span>Caută singur subtitrarea când lipsește în prima limbă</span></label>
         <div id="osLoggedOut">
           <p class="hint">Opțional, conectează-te pentru mai multe descărcări pe zi. Parola nu se salvează.</p>
           <div class="login-row">
-            <input id="osUser" placeholder="Utilizator" autocomplete="username" spellcheck="false" aria-label="Utilizator OpenSubtitles">
+            <input id="osUser" placeholder="Utilizator (nu e-mail)" autocomplete="username" spellcheck="false" aria-label="Utilizator OpenSubtitles">
             <input id="osPass" type="password" placeholder="Parolă" autocomplete="current-password" aria-label="Parolă OpenSubtitles">
             <button type="button" id="osLogin" class="btn small">Conectează</button>
           </div>
+          <p class="hint" id="osError" role="alert" hidden></p>
         </div>
         <div id="osLoggedIn" class="login-row" hidden><span id="osWho" class="muted"></span><button type="button" id="osLogout" class="btn small">Deconectează</button></div>
       </section>

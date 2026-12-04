@@ -37,6 +37,12 @@ function parseName(file) {
   return out;
 }
 
+// Cheia aplicației, pusă la compilare de scripts/os-key.js (nu e în git). E doar acoperită, nu secretă:
+// orice aplicație instalată poate fi desfăcută. Fără ea, utilizatorul își pune cheia lui în Setări.
+function builtinKey() {
+  try { return Buffer.from(require('./os-key'), 'base64').reverse().toString('utf8').trim(); } catch (_) { return ''; }
+}
+
 class OpenSubtitles {
   // store: Store; secret: { encrypt(str) -> str, decrypt(str) -> str }
   constructor(store, secret, version) {
@@ -45,7 +51,7 @@ class OpenSubtitles {
     this.userAgent = `Trully v${version}`;
   }
 
-  get apiKey() { return (this.store.settings.osApiKey || '').trim(); }
+  get apiKey() { return builtinKey() || (this.store.settings.osApiKey || '').trim(); }
   get token() {
     const t = this.store.settings.osToken;
     try { return t ? this.secret.decrypt(t) : null; } catch (_) { return null; }
@@ -54,7 +60,7 @@ class OpenSubtitles {
 
   status() {
     const s = this.store.settings;
-    return { hasKey: !!this.apiKey, user: this.token ? s.osUser : null, remaining: s.osRemaining ?? null, languages: s.subLanguages };
+    return { builtinKey: !!builtinKey(), hasKey: !!this.apiKey, user: this.token ? s.osUser : null, remaining: s.osRemaining ?? null, languages: s.subLanguages };
   }
 
   async request(method, url, body, auth = true) {
