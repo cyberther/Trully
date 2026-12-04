@@ -505,6 +505,8 @@ app.whenReady().then(async () => {
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
   store.onChange = () => invalidateLibraryView();
+  // redarea simultană se alege de fiecare dată: un dispozitiv uitat bifat și-ar trezi televizorul la filmele următoare
+  if (store.settings.mirrorDevices?.length) store.setSettings({ mirrorDevices: [] });
   // limba aleasă în installer: la prima pornire după fiecare instalare (apoi o schimbi din Setări)
   let installedAt = null;
   try { installedAt = app.isPackaged ? fs.statSync(path.join(path.dirname(process.execPath), 'installer-language.txt')).mtimeMs : null; } catch (_) {}
@@ -1287,6 +1289,14 @@ async function createSession(deviceId) {
     send('tvapp:pair', { deviceId, name: device.name });
     throw new Error(tr("Asociază întâi aplicația Trully de pe televizor: scrie codul care apare pe ecranul lui."));
   }
+  if (device.trullyTv) {
+    const load = s.load.bind(s);
+    s.load = async (...args) => {
+      const result = await load(...args);
+      tvOnScreen(device).catch((e) => log(tr("nu am putut aduce aplicația Trully pe ecran: ") + e.message));
+      return result;
+    };
+  }
   return { s, device };
 }
 
@@ -1572,8 +1582,13 @@ async function followTv(m, st) {
 
 // Compară fiecare dispozitiv însoțitor cu cel principal și îl aduce la același punct. force: „Sincronizează acum”.
 let mirrorBusy = false;
+let mirrorPolledAt = 0;
 async function mirrorTick(force) {
   if (mirrorBusy || !cur.status || cur.loading) return;
+  // totul pe pauză: ajunge o întrebare la 10 s (pauza și reluarea date din Trully pleacă oricum imediat)
+  const idle = cur.status.playerState === 'PAUSED' && [...mirrors.values()].every((m) => m.state === 'PAUSED');
+  if (!force && idle && Date.now() - mirrorPolledAt < 10000) return;
+  mirrorPolledAt = Date.now();
   mirrorBusy = true;
   try {
     const primary = { state: cur.status.playerState, pos: cur.status.currentTime || 0, at: cur.statusAt || Date.now() };
@@ -3506,13 +3521,19 @@ function wakeOnLan(mac, localAddress) {
 }
 // Aplicația Trully de pe televizor trebuie să ruleze: dacă nu răspunde, aprindem televizorul
 // (Wake-on-LAN și tasta de pornire a telecomenzii Android TV) și deschidem aplicația (trully://open).
+const tvReadyAt = new Map(); // id -> când a trecut ultima verificare
+// Aceeași pornire verifică televizorul la alegere și la conectare; a doua oară, în 10 s, nu mai întrebăm.
 async function tvAppReady(device) {
+  if (Date.now() - (tvReadyAt.get(device.id) || 0) < 10000) return;
+  await checkTvApp(device);
+  tvReadyAt.set(device.id, Date.now());
+}
+async function checkTvApp(device) {
   const ping = () => tvRequest(device, null, 'GET', '/info', null, 2500).then(() => true, () => false);
   const info = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
   if (info) {
-    // pornită, dar nu e pe ecran: o deschidem cu telecomanda. Și aplicațiile noi au nevoie: singure vin în față
-    // doar cu permisiunea „afișare peste alte aplicații”, altfel televizorul rămâne pe ce arăta
-    if (info.foreground === false) await tvAppToFront(device);
+    // de la 0.2.6 aplicația vine singură pe ecran când primește filmul; verificăm după (tvOnScreen), fără să-l întârziem
+    if (info.foreground === false && !versionAtLeast(info.version, '0.2.6')) await tvAppToFront(device);
     return;
   }
   send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
@@ -3560,6 +3581,26 @@ async function tvAppReady(device) {
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
 }
 
+function versionAtLeast(v, min) {
+  const a = String(v || '0').split('.').map(Number);
+  const b = min.split('.').map(Number);
+  for (let i = 0; i < b.length; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
+  return true;
+}
+// După ce filmul a ajuns în aplicație: dacă tot nu e pe ecran (fără permisiunea „afișare peste alte aplicații”)
+// sau televizorul e în standby, intervine telecomanda.
+async function tvOnScreen(device) {
+  await new Promise((res) => setTimeout(res, 1500));
+  const info = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
+  if (info && info.foreground === false) return tvAppToFront(device);
+  if (!isRemotePaired(device.id)) return;
+  const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
+  try {
+    if ((await r.powerState()) === false) await r.wake();
+  } finally {
+    r.close();
+  }
+}
 async function tvAppToFront(device) {
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   try {
