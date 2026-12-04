@@ -220,6 +220,7 @@ class MpvSession extends EventEmitter {
   async _style(style) {
     if (!style) return;
     await this.set('sub-scale', style.fontScale || 1).catch(() => {});
+    if (style.foregroundColor) await this.set('sub-color', style.foregroundColor.slice(0, 7)).catch(() => {});
     const bg = style.backgroundColor && !/00$/.test(style.backgroundColor);
     await this.set('sub-border-style', bg ? 'background-box' : 'outline-and-shadow').catch(() => {});
     // mai sus față de marginea de jos (mpv numără pe o înălțime de 720)

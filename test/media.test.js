@@ -189,3 +189,16 @@ test('aplicația Trully de pe televizor: direct doar ce spune că decodează', (
   assert.equal(tvAppVideoOk({ codec: 'h264', hdr: 'HDR10' }, caps), false);
   assert.equal(tvAppVideoOk({ codec: 'hevc' }, null), true);
 });
+
+test('subtitrarea de pornire urmează limbile preferate', () => {
+  const { pickSubtitle } = require('../src/media');
+  const info = { external: [{ path: 'f.en.srt', language: 'en' }, { path: 'f.srt', language: '' }], subtitles: [{ language: 'rum' }, { language: 'eng' }] };
+  const tracks = [{ kind: 'embedded', index: 0, id: 'emb:0' }, { kind: 'embedded', index: 1, id: 'emb:1' }];
+  const named = { kind: 'external', path: 'f.en.srt', id: 'ext:0' };
+  const unnamed = { kind: 'external', path: 'f.srt', id: 'ext:1' };
+  assert.equal(pickSubtitle([named, ...tracks], info, tracks, 'ro,en').id, 'emb:0');
+  assert.equal(pickSubtitle([named, ...tracks], info, tracks, 'en,ro').id, 'ext:0');
+  assert.equal(pickSubtitle([named, unnamed, ...tracks], info, tracks, 'ro,en').id, 'ext:1');
+  assert.equal(pickSubtitle(tracks, info, tracks, 'fr').id, 'emb:0');
+  assert.equal(pickSubtitle([], info, [], 'ro'), null);
+});

@@ -1220,6 +1220,20 @@ $('adMinus').onclick = () => state.np && api.invoke('audio:delay', (state.np.aud
 $('adPlus').onclick = () => state.np && api.invoke('audio:delay', (state.np.audioDelay || 0) + 50);
 $('subMinus').onclick =() => state.np && api.invoke('subtitle:offset', state.np.subOffset - 0.5);
 $('subPlus').onclick = () => state.np && api.invoke('subtitle:offset', state.np.subOffset + 0.5);
+// G / H: subtitrarea mai devreme / mai târziu cu 0,1 s; apăsările rapide se adună și filmul se reia o singură dată
+let subNudge = 0;
+let subNudgeTimer = 0;
+function nudgeSubtitle(step) {
+  if (!state.np || !state.np.subtitle || state.np.subtitle === 'none') return;
+  subNudge = Math.round((subNudge + step) * 10) / 10;
+  const target = Math.round(((state.np.subOffset || 0) + subNudge) * 10) / 10;
+  toast(tr("Subtitrare: {} s", target.toLocaleString(locale(), { minimumFractionDigits: 1 })), 'info', 1500);
+  clearTimeout(subNudgeTimer);
+  subNudgeTimer = setTimeout(() => {
+    subNudge = 0;
+    api.invoke('subtitle:offset', target).catch((e) => toast(cleanErr(e), 'err'));
+  }, 800);
+}
 
 // previzualizare la derulare
 const thumbs = { pending: false, want: null, last: null };
@@ -1841,6 +1855,7 @@ function pvTracks(ids) {
 function pvStyle(style) {
   if (!style) return;
   pv.style.setProperty('--cue-scale', style.fontScale || 1);
+  pvCues.style.color = (style.foregroundColor || '').slice(0, 7);
   const bg = /^#000000(?!00)/i.test(style.backgroundColor || '') && !/00$/i.test(style.backgroundColor || '');
   pv.classList.toggle('cue-bg', bg);
   pvCues.classList.toggle('cue-bg', bg);
@@ -2035,6 +2050,7 @@ document.addEventListener('keydown', (e) => {
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'range') return;
   if (document.querySelector('dialog[open]') || !state.np) return;
   if (e.code === 'Space') { e.preventDefault(); $('playBtn').click(); }
+  else if ((e.code === 'KeyG' || e.code === 'KeyH') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); nudgeSubtitle(e.code === 'KeyG' ? -0.1 : 0.1); }
   else if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); $('muteBtn').click(); }
   // săgețile sus / jos doar în player: în rest derulează pagina
   else if ((e.code === 'ArrowUp' || e.code === 'ArrowDown') && state.view === 'player') { e.preventDefault(); keyVolume(e.code === 'ArrowUp' ? 1 : -1); }
@@ -2135,6 +2151,7 @@ function renderSettings() {
   $('sSubSize').value = s.subSize; paintRange($('sSubSize'));
   $('sSubSizeVal').textContent = Math.round(s.subSize * 100) + '%';
   $('sSubBg').checked = !!s.subBackground;
+  $('sSubColor').value = s.subColor || 'white';
   $('sSubPos').value = s.subPosition || 0; paintRange($('sSubPos'));
   $('sSubPosVal').textContent = subPosLabel(s.subPosition || 0);
   $('osKey').value = s.osApiKey || '';
@@ -2231,6 +2248,7 @@ $('sForce').onchange = () => saveSetting({ forceTranscode: $('sForce').checked }
 $('sSubSize').oninput = () => { paintRange($('sSubSize')); $('sSubSizeVal').textContent = Math.round($('sSubSize').value * 100) + '%'; };
 $('sSubSize').onchange = () => saveSetting({ subSize: +$('sSubSize').value }, true);
 $('sSubBg').onchange = () => saveSetting({ subBackground: $('sSubBg').checked }, true);
+$('sSubColor').onchange = () => saveSetting({ subColor: $('sSubColor').value }, true);
 function subPosLabel(v) { return +v ? tr("+{}%", Math.round(v * 100)) : tr("jos"); }
 $('sSubPos').oninput = () => { paintRange($('sSubPos')); $('sSubPosVal').textContent = subPosLabel($('sSubPos').value); };
 $('sSubPos').onchange = () => saveSetting({ subPosition: +$('sSubPos').value }, true);

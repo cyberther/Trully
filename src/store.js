@@ -8,6 +8,7 @@ const DEFAULTS = {
   forceTranscode: false,
   subSize: 1.0,
   subBackground: false,
+  subColor: 'white', // white | yellow
   lastDevice: null,
   mirrorDevices: [],     // dispozitivele pe care se redă simultan același film, pe lângă cel ales (id-uri)
   volumeStep: 0.05,

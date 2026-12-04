@@ -557,11 +557,11 @@ class HlsSession {
 // fundalul vin din setările Trully, ca pe celelalte televizoare.
 // ffmpeg rulează din folderul subtitrării (vezi pipe): în filtru intră doar numele simplu al fișierului,
 // așa că un drum cu „:”, apostrof sau spații (numele contului Windows) nu poate strica filtrul.
-function burnTextFilter({ file, scale = 1, position = 0, background = false }, start = 0) {
+function burnTextFilter({ file, scale = 1, position = 0, background = false, yellow = false }, start = 0) {
   const p = path.basename(String(file)).replace(/[^\w.-]/g, '_');
   const style = [
     'FontName=Segoe UI', `FontSize=${Math.round(20 * Math.min(2.5, Math.max(0.5, scale)))}`,
-    'PrimaryColour=&H00FFFFFF', 'OutlineColour=&H00000000',
+    `PrimaryColour=${yellow ? '&H004AD8FF' : '&H00FFFFFF'}`, 'OutlineColour=&H00000000',
     background ? 'BorderStyle=4,BackColour=&H55000000,Outline=1,Shadow=0' : 'BorderStyle=1,Outline=2,Shadow=1',
     `MarginV=${Math.round(18 + Math.min(0.4, Math.max(0, position)) * 288)}`,
   ].join(',');
@@ -1002,6 +1002,29 @@ function padVtt(text, pos) {
   return text.replace(/\r\n/g, '\n').split(/\n{2,}/).map((block) => (/-->/.test(block) ? block.replace(/\n+$/, '') + pad : block)).join('\n\n');
 }
 
+// Subtitrarea cu care pornește filmul, după „Limbi preferate”: în ordinea limbilor, întâi un fișier, apoi o pistă din
+// film; un fișier fără limbă în nume (pus de tine lângă film) trece înaintea pistelor. pool: pistele din film permise.
+const LANG_ALIASES = { rum: 'ro', ron: 'ro', eng: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', ita: 'it', hun: 'hu', jpn: 'ja' };
+const langCode = (s) => { const c = String(s || '').toLowerCase(); return LANG_ALIASES[c] || c; };
+function fileLanguage(name) {
+  const part = String(name || '').toLowerCase().split(/[._\s-]+/).map(langCode).find((p) => /^(ro|en|fr|de|es|it|hu|ja)$/.test(p));
+  return part || '';
+}
+function pickSubtitle(choices, info, pool, languages) {
+  const order = String(languages || 'ro').toLowerCase().split(/[\s,]+/).filter(Boolean).map(langCode);
+  const files = choices.filter((c) => c.kind === 'external').map((c) => ({ c, lang: fileLanguage((info.external.find((e) => e.path === c.path) || {}).language) }));
+  const trackLang = (c) => langCode((info.subtitles[c.index] || {}).language);
+  const unnamed = files.find((f) => !f.lang);
+  for (const [i, lang] of order.entries()) {
+    const file = files.find((f) => f.lang === lang);
+    if (file) return file.c;
+    if (i === 0 && unnamed) return unnamed.c;
+    const track = pool.find((c) => trackLang(c) === lang);
+    if (track) return track;
+  }
+  return (files[0] && files[0].c) || pool.find((c) => (info.subtitles[c.index] || {}).default || (info.subtitles[c.index] || {}).forced) || pool[0] || null;
+}
+
 function shiftVtt(text, offset) {
   if (!offset) return text;
   const fmt = (t) => {
@@ -1028,7 +1051,7 @@ function setClarity(mode) { clarity = CLARITY[mode] || ''; }
 function stereoFilter(base) { return clarity ? `${clarity},${base}` : base; }
 
 module.exports = {
-  setClarity, stereoFilter, tvAppVideoOk,
+  setClarity, stereoFilter, tvAppVideoOk, pickSubtitle,
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, probeCached, pruneCache, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,

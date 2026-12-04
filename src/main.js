@@ -967,6 +967,7 @@ async function getInfo(file) {
 }
 
 // Lista de subtitrări disponibile pentru un fișier
+const subOffsetKey = (file, c) => file + '|' + (c ? (c.path ? path.basename(c.path) : c.id) : 'none');
 function subtitleChoices(info, extraExternal = []) {
   const out = [{ id: 'none', label: tr("Fără subtitrare") }];
   const ext = [...info.external, ...extraExternal.filter((e) => !info.external.some((x) => x.path === e.path))];
@@ -1621,7 +1622,7 @@ function mirrorsDo(fn) {
 function textTrackStyle() {
   const s = store.settings;
   return {
-    fontScale: s.subSize, foregroundColor: '#FFFFFFFF', fontFamily: 'Sans-Serif',
+    fontScale: s.subSize, foregroundColor: s.subColor === 'yellow' ? '#FFD84AFF' : '#FFFFFFFF', fontFamily: 'Sans-Serif',
     edgeType: s.subBackground ? 'NONE' : 'DROP_SHADOW', edgeColor: '#000000FF',
     backgroundColor: s.subBackground ? '#000000AA' : '#00000000', windowType: 'NONE',
   };
@@ -1662,7 +1663,6 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // televizorul reda simultan și devine principal: oprim întâi redarea însoțitoare de pe el
     if (mirrors.has(deviceId)) await stopMirror(deviceId);
     const sameFile = cur.info && cur.info.file === q.file;
-    const offset = sameFile ? cur.subOffset : 0;
 
     // La trecerea pe Dolby repornim întâi aplicația de pe televizor: un player curat comută
     // sigur ieșirea audio pe Dolby (altfel soundbarul poate rămâne fără sunet).
@@ -1703,11 +1703,11 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       const dev = getDevice(deviceId) || {};
       const imageOk = !!(dev.native || dev.trullyTv);
       const embedded = choices.filter((c) => (!streaming && (c.kind === 'embedded' || (c.kind === 'image' && imageOk))) || c.cached);
-      const romanian = embedded.find((c) => /^(ro|rum|ron)$/i.test(info.subtitles[c.index].language));
-      const preferred = embedded.find((c) => info.subtitles[c.index].default || info.subtitles[c.index].forced);
-      subtitle = (choices.find((c) => c.kind === 'external') || romanian || preferred || embedded[0] || choices[0]).id;
+      subtitle = (media.pickSubtitle(choices, info, embedded, store.settings.subLanguages) || choices[0]).id;
     }
     const chosen = choices.find((c) => c.id === subtitle) || choices[0];
+    // sincronizarea reglată se ține minte pentru filmul și subtitrarea asta
+    const offset = (store.data.subOffsets || {})[subOffsetKey(q.file, chosen)] || 0;
     // subtitrarea aleasă se extrage de acum, în paralel cu indexarea cadrelor, nu după ea
     if (!streaming && (chosen.kind === 'embedded' || chosen.kind === 'external')) media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles')).catch(() => {});
     // cu mpv nimic nu se convertește: fișierul, sunetul și subtitrările imagine merg așa cum sunt
@@ -1776,7 +1776,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     if (mode === 'ts') {
       item.ts = new media.TsStream({
         burnText: dlnaBurn ? { file: path.join(TMP, token + '-sub.srt'), scale: store.settings.subSize || 1,
-          position: store.settings.subPosition || 0, background: !!store.settings.subBackground } : null,
+          position: store.settings.subPosition || 0, background: !!store.settings.subBackground, yellow: store.settings.subColor === 'yellow' } : null,
         info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
         copyVideo: !quickStereo && media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(deviceId) / 1000,
         hwdec: store.settings.hwDecode === false ? null : undefined,
@@ -1812,13 +1812,24 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         }
         // doar pentru teste, în versiunea de dezvoltare: simulează un disc lent (TRULLY_TEST_SLOW_SUBS=milisecunde)
         if (!app.isPackaged && process.env.TRULLY_TEST_SLOW_SUBS) await new Promise((r) => setTimeout(r, +process.env.TRULLY_TEST_SLOW_SUBS));
-        return media.cachedSubtitleVtt(q.file, c, subtitleCache);
+        try {
+          return await media.cachedSubtitleVtt(q.file, c, subtitleCache);
+        } catch (e) {
+          // torrent terminat între timp, dar citit încă de la adresa veche: mai încercăm o dată de pe disc
+          if (!q.torrent || !media.isStreaming(q.file) || !torrentComplete(q)) throw e;
+          media.setInput(q.file, null);
+          return media.cachedSubtitleVtt(q.file, c, subtitleCache);
+        }
       };
       let prepared;
       item.subs.set(id, () => {
         prepared ??= prepareTrack().then((vtt) => media.shiftVtt(vtt, offset)).catch((e) => {
           prepared = null;
-          if (cur.token === token) send('toast', tr("Nu am putut pregăti subtitrarea „{}”.", c.label));
+          if (cur.token === token) {
+            send('toast', q.torrent && media.isStreaming(q.file)
+              ? tr("Subtitrarea din film apare după ce se termină descărcarea. Între timp poți căuta una online.")
+              : tr("Nu am putut pregăti subtitrarea „{}”.", c.label));
+          }
           throw e;
         });
         // aplicația de pe televizor și mpv mută singure subtitrarea; restul o primesc în fișier
@@ -2867,9 +2878,7 @@ function prewarmNextSubtitle(st) {
     const choices = subtitleChoices(info, []);
     // aceeași alegere ca la pornire: externă, altfel română, altfel cea implicită, altfel prima din fișier
     const embedded = choices.filter((c) => c.kind === 'embedded');
-    const lang = (c) => (info.subtitles[c.index] || {}).language || '';
-    const pick = choices.find((c) => c.kind === 'external') || embedded.find((c) => /^(ro|rum|ron)$/i.test(lang(c)))
-      || embedded.find((c) => info.subtitles[c.index].default || info.subtitles[c.index].forced) || embedded[0];
+    const pick = media.pickSubtitle(choices, info, embedded, store.settings.subLanguages);
     if (!pick) return;
     const t0 = Date.now();
     await media.cachedSubtitleVtt(next.file, pick, path.join(app.getPath('userData'), 'text-subtitles'));
@@ -2950,6 +2959,10 @@ function prefetchNextEpisode(st) {
   });
 }
 
+const torrentComplete = (q) => {
+  const saved = savedTorrents().find((x) => x.infoHash === q.torrent.infoHash);
+  return !!(saved && saved.progress && saved.progress[q.torrent.index] >= 1 && fs.existsSync(q.file));
+};
 async function waitForTorrentStart(q, signal) {
   let end = Date.now() + 120000;
   let lastHave = -1;
@@ -3658,6 +3671,11 @@ async function setSubtitle(id) {
 ipcMain.handle('subtitle:offset', (_e, offset) => {
   if (!cur.info) return;
   cur.subOffset = Math.round(offset * 10) / 10;
+  const key = subOffsetKey(cur.info.file, (cur.choices || []).find((c) => c.id === cur.subtitle));
+  const saved = { ...(store.data.subOffsets || {}) };
+  if (cur.subOffset) saved[key] = cur.subOffset; else delete saved[key];
+  store.data.subOffsets = saved;
+  store.save();
   // TV-ul nu reîncarcă singur fișierul VTT, așa că reîncărcăm din poziția curentă.
   return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition() });
 });
@@ -3688,7 +3706,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
+const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'subColor', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
   'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentDownLimit', 'torrentUpLimit', 'audioLang', 'audioClarity', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
@@ -4094,9 +4112,10 @@ async function autoSubtitle(file, info, choices, token) {
   store.data.autoSubs ||= {};
   const last = store.data.autoSubs[file];
   if (last && Date.now() - last < 7 * 864e5) return;
+  const r = await opensubs.search({ file, languages: lang });
+  // notată abia acum: o pană de rețea nu trebuie să blocheze căutarea o săptămână
   store.data.autoSubs[file] = Date.now();
   store.save();
-  const r = await opensubs.search({ file, languages: lang });
   // potrivirea exactă (hash) e sigură; altfel doar una făcută de oameni, nu tradusă automat
   // fără hash: dintre cele pentru același film, cea cu numele de versiune cel mai apropiat de fișier
   // (aceeași sursă — remux, bluray, web — înseamnă de obicei aceeași sincronizare), apoi cea mai descărcată
