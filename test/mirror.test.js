@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { plan, expected, canMirror, COOLDOWN } = require('../src/mirror');
+const { follow, plan, expected, canMirror, COOLDOWN } = require('../src/mirror');
 
 const NOW = 1_000_000;
 const st = (state, pos, ago = 0) => ({ state, pos, at: NOW - ago });
@@ -81,4 +81,11 @@ test('cât durează reluarea pe un televizor se învață din decalajul rămas d
   assert.equal(nextLead(7.9, 5), 8, 'plafon');
   assert.equal(nextLead(0.4, -10), 0.3, 'podea');
   assert.equal(plan(st('PLAYING', 100), st('PLAYING', 96), { now: NOW, lead: 3 }).to, 103);
+});
+
+test('calculatorul urmează televizorul: viteză puțin schimbată, salt doar la diferență mare', () => {
+  assert.deepEqual(follow(0.03), { jump: false, rate: 1 });
+  assert.deepEqual(follow(-0.2), { jump: false, rate: 0.95 });
+  assert.deepEqual(follow(1), { jump: false, rate: 1.08 });
+  assert.deepEqual(follow(-3), { jump: true, rate: 1 });
 });

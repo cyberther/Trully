@@ -113,11 +113,14 @@ class TorrentEngine extends EventEmitter {
   async isOpen(infoHash) {
     if (!this.current) return false;
     const t = await Promise.resolve(this.current.get(infoHash)).catch(() => null);
-    return !!(t && !t.destroyed);
+    // ready: abia atunci știm ce e deja pe disc; până atunci open() așteaptă
+    return !!(t && !t.destroyed && t.ready);
   }
 
   // source: link magnet, adresă http(s) a unui .torrent, cale spre un fișier .torrent sau conținutul lui
-  async open(source, { timeoutMs = 60000 } = {}) {
+  // timeoutMs: cât așteptăm lista de fișiere de la surse. checkMs: odată ce o avem, WebTorrent verifică
+  // ce e deja descărcat (pe un folder din rețea durează minute) și n-are nevoie de nicio sursă.
+  async open(source, { timeoutMs = 60000, checkMs = 15 * 60000 } = {}) {
     const client = await this.client();
     let input = Buffer.isBuffer(source) ? source : String(source).trim();
     if (!Buffer.isBuffer(input) && !/^magnet:/i.test(input) && !/^https?:/i.test(input)) input = await fs.promises.readFile(input);
@@ -125,19 +128,24 @@ class TorrentEngine extends EventEmitter {
     // aprobați de el, iar trackerele publice și DHT-ul pe care le folosim ar anunța torrentul în afara lui.
     if (Buffer.isBuffer(input) && /:privatei1e/.test(input.toString('latin1'))) throw Object.assign(new Error('private'), { code: 'PRIVATE' });
     const existing = await Promise.resolve(client.get(input)).catch(() => null);
-    if (client.destroyed) return this.open(source, { timeoutMs });
+    if (client.destroyed) return this.open(source, { timeoutMs, checkMs });
     const torrent = existing || client.add(input, { path: this.dir, deselect: true, announce: PUBLIC_TRACKERS });
     // un torrent care cade după ce s-a deschis dispare din client: păstrăm motivul ca să-l putem spune
     if (!existing) torrent.on('error', (e) => { if (torrent.infoHash) this.errors.set(torrent.infoHash, e.message); this.log('torrent: ' + e.message); });
     if (!torrent.ready) {
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, timeoutMs);
+        const expire = () => { cleanup(); reject(new Error('timeout')); };
+        let timer = setTimeout(expire, timeoutMs);
+        const checking = () => { clearTimeout(timer); timer = setTimeout(expire, checkMs); };
         const ok = () => { cleanup(); resolve(); };
         const fail = (e) => { cleanup(); reject(e); };
         const cleanup = () => { clearTimeout(timer); torrent.off('ready', ok); torrent.off('error', fail); torrent.off('metadata', meta); };
         // un magnet poate duce tot la un torrent privat: îl închidem imediat ce aflăm
-        const meta = () => { if (torrent.private) { cleanup(); reject(Object.assign(new Error('private'), { code: 'PRIVATE' })); } };
+        const meta = () => {
+          if (torrent.private) { cleanup(); reject(Object.assign(new Error('private'), { code: 'PRIVATE' })); } else checking();
+        };
         torrent.once('metadata', meta);
+        if (torrent.metadata) checking();
         torrent.once('ready', ok);
         torrent.once('error', fail);
       }).catch((e) => {
@@ -176,6 +184,19 @@ class TorrentEngine extends EventEmitter {
     return t;
   }
 
+  // Cerem din nou tot ce trebuie să continue, după orice renunțare la un fișier. WebTorrent (3.0.21) lasă
+  // greșită poziția în lista de bucăți cerute când taie un fișier vecin: bucăți din cel rămas nu mai sunt
+  // cerute niciodată (descărcare blocată până la stop și play). La fel pentru bucata comună celor două.
+  reselect(t) {
+    const hash = t.infoHash;
+    const paused = this.yielded.get(hash);
+    for (const i of this.downloads.get(hash) || []) {
+      if (t.files[i] && !(paused && paused.has(i))) t.files[i].select(0);
+    }
+    const playing = this.selected.get(hash);
+    if (playing != null && t.files[playing]) t.files[playing].select(1);
+  }
+
   // Pornește descărcarea unui singur fișier, în ordine, și întoarce ce trebuie pentru redare.
   async select(infoHash, index) {
     const t = await this.torrent(infoHash);
@@ -186,8 +207,8 @@ class TorrentEngine extends EventEmitter {
     const paused = this.yielded.get(infoHash);
     if (paused) paused.delete(index);
     t.files.forEach((f, i) => { if (i !== index && !(background && background.has(i))) f.deselect(); });
-    file.select(1); // cel care rulează are prioritate față de cele din fundal
     this.selected.set(infoHash, index);
+    this.reselect(t); // cel care rulează are prioritate față de cele din fundal
     // începutul și finalul (aici țin MKV și MP4 indexul) au prioritate
     const piece = t.pieceLength;
     const first = Math.floor(file.offset / piece);
@@ -262,6 +283,7 @@ class TorrentEngine extends EventEmitter {
           this.yielded.get(hash).add(i);
           added++;
         }
+        this.reselect(t);
       }
       if (added) this.log('torrent: descărcările din fundal așteaptă, filmul are prioritate');
     } else if (ahead >= BUFFER_OK && this.yielded.size) {
@@ -311,7 +333,10 @@ class TorrentEngine extends EventEmitter {
     const paused = this.yielded.get(infoHash);
     if (paused) { paused.delete(index); if (!paused.size) this.yielded.delete(infoHash); }
     const t = await this.torrent(infoHash).catch(() => null);
-    if (t && t.files[index] && this.selected.get(infoHash) !== index) t.files[index].deselect();
+    if (t && t.files[index] && this.selected.get(infoHash) !== index) {
+      t.files[index].deselect();
+      this.reselect(t);
+    }
     return !this.selected.has(infoHash) && !this.downloads.has(infoHash);
   }
 

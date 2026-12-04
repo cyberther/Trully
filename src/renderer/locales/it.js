@@ -770,5 +770,9 @@
   "Pe {} se va reda și filmul pe care îl pornești acum.": "Il film che avvii ora verrà riprodotto anche su {}.",
   "Am adus dispozitivele la același punct.": "Ho portato i dispositivi allo stesso punto.",
   "Filmul rulează simultan pe mai multe dispozitive. Pauza și derularea merg la toate; volumul rămâne al fiecăruia.": "Il film è in riproduzione su più dispositivi insieme. Pausa e spostamento vanno a tutti; il volume resta separato.",
-  "Sincronizează acum": "Sincronizza ora"
+  "Sincronizează acum": "Sincronizza ora",
+  "Corecție {}: {} s": "Correzione per {}: {} s",
+  "Televizorul apare în urmă? Apasă +.": "La TV è in ritardo? Premi +.",
+  "Calculatorul mai devreme": "Computer prima",
+  "Calculatorul mai târziu": "Computer dopo"
 });

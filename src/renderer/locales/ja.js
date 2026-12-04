@@ -770,5 +770,9 @@
   "Pe {} se va reda și filmul pe care îl pornești acum.": "今から開始する映画は {} でも再生されます。",
   "Am adus dispozitivele la același punct.": "デバイスを同じ位置に揃えました。",
   "Filmul rulează simultan pe mai multe dispozitive. Pauza și derularea merg la toate; volumul rămâne al fiecăruia.": "映画を複数のデバイスで同時に再生しています。一時停止とシークはすべてに届き、音量はそれぞれ別です。",
-  "Sincronizează acum": "今すぐ同期"
+  "Sincronizează acum": "今すぐ同期",
+  "Corecție {}: {} s": "{} の補正：{} 秒",
+  "Televizorul apare în urmă? Apasă +.": "テレビが遅れる場合は + を押してください。",
+  "Calculatorul mai devreme": "パソコンを早める",
+  "Calculatorul mai târziu": "パソコンを遅らせる"
 });

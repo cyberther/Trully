@@ -250,6 +250,14 @@ function renderDevices() {
   }
   const foot = $('mirrorFoot');
   if (foot) foot.hidden = !(state.np && mirrorList().some((id) => !d || id !== d.id));
+  const lead = state.np ? (state.mirrors || []).find((x) => x.follow) : null;
+  $('mirrorTrim').hidden = !lead;
+  if (lead) {
+    $('mirrorTrimText').textContent = tr("Corecție {}: {} s", lead.name, lead.offset.toLocaleString(locale(), { minimumFractionDigits: 1 }));
+    for (const [id, step] of [['mirrorLess', -1], ['mirrorMore', 1]]) {
+      $(id).onclick = async () => { state.mirrors = await api.invoke('mirror:offset', { deviceId: lead.id, step }); renderDevices(); };
+    }
+  }
   // pasul de la prima pornire
   const step = $('stepTv');
   const tvs = state.devices.filter((x) => !x.local && !x.native && !x.sleeping);
@@ -1911,6 +1919,7 @@ api.on('local:cmd', ({ seq, cmd, value }) => {
   else if (cmd === 'pause') pv.pause();
   else if (cmd === 'seek') pv.currentTime = value;
   else if (cmd === 'tracks') { pvTracks(value.ids || []); pvStyle(value.style); }
+  else if (cmd === 'rate') { if (pv.playbackRate !== value) pv.playbackRate = value; }
   else if (cmd === 'volume') { pv.volume = value.level; pv.muted = !!value.muted; }
   else if (cmd === 'stop') {
     pvReset();

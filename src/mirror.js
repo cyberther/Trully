@@ -50,9 +50,20 @@ function nextLead(lead, drift, { min = 0.3, max = 8, gain = 0.8 } = {}) {
   return Math.min(max, Math.max(min, l));
 }
 
+// Când principalul e calculatorul, el urmează televizorul: pe calculator putem schimba viteza foarte puțin (nu se
+// aude), pe când o derulare pe televizor îl oprește câteva secunde și lasă oricum o diferență.
+// diff = unde ar trebui să fie calculatorul − unde e (secunde). jump: diferența e prea mare, derulăm calculatorul.
+const FOLLOW_OK = 0.08, FOLLOW_JUMP = 1.5, FOLLOW_MAX = 0.08;
+function follow(diff) {
+  const d = Math.abs(diff);
+  if (d > FOLLOW_JUMP) return { jump: true, rate: 1 };
+  if (d < FOLLOW_OK) return { jump: false, rate: 1 };
+  return { jump: false, rate: Math.round((1 + Math.max(-FOLLOW_MAX, Math.min(FOLLOW_MAX, diff / 4))) * 1000) / 1000 };
+}
+
 // Un dispozitiv trebuie să fie în rețea și să nu fie calculatorul (fereastra Trully sau mpv).
 function canMirror(device) {
   return !!device && !device.local && !device.native;
 }
 
-module.exports = { plan, expected, canMirror, nextLead, DRIFT, PAUSED_DRIFT, COOLDOWN, LEAD };
+module.exports = { follow, plan, expected, canMirror, nextLead, DRIFT, PAUSED_DRIFT, COOLDOWN, LEAD };

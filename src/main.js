@@ -1269,7 +1269,7 @@ function mirrorView() {
   return mirrorIds().filter((id) => id !== cur.deviceId).map((id) => {
     const m = mirrors.get(id);
     const d = getDevice(id);
-    return { id, name: (m && m.name) || (d && d.name) || id, state: m ? m.state : cur.info ? 'LOADING' : 'IDLE', drift: m && m.drift != null ? m.drift : null, error: (m && m.error) || null };
+    return { id, follow: !!m && followed() === m, offset: mirrorTune(id).offset || 0, name: (m && m.name) || (d && d.name) || id, state: m ? m.state : cur.info ? 'LOADING' : 'IDLE', drift: m && m.drift != null ? m.drift : null, error: (m && m.error) || null };
   });
 }
 function sendMirrors() {
@@ -1466,7 +1466,29 @@ function startMirrorLoop() {
   mirrorTimer = setInterval(() => mirrorTick(false).catch(() => {}), 2500);
   if (mirrorTimer.unref) mirrorTimer.unref();
 }
-function stopMirrorLoop() { clearInterval(mirrorTimer); mirrorTimer = null; }
+function stopMirrorLoop() { clearInterval(mirrorTimer); mirrorTimer = null; localRate(1); }
+const localRate = (rate) => { if (cur.session instanceof LocalSession) cur.session.setRate(rate); };
+
+// Televizorul pe care îl urmează calculatorul: primul care redă. DLNA raportează secunde întregi, prea grosier.
+function followed() {
+  if (!(cur.session instanceof LocalSession)) return null;
+  return [...mirrors.values()].find((m) => m.session && !m.session.closed && m.tolerance === mirrorSync.DRIFT
+    && !['ERROR', 'LOADING', 'IDLE'].includes(m.state)) || null;
+}
+
+// Aduce calculatorul la poziția televizorului (minus corecția aleasă de utilizator). Întoarce diferența măsurată.
+async function followTv(m, st) {
+  const local = cur.status;
+  const now = Date.now();
+  const target = mirrorSync.expected({ state: st.playerState, pos: st.currentTime || 0, at: m.at }, now) - (mirrorTune(m.id).offset || 0);
+  const diff = target - mirrorSync.expected({ state: local.playerState, pos: local.currentTime || 0, at: cur.statusAt }, now);
+  const f = mirrorSync.follow(diff);
+  if (f.jump) {
+    localRate(1);
+    if (now - (m.lastJumpAt || 0) > 5000) { m.lastJumpAt = now; await cur.session.seek(Math.max(0, target + 0.2)); }
+  } else localRate(f.rate);
+  return Math.round(diff * 10) / 10;
+}
 
 // Compară fiecare dispozitiv însoțitor cu cel principal și îl aduce la același punct. force: „Sincronizează acum”.
 let mirrorBusy = false;
@@ -1475,15 +1497,23 @@ async function mirrorTick(force) {
   mirrorBusy = true;
   try {
     const primary = { state: cur.status.playerState, pos: cur.status.currentTime || 0, at: cur.statusAt || Date.now() };
+    const leader = followed();
+    if (!leader) localRate(1);
     for (const m of [...mirrors.values()]) {
       if (!m.session || m.session.closed) continue;
       let st = null;
+      const asked = Date.now();
       try { st = await m.session.status(); } catch (_) { /* tranzitoriu */ }
       if (!st || mirrors.get(m.id) !== m) continue;
       m.status = st;
-      m.at = Date.now();
+      m.at = Math.round((asked + Date.now()) / 2); // poziția e de la mijlocul drumului întrebare–răspuns
       m.state = st.playerState || m.state;
       if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') { m.error = tr("Televizorul a oprit redarea."); sendMirrors(); continue; }
+      if (m === leader && st.playerState === 'PLAYING' && cur.status.playerState === 'PLAYING') {
+        try { m.drift = await followTv(m, st); } catch (e) { log(tr("redare simultană pe {}: ", m.name) + e.message); }
+        continue;
+      }
+      if (m === leader) localRate(1);
       const d = mirrorSync.plan(primary, { state: st.playerState, pos: st.currentTime || 0, at: m.at }, { now: Date.now(), lastSeekAt: m.lastSeekAt, force, lead: m.lead, drift: m.tolerance });
       m.drift = d.drift;
       // după o derulare, decalajul rămas arată cât durează reluarea pe acest televizor; data viitoare derulăm mai înainte cu atât
@@ -2451,6 +2481,14 @@ ipcMain.handle('mirror:toggle', async (_e, { deviceId, on }) => {
   return { mirrorDevices: [...set], mirrors: mirrorView() };
 });
 ipcMain.handle('mirror:sync', async () => { await mirrorTick(true); return mirrorView(); });
+// Corecția fină: cât întârzie imaginea televizorului față de ce raportează el (procesarea imaginii).
+ipcMain.handle('mirror:offset', (_e, { deviceId, step }) => {
+  if (!mirrorIds().includes(deviceId)) return mirrorView();
+  const next = Math.max(-2, Math.min(2, (mirrorTune(deviceId).offset || 0) + (step > 0 ? 0.1 : -0.1)));
+  saveMirrorTune(deviceId, { offset: Math.round(next * 10) / 10 });
+  sendMirrors();
+  return mirrorView();
+});
 
 // ---------- Torrente: redare cât se descarcă ----------
 // Fișierul se salvează în Video\Trully Torrents. Cât nu e complet, FFmpeg și televizorul îl citesc
@@ -2747,17 +2785,18 @@ function prefetchNextEpisode(st) {
   const q = queue[cur.index];
   const next = queue[cur.index + 1];
   if (!q || !q.torrent || !next || !next.torrent || next.torrent.infoHash !== q.torrent.infoHash) return;
-  if (cur.prefetched === next.file || cur.loading) return;
+  if (cur.prefetched === next.file || cur.loading || Date.now() < (cur.prefetchRetryAt || 0)) return;
   const duration = (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0;
   if (!duration || duration - (st.currentTime || 0) > PREFETCH_SECONDS) return;
   cur.prefetched = next.file;
   const saved = savedTorrents().find((x) => x.infoHash === next.torrent.infoHash);
   if (saved && saved.progress && saved.progress[next.torrent.index] >= 1) return;
-  torrentEngine().download(next.torrent.infoHash, next.torrent.index).then(() => {
-    log(tr("descarc de acum episodul următor: {}", next.name));
-    startTorrentStats();
-    sendTorrents();
-  }).catch((e) => log(tr("torrent: ") + e.message));
+  // prin downloadTorrentFile, care deschide torrentul: episodul curent redat de pe disc nu-l ține deschis
+  downloadTorrentFile(next.torrent).then(() => log(tr("descarc de acum episodul următor: {}", next.name))).catch((e) => {
+    // n-a mers (fără VPN, torrent greu de deschis): mai încercăm peste un minut
+    if (cur.prefetched === next.file) { cur.prefetched = null; cur.prefetchRetryAt = Date.now() + 60000; }
+    log(tr("torrent: ") + e.message);
+  });
 }
 
 async function waitForTorrentStart(q, signal) {

@@ -770,7 +770,11 @@
   "Pe {} se va reda și filmul pe care îl pornești acum.": "The movie you start now will also play on {}.",
   "Am adus dispozitivele la același punct.": "Brought the devices to the same point.",
   "Filmul rulează simultan pe mai multe dispozitive. Pauza și derularea merg la toate; volumul rămâne al fiecăruia.": "The movie is playing on several devices at once. Pause and seeking go to all of them; volume stays separate.",
-  "Sincronizează acum": "Sync now"
+  "Sincronizează acum": "Sync now",
+  "Corecție {}: {} s": "Correction for {}: {} s",
+  "Televizorul apare în urmă? Apasă +.": "TV picture behind? Press +.",
+  "Calculatorul mai devreme": "Computer earlier",
+  "Calculatorul mai târziu": "Computer later"
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };
