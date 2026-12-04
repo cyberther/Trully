@@ -820,5 +820,6 @@
   "pe {} prin Chromecast": "sur {} via Chromecast",
   "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "La lecture s’est arrêtée sur le téléviseur. Appuyez sur Lecture pour reprendre.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "l’application Trully sur {} n’est pas à l’écran ; ouverture",
-  "aplicația Trully de pe {} e pe ecran": "l’application Trully sur {} est à l’écran"
+  "aplicația Trully de pe {} e pe ecran": "l’application Trully sur {} est à l’écran",
+  "{} se declară {}; am apăsat {}": "{} se déclare {} ; touche envoyée : {}"
 });

@@ -3545,7 +3545,7 @@ async function tvAppReady(device) {
         try {
           // a doua oară nu mai apăsăm POWER pe un televizor care încă se declară oprit: l-ar stinge la loc
           if (!woke || r.started !== false) {
-            await r.wake();
+            logWake(device, await r.wake());
             woke = true;
             await new Promise((res) => setTimeout(res, 1500));
           }
@@ -3568,11 +3568,12 @@ async function tvAppReady(device) {
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
 }
 
+const logWake = (device, w) => w && log(tr("{} se declară {}; am apăsat {}", device.name, w.state, w.key));
 async function tvAppToFront(device) {
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   try {
     // televizorul poate fi în standby, cu aplicația încă răspunzând: întâi îl aprindem (dacă e deja aprins, nimic)
-    await r.wake();
+    logWake(device, await r.wake());
     await new Promise((res) => setTimeout(res, 1500));
     await r.launch('trully://open');
     for (let i = 0; i < 16; i++) {

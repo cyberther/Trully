@@ -820,7 +820,8 @@
   "pe {} prin Chromecast": "on {} via Chromecast",
   "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "Playback stopped on the TV. Press Play to resume.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "the Trully app on {} is not on screen; opening it",
-  "aplicația Trully de pe {} e pe ecran": "the Trully app on {} is on screen"
+  "aplicația Trully de pe {} e pe ecran": "the Trully app on {} is on screen",
+  "{} se declară {}; am apăsat {}": "{} reports {}; pressed {}"
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };

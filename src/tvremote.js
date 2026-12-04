@@ -262,8 +262,10 @@ class TvRemote extends EventEmitter {
   }
   async wake() {
     await this.powerState();
-    if (this.started === false) return this.key(KEY.POWER);
-    return this.key(KEY.WAKEUP);
+    const key = this.started === false ? 'POWER' : 'WAKEUP';
+    await this.key(KEY[key]);
+    // ce a declarat televizorul și ce am apăsat, pentru jurnal
+    return { state: this.started === undefined ? '?' : this.started ? 'on' : 'standby', key };
   }
   async standby() {
     await this.powerState();
