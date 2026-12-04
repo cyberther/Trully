@@ -813,7 +813,12 @@
   "0,5 MB/s": "0.5 MB/s",
   "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} is not responding. Check that it is on and the Trully app is open.",
   "mutarea pe {} n-a mers; revin pe {}": "moving to {} failed; going back to {}",
-  "Nu pot reda pe {}. Revin pe {}.": "Can’t play on {}. Going back to {}."
+  "Nu pot reda pe {}. Revin pe {}.": "Can’t play on {}. Going back to {}.",
+  "aplicația Trully de pe {} răspunde după {} s": "the Trully app on {} answers after {} s",
+  "comanda de deschidere trimisă spre {} (încercarea {})": "open command sent to {} (attempt {})",
+  "comanda de deschidere n-a ajuns la {}: {}": "the open command did not reach {}: {}",
+  "pe {} prin Chromecast": "on {} via Chromecast",
+  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "Playback stopped on the TV. Press Play to resume."
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };

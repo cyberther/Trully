@@ -1955,7 +1955,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       const previousToken = cur.token;
       Object.assign(cur, {
         token, item, info, index, audioIndex, subtitle: chosen.trackId && !initialTrack ? 'none' : chosen.id, mode, choices, audioLabel, subtitlePicked: false,
-        extraSubs, subOffset: offset, subPositionLoaded: store.settings.subPosition || 0,
+        extraSubs, subOffset: offset, subPositionLoaded: store.settings.subPosition || 0, lastPos: startAt || 0,
       });
       if (previousToken) discardStream(previousToken);
       if (!wakeLock) wakeLock = powerSaveBlocker.start('prevent-app-suspension');
@@ -2162,6 +2162,7 @@ function nowPlaying() {
     file: cur.info.file, entry: e, next: nextQ ? library.entry(nextQ.file) : null,
     remainingInQueue: queue.slice(cur.index + 1).map((q) => library.duration(q.file) || 0).reduce((a, b) => a + b, 0),
     device: device ? device.name : null, deviceId: cur.deviceId,
+    viaCast: deviceList().some((d) => d.castId === cur.deviceId),
     index: cur.index, name: cur.info.name, duration: cur.info.duration, mode: cur.mode, audioLabel: cur.audioLabel,
     tsCopy: cur.mode === 'ts' && !!(cur.item && cur.item.ts && cur.item.ts.copyVideo),
     audio: cur.info.audio, audioIndex: cur.audioIndex,
@@ -2213,6 +2214,7 @@ function onStatus(st) {
   if (!st) return;
   cur.status = st;
   cur.statusAt = Date.now();
+  if (st.currentTime > 0) cur.lastPos = st.currentTime;
   const out = {
     state: st.playerState, position: st.currentTime || 0,
     duration: (st.media && st.media.duration) || (cur.info && cur.info.duration) || 0,
@@ -2255,7 +2257,9 @@ function onStatus(st) {
     cur.copyRetried = true;
     play(retry).catch((e) => { log(e.message); send('status', { state: 'ERROR', message: e.message }); });
   } else if (st.playerState === 'IDLE' && st.idleReason === 'ERROR') {
-    send('status', { state: 'ERROR', message: tr("Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.") });
+    // „Transcodează mereu” ajută doar dacă filmul n-a pornit deloc
+    send('status', { state: 'ERROR', message: cur.startLogged ? tr("Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.")
+      : tr("Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.") });
   }
   if (st.request) tvButtonRequest(st.request);
   checkNextPrompt(st);
@@ -2538,9 +2542,12 @@ async function control(action, value) {
   // filmul din nou pe același televizor, din locul unde rămăsese.
   const canRestart = () => cur.info && cur.index >= 0 && cur.deviceId && !cur.loading;
   const restart = () => {
-    const at = currentPosition();
+    // la închidere televizorul poate raporta 0: atunci contează ultima poziție văzută
+    const at = currentPosition() || cur.lastPos || 0;
     log(tr("televizorul a închis redarea; o pornesc din nou de la {}", Math.round(at) + 's'));
-    return play({ index: cur.index, deviceId: cur.deviceId, startAt: at, audioIndex: cur.audioIndex, subtitle: cur.subtitle, extraSubs: cur.extraSubs });
+    // pornit prin Chromecast ca rezervă: reluarea încearcă întâi aplicația Trully a aceluiași televizor
+    const owner = deviceList().find((d) => d.castId === cur.deviceId);
+    return play({ index: cur.index, deviceId: owner ? owner.id : cur.deviceId, startAt: at, audioIndex: cur.audioIndex, subtitle: cur.subtitle, extraSubs: cur.extraSubs });
   };
   if (action === 'play' && (!s || s.closed) && canRestart()) return restart();
   if (!s) return;
@@ -3513,31 +3520,41 @@ async function tvAppReady(device) {
   const known = tvAppDevices()[device.tvId] || {};
   if (known.mac) wakeOnLan(known.mac, device.localAddress);
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
-  let remoteOk = false;
+  let woke = false;
   let notPaired = false;
+  let tries = 0;
+  let sentAt = 0;
+  const began = Date.now();
+  const answered = () => log(tr("aplicația Trully de pe {} răspunde după {} s", device.name, ((Date.now() - began) / 1000).toFixed(0)));
   try {
-    const end = Date.now() + 25000;
-    for (let i = 0; Date.now() < end; i++) {
-      if (await ping()) return;
-      if (!remoteOk) {
+    const end = began + 35000;
+    while (Date.now() < end) {
+      if (await ping()) return answered();
+      // la fiecare 6 s, după ceas: o comandă pierdută (televizor abia aprins) se trimite din nou
+      if (Date.now() - sentAt >= 6000) {
+        sentAt = Date.now();
+        tries++;
         try {
-          await r.wake();
-          await new Promise((res) => setTimeout(res, 1500));
+          // a doua oară nu mai apăsăm POWER pe un televizor care încă se declară oprit: l-ar stinge la loc
+          if (!woke || r.started !== false) {
+            await r.wake();
+            woke = true;
+            await new Promise((res) => setTimeout(res, 1500));
+          }
           await r.launch('trully://open');
-          remoteOk = true;
+          log(tr("comanda de deschidere trimisă spre {} (încercarea {})", device.name, tries));
         } catch (e) {
+          log(tr("comanda de deschidere n-a ajuns la {}: {}", device.name, e.message));
           if (e.code === 'NOT_PAIRED' && !/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH/.test(e.message)) notPaired = true;
-          if (known.mac && i % 4 === 3) wakeOnLan(known.mac, device.localAddress);
+          if (known.mac) wakeOnLan(known.mac, device.localAddress);
         }
-      } else if (i % 8 === 7) {
-        r.launch('trully://open').catch(() => {}); // încă o dată, dacă televizorul abia s-a aprins
       }
       await new Promise((res) => setTimeout(res, 1000));
     }
   } finally {
     r.close();
   }
-  if (await ping()) return;
+  if (await ping()) return answered();
   throw new Error(notPaired
     ? tr("Ca Trully să poată aprinde televizorul și deschide aplicația, asociază telecomanda: Setări → Sunet → Asociază televizorul. Până atunci, deschide aplicația Trully de pe televizor.")
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));

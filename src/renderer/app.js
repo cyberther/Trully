@@ -867,7 +867,7 @@ function renderPlayer() {
   const MODE = { direct: tr("fișierul merge direct"), copy: tr("video copiat"), hls: tr("conversie din mers"), ts: np && np.tsCopy ? tr("video copiat") : tr("conversie din mers"), surround: np && np.audioLabel, native: np && np.audioLabel };
   if (loading) stEl.textContent = st.message || (state.changingAudio ? tr("Schimb pista audio…") : tr("Pornește pe televizor…"));
   else if (np) {
-    const where = np.device ? tr("pe {}", np.device) : '';
+    const where = np.device ? tr(np.viaCast ? "pe {} prin Chromecast" : "pe {}", np.device) : '';
     const what = { PLAYING: tr("În redare"), PAUSED: tr("Pe pauză"), BUFFERING: tr("Se încarcă"), IDLE: tr("Oprit") }[st.state] || '';
     const tor = state.torrent && state.torrent.name === np.name && !state.torrent.done
       ? tr("torrent {}% · ↓ {} MB/s · {} surse", Math.floor(state.torrent.progress * 100), mb(state.torrent.down), state.torrent.peers) : null;

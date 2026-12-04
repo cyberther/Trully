@@ -813,5 +813,10 @@
   "0,5 MB/s": "0.5 MB/s",
   "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} が応答しません。電源が入っていて Trully アプリが開いているか確認してください。",
   "mutarea pe {} n-a mers; revin pe {}": "{} への移動に失敗しました。{} に戻ります",
-  "Nu pot reda pe {}. Revin pe {}.": "{} で再生できません。{} に戻ります。"
+  "Nu pot reda pe {}. Revin pe {}.": "{} で再生できません。{} に戻ります。",
+  "aplicația Trully de pe {} răspunde după {} s": "{} の Trully アプリが {} 秒後に応答しました",
+  "comanda de deschidere trimisă spre {} (încercarea {})": "{} に起動コマンドを送りました（{} 回目）",
+  "comanda de deschidere n-a ajuns la {}: {}": "起動コマンドが {} に届きませんでした: {}",
+  "pe {} prin Chromecast": "{} で（Chromecast 経由）",
+  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "テレビでの再生が停止しました。再生を押すと再開します。"
 });

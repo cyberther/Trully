@@ -813,5 +813,10 @@
   "0,5 MB/s": "0,5 MB/s",
   "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} non risponde. Controlla che sia acceso e che l’app Trully sia aperta.",
   "mutarea pe {} n-a mers; revin pe {}": "spostamento su {} non riuscito; torno su {}",
-  "Nu pot reda pe {}. Revin pe {}.": "Impossibile riprodurre su {}. Torno su {}."
+  "Nu pot reda pe {}. Revin pe {}.": "Impossibile riprodurre su {}. Torno su {}.",
+  "aplicația Trully de pe {} răspunde după {} s": "l’app Trully su {} risponde dopo {} s",
+  "comanda de deschidere trimisă spre {} (încercarea {})": "comando di apertura inviato a {} (tentativo {})",
+  "comanda de deschidere n-a ajuns la {}: {}": "il comando di apertura non è arrivato a {}: {}",
+  "pe {} prin Chromecast": "su {} tramite Chromecast",
+  "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "La riproduzione si è fermata sul televisore. Premi Play per riprendere."
 });
