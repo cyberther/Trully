@@ -22,6 +22,8 @@ const DEFAULTS = {
   torrentVpnOnly: false, // torrentele pornesc doar cu un VPN activ
   torrentDownLimit: 0, // MB/s; 0 = fără limită
   torrentUpLimit: 0,
+  audioLang: '', // limba pistei audio preferate (ro, en, ...); gol = pista implicită din fișier
+  audioClarity: '', // la conversia în stereo: '' | dialog | night
   torrentDir: '', // folderul descărcărilor; gol = Videos\Trully Torrents
   torrentCleanOnQuit: false, // la închidere șterge filmele descărcate din torrente
   magnetLinks: true,          // linkurile magnet din browser se deschid cu Trully

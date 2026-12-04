@@ -53,7 +53,7 @@ const ENCODERS = {
   // pe Mac-urile cu Intel folosim un bitrate fix.
   h264_videotoolbox: ['-c:v', 'h264_videotoolbox', ...(process.arch === 'arm64' ? ['-q:v', '60'] : ['-b:v', '8M']), '-profile:v', 'high', '-realtime', '1'],
   h264_amf: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '24', '-profile:v', 'high', '-forced_idr', '1'],
-  libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-level', '4.1'],
+  libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high'],
 };
 
 let encoderPromise = null;
@@ -249,6 +249,14 @@ function deviceCaps(device, setting = 'auto') {
   const androidTv = /bravia|google tv|android|shield|philips|tcl|hisense|sharp|xiaomi|mi box|toshiba|skyworth|onn|streamer|nokia|motorola|kiwi|thomson|grundig|jvc/i.test(m);
   const ultra = /chromecast ultra/i.test(m);
   return { hevc: androidTv || ultra, hdr: androidTv || ultra, mkv: androidTv, uhd: androidTv || ultra };
+}
+
+// Aplicația Trully de pe televizor spune ce imagine decodează și ce HDR afișează. Fără raport, presupunem că merge.
+function tvAppVideoOk(v, caps) {
+  if (!v || !caps || !Array.isArray(caps.video) || !caps.video.length) return true;
+  const name = { h264: 'h264', hevc: 'hevc', av1: 'av1', vp9: 'vp9', mpeg2video: 'mpeg2' }[v.codec];
+  if (name && !caps.video.includes(name)) return false;
+  return !(v.hdr && Array.isArray(caps.hdr) && !caps.hdr.length);
 }
 
 // Poate televizorul afișa imaginea așa cum e (fără conversie)?
@@ -485,7 +493,7 @@ class HlsSession {
       if (this.encoder === 'libx264') args.push('-sc_threshold', '0');
     }
     if (info.audio.length) {
-      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', 'aresample=async=1:first_pts=0');
+      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', stereoFilter('aresample=async=1:first_pts=0'));
     }
     args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
       '-output_ts_offset', String(start), '-muxdelay', '0',
@@ -604,7 +612,7 @@ class TsStream {
       }
     }
     if (info.audio.length) {
-      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', 'aresample=async=1:first_pts=0');
+      args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-af', stereoFilter('aresample=async=1:first_pts=0'));
     }
     args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1');
     return args;
@@ -840,7 +848,7 @@ class CopyHlsSession {
     if (this.info.audio.length) {
       const trim = `atrim=start=${a.toFixed(6)}` + (last ? '' : `:end=${b.toFixed(6)}`);
       args.push('-map', `${shifted ? 1 : 0}:a:${this.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
-        '-af', `aresample=async=1,${trim}`);
+        '-af', stereoFilter(`aresample=async=1,${trim}`));
     }
     args.push('-sn', '-dn', '-map_metadata', '-1', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', tmp);
     await run(FFMPEG, args, { timeout: this.streaming ? 120000 : 60000 });
@@ -1009,7 +1017,18 @@ function shiftVtt(text, offset) {
     (_, a, b) => `${fmt(parse(a) + offset)} --> ${fmt(parse(b) + offset)}`);
 }
 
+// Conversia în stereo (AAC), la alegere: dialoguri mai clare (canalul central, unde se vorbește, mai tare față de
+// efecte) sau mod de noapte (diferență mai mică între șoapte și explozii). Nu atinge redarea directă și nici Dolby.
+const CLARITY = {
+  dialog: 'aresample=ochl=stereo:center_mix_level=1.414:surround_mix_level=0.5:rematrix_maxval=1',
+  night: 'aresample=ochl=stereo:rematrix_maxval=1,acompressor=threshold=0.05:ratio=4:attack=20:release=300:makeup=2,alimiter=limit=0.95:level=false',
+};
+let clarity = '';
+function setClarity(mode) { clarity = CLARITY[mode] || ''; }
+function stereoFilter(base) { return clarity ? `${clarity},${base}` : base; }
+
 module.exports = {
+  setClarity, stereoFilter, tvAppVideoOk,
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, probeCached, pruneCache, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,

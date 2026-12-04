@@ -45,6 +45,28 @@ const BUFFER_OK = 128 << 20;
 // Criptarea protocolului (MSE/PE, ca în qBittorrent): 0 oprită, 1 preferată, 2 obligatorie.
 const ENCRYPTION = { off: 0, prefer: 1, require: 2 };
 
+// Criptare „preferată”. WebTorrent (3.0.21) nu revine la conexiune simplă dacă sursa nu știe criptare (rămâne
+// fără ea), iar când sursa știe, o lasă să aleagă traficul în clar. Aici, spre fiecare sursă, încercările alternează:
+// întâi numai criptat, apoi (dacă a căzut) simplu. Conexiunile primite rămân cum le face biblioteca.
+let fallbackPatched = false;
+async function encryptionWithFallback() {
+  if (fallbackPatched) return;
+  const file = path.join(path.dirname(require.resolve('webtorrent')), 'lib', 'peer.js');
+  const { default: Peer } = await import(pathToFileURL(file).href);
+  if (fallbackPatched) return;
+  fallbackPatched = true;
+  const create = Peer.createTCPOutgoingPeer;
+  const attempts = new Map(); // torrent + adresa sursei -> câte încercări am făcut
+  Peer.createTCPOutgoingPeer = (addr, swarm, throttleGroups, source, secure = 0) => {
+    if (secure !== ENCRYPTION.prefer) return create(addr, swarm, throttleGroups, source, secure);
+    const key = swarm.infoHash + ' ' + addr;
+    const n = attempts.get(key) || 0;
+    if (attempts.size > 5000) attempts.clear();
+    attempts.set(key, n + 1);
+    return create(addr, swarm, throttleGroups, source, n % 2 === 0 ? ENCRYPTION.require : ENCRYPTION.off);
+  };
+}
+
 class TorrentEngine extends EventEmitter {
   // privacy: { encryption: 'prefer' | 'require' | 'off', stealth: bool }
   constructor({ dir, log, privacy }) {
@@ -98,6 +120,7 @@ class TorrentEngine extends EventEmitter {
       this.clientPromise = (async () => {
         const entry = pathToFileURL(require.resolve('webtorrent')).href;
         const { default: WebTorrent } = await import(entry);
+        await encryptionWithFallback();
         const stealth = !!this.privacy.stealth;
         const client = new WebTorrent({
           utp: false,
@@ -459,4 +482,4 @@ class TorrentEngine extends EventEmitter {
   }
 }
 
-module.exports = { TorrentEngine, VIDEO };
+module.exports = { TorrentEngine, VIDEO, encryptionWithFallback };

@@ -382,6 +382,18 @@
             <option value="ddp">Soundbar sau receiver cu Dolby Digital Plus / Atmos</option>
           </select></label>
         <p class="hint" id="sAudioHint"></p>
+        <p class="hint" id="sAudioNote" hidden></p>
+        <label class="field"><span>Limba audio preferată</span>
+          <select id="sAudioLang">
+            <option value="">Pista implicită din film</option><option value="ro">Română</option><option value="en">English</option><option value="fr">Français</option><option value="es">Español</option><option value="it">Italiano</option><option value="de">Deutsch</option><option value="ja">日本語</option>
+          </select></label>
+        <label class="field"><span>La conversia în stereo</span>
+          <select id="sClarity">
+            <option value="">Sunet obișnuit</option>
+            <option value="dialog">Dialoguri mai clare</option>
+            <option value="night">Mod de noapte (volum mai egal)</option>
+          </select></label>
+        <p class="hint">Se aplică doar când Trully convertește sunetul. Filmele redate direct și sunetul Dolby rămân neschimbate.</p>
         <h3>Volumul soundbarului</h3>
         <p class="hint" id="sRemoteHint"></p>
         <div class="row-actions tight">
@@ -437,16 +449,17 @@
           <select id="sMaxHeight">
             <option value="2160">4K (Chromecast Ultra, Google TV)</option>
             <option value="1080">1080p</option>
-            <option value="720">720p, pentru Wi-Fi slab</option>
+            <option value="720">720p (fișiere convertite mai mici)</option>
           </select></label>
-        <label class="field"><span>Televizorul știe HEVC, HDR și MKV</span>
+        <label class="field"><span id="sTvCapsFor">Televizorul știe HEVC, HDR și MKV</span>
           <select id="sTvCaps">
             <option value="auto">Automat, după model</option>
             <option value="yes">Da (Google TV, Android TV, Chromecast Ultra)</option>
             <option value="no">Nu (Chromecast mai vechi)</option>
           </select></label>
         <p class="hint" id="sTvCapsHint"></p>
-        <label class="switch"><input type="checkbox" id="sCopy"><span>Nu re-encoda imaginea H.264 când nu e nevoie</span></label>
+        <p class="hint">Calitatea maximă se aplică doar filmelor convertite, nu celor trimise direct sau copiate.</p>
+        <label class="switch"><input type="checkbox" id="sCopy"><span>Nu re-encoda imaginea (H.264, HEVC) când nu e nevoie</span></label>
         <label class="switch"><input type="checkbox" id="sHwDecode"><span>Decodează pe placa video la conversie (mai rapid; oprește-l dacă imaginea iese stricată)</span></label>
         <label class="switch"><input type="checkbox" id="sForce"><span>Convertește mereu (dacă un fișier nu pornește)</span></label>
         <p class="hint">Encoder video: <b id="sEncoder">se verifică…</b></p>

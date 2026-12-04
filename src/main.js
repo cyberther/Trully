@@ -522,6 +522,7 @@ app.whenReady().then(async () => {
   tmdb = new Tmdb({ dir: app.getPath('userData'), getKey: () => store.settings.tmdbKey, getLanguage: () => store.settings.language, log });
   fillDurations();
   opensubs = new OpenSubtitles(store, secret, app.getVersion());
+  media.setClarity(store.settings.audioClarity);
   cleanStaleTemp();
   server = new MediaServer(log);
   server.remote = phoneRemote();
@@ -538,6 +539,7 @@ app.whenReady().then(async () => {
   });
   for (const m of manualDevices()) {
     if (m.kind === 'cast') discovery.addManual(m.address);
+    else if (m.kind === 'trullytv') discovery.addManualTv({ id: m.tvId, name: m.name }, m.address);
     else discovery.pinDlna(m.address);
   }
   discovery.start();
@@ -1059,7 +1061,9 @@ function deviceList() {
     .map(([tvId, d]) => ({ ...d, id: 'trullytv:' + tvId, tvId, model: 'trullytv', trullyTv: true, paired: true, sleeping: true, group: false,
       // ținut minte dintr-o rețea în care calculatorul nu mai e (alt Wi-Fi): nu-l putem porni de aici
       otherNetwork: !subnetAddressFor(d.address), forgettable: true }));
-  const all = [localDevice(), nativeDevice(), ...live, ...remembered].filter(Boolean);
+  // fără boxe: filmul are nevoie de ecran
+  const all = [localDevice(), nativeDevice(), ...live.filter((d) => !d.noVideo), ...remembered].filter(Boolean);
+  keepSelected(all);
   // Un televizor cu aplicația Trully și cu Chromecast apare o singură dată: întâi aplicația,
   // Chromecast doar dacă aplicația nu pornește (DLNA e deja ascuns pentru el). Neasociată, alegerea
   // televizorului deschide asocierea (codul de pe ecranul lui).
@@ -1075,9 +1079,24 @@ function deviceList() {
   // adăugate după IP: se pot „uita” din listă
   const manual = new Set(manualDevices().map((m) => m.address));
   return all.filter((d) => !hidden.has(d.id))
-    .map((d) => (!d.forgettable && (d.model === 'manual' || (d.dlna && manual.has(d.address))) ? { ...d, forgettable: true } : d))
+    .map((d) => (!d.forgettable && (d.model === 'manual' || ((d.dlna || d.trullyTv) && manual.has(d.address))) ? { ...d, forgettable: true } : d))
     .sort(deviceOrder);
 }
+// Televizorul ales rămâne în listă și când nu mai răspunde: altfel selecția trecea pe tăcute la „Acest calculator”,
+// iar filmul pornea pe PC. Redarea pe el spune clar că nu e în rețea.
+function keepSelected(all) {
+  const id = store.settings.lastDevice;
+  if (!id || id === 'local' || id === 'native') return;
+  const d = all.find((x) => x.id === id);
+  if (d && !d.sleeping) {
+    const info = { id, name: d.name, model: d.model, address: d.address, dlna: d.dlna ? true : undefined, group: !!d.group };
+    if (JSON.stringify(store.data.selectedDevice) !== JSON.stringify(info)) { store.data.selectedDevice = info; store.save(); }
+  } else if (!d) {
+    const last = store.data.selectedDevice;
+    if (last && last.id === id) all.push({ id, name: last.name, model: last.model, address: last.address, group: last.group, missing: true });
+  }
+}
+
 // Ordine stabilă în listă: întâi calculatorul, apoi dispozitivele din rețea după nume. Un televizor care adoarme sau se
 // trezește (ori care răspunde mai târziu la căutare) rămâne pe același loc.
 function deviceOrder(a, b) {
@@ -1191,16 +1210,43 @@ function audioSystemFor(id) {
 // Alegerile fiecărui televizor DLNA (subtitrarea separat / în imagine, HDR), salvate după id-ul lui
 function dlnaPrefsFor(d) {
   const saved = (store.data.dlnaPrefs && d && store.data.dlnaPrefs[d.id]) || {};
-  return { ...dlnaPrefs(d, saved), hdrLocked: !!(store.settings.tvCaps && store.settings.tvCaps !== 'auto') };
+  return { ...dlnaPrefs(d, saved), hdrLocked: !!(d && tvCapsFor(d.id) !== 'auto') };
 }
+// „Televizorul știe HEVC, HDR și MKV”: alegerea fiecărui televizor.
+function tvCapsMap() {
+  if (!store.settings.tvCapsByDevice || typeof store.settings.tvCapsByDevice !== 'object') {
+    // prima pornire cu setarea pe televizor: alegerea de până acum rămâne la televizorul ales; celelalte pe „Automat”
+    const map = {};
+    const was = store.settings.tvCaps;
+    const last = store.settings.lastDevice;
+    if (['yes', 'no'].includes(was) && last && last !== 'local' && last !== 'native') map[audioKey(last)] = was;
+    store.setSettings({ tvCapsByDevice: map });
+  }
+  return store.settings.tvCapsByDevice;
+}
+function tvCapsFor(id) {
+  const v = id && tvCapsMap()[audioKey(id)];
+  return ['yes', 'no'].includes(v) ? v : 'auto';
+}
+// Ce știe dispozitivul, iar conversia nu trece de rezoluția pe care o poate afișa.
 function deviceSettings(id) {
+  const s = deviceProfile(id);
+  return { ...s, maxHeight: Math.min(s.maxHeight || 1080, s.uhd === false ? 1080 : 2160) };
+}
+function deviceProfile(id) {
   const d = getDevice(id);
   if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
   if (d && d.native) return { ...store.settings, hevc: true, hdr: true, mkv: true, uhd: true, native: true };
   const audio = { audioSystem: audioSystemFor(id) };
-  if (d && d.trullyTv) return { ...store.settings, ...audio, hevc: true, hdr: true, mkv: true, uhd: true, trullyTv: true };
-  if (d && d.dlna) return { ...store.settings, ...audio, ...(store.settings.tvCaps && store.settings.tvCaps !== 'auto' ? media.deviceCaps(d, store.settings.tvCaps) : dlnaCaps(d, dlnaPrefsFor(d))), dlna: true };
-  return { ...store.settings, ...audio, ...media.deviceCaps(d, store.settings.tvCaps) };
+  if (d && d.trullyTv) {
+    const caps = (tvCapsCache.get(d.id) || {}).caps || {};
+    const hevc = !Array.isArray(caps.video) || !caps.video.length || caps.video.includes('hevc');
+    const hdr = !Array.isArray(caps.hdr) || caps.hdr.length > 0;
+    return { ...store.settings, ...audio, hevc, hdr, mkv: true, uhd: true, trullyTv: true };
+  }
+  const forced = tvCapsFor(id);
+  if (d && d.dlna) return { ...store.settings, ...audio, ...(forced !== 'auto' ? media.deviceCaps(d, forced) : dlnaCaps(d, dlnaPrefsFor(d))), dlna: true };
+  return { ...store.settings, ...audio, ...media.deviceCaps(d, forced) };
 }
 
 // Deschide o conexiune cu un dispozitiv, fără să atingă redarea curentă (o folosesc și dispozitivele care redau simultan).
@@ -1349,12 +1395,13 @@ async function startMirror(id) {
     const audioIndex = cur.audioIndex;
     const offset = cur.subOffset || 0;
     const chosen = (cur.choices || []).find((c) => c.id === cur.subtitle) || null;
-    const settings = deviceSettings(target);
     const tvApp = !!device.trullyTv;
     const dlnaTarget = !!device.dlna;
     const tvCaps = tvApp ? await tvAppCaps(device) : null;
+    const settings = deviceSettings(target);
+    const tvVideoOk = !tvApp || media.tvAppVideoOk(info.video, tvCaps);
     const burn = chosen && chosen.kind === 'image' && !tvApp ? chosen.index : null;
-    let surround = dlnaTarget ? null : tvApp ? tvAppAudioPlan(info, audioIndex, tvCaps) : media.surroundPlan(info, audioIndex, burn, settings);
+    let surround = dlnaTarget ? null : tvApp ? (tvVideoOk ? tvAppAudioPlan(info, audioIndex, tvCaps) : null) : media.surroundPlan(info, audioIndex, burn, settings);
     if (surround && surround.kind === 'prepare') surround = null; // copia cu sunet Dolby se pregătește doar pentru dispozitivul principal
     const streaming = media.isStreaming(q.file);
     const indexable = !streaming || /\.(mkv|webm|mka)$/i.test(q.file);
@@ -1365,7 +1412,7 @@ async function startMirror(id) {
     let noCopy = false;
     let usedMode = null;
     for (let attempt = 0; ; attempt++) {
-      const direct = !!surround && !noDirect || (tvApp && !noDirect) || (!noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
+      const direct = !!surround && !noDirect || (tvApp && !noDirect && tvVideoOk) || (!tvApp && !noDirect && burn == null && media.canDirectPlay(info, audioIndex, settings));
       let keyframes = null;
       if (!direct && !dlnaTarget && !noCopy && indexable && burn == null && media.canCopyVideo(info, settings)) {
         try {
@@ -1630,7 +1677,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       log(tr("torrent: ") + e.message);
       throw new Error(tr("Nu am primit destule date din torrent ca să pornesc filmul. Sursele sunt prea puține sau prea lente."));
     }
-    if (audioIndex == null) audioIndex = (info.audio.find((a) => a.default) || { index: 0 }).index;
+    if (audioIndex == null) audioIndex = preferredAudioIndex(info);
     const choices = subtitleChoices(info, extraSubs);
 
     // Alegere automată: subtitrare externă, altfel prima pistă text în română, altfel nimic.
@@ -1666,7 +1713,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
     // Sunet surround spre soundbar / receiver (Dolby), dacă e ales în setări.
     let surround = nativeTarget || dlnaTarget ? null : preparedDolby?.plan ?? (noDirect ? null
-      : tvApp ? tvAppAudioPlan(info, audioIndex, tvCaps) : media.surroundPlan(info, audioIndex, burn, settings));
+      : tvApp ? (media.tvAppVideoOk(info.video, tvCaps) ? tvAppAudioPlan(info, audioIndex, tvCaps) : null) : media.surroundPlan(info, audioIndex, burn, settings));
     let playFile = preparedDolby?.file || q.file;
     if (!preparedDolby && surround?.kind === 'prepare') {
       const result = await prepareDolbyForPlayback(q, info, audioIndex, burn, surround, settings, attempt);
@@ -1684,7 +1731,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // DLNA: multe televizoare (LG și altele) ignoră subtitrarea trimisă separat, așa că o desenăm în imagine, ceea ce
     // înseamnă conversia întregului film. Samsung o citește separat; alegerea se ține minte pentru fiecare televizor.
     const dlnaBurn = dlnaTarget && burn == null && chosen.id !== 'none' && !!chosen.cast && dlnaPrefsFor(getDevice(deviceId)).subs === 'burn';
-    const direct = nativeTarget || !!surround || (tvApp && !noDirect) || (!noDirect && burn == null && !dlnaBurn && media.canDirectPlay(info, audioIndex, settings));
+    const direct = nativeTarget || !!surround || (tvApp && !noDirect && media.tvAppVideoOk(info.video, tvCaps)) || (!tvApp && !noDirect && burn == null && !dlnaBurn && media.canDirectPlay(info, audioIndex, settings));
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
@@ -2273,7 +2320,18 @@ ipcMain.handle('tv:caps', () => {
 const LANG_RO = { ro: 'română', en: 'engleză', fr: 'franceză', de: 'germană', es: 'spaniolă', it: 'italiană', hu: 'maghiară' };
 function castSubtitleLanguage(language) {
   const code = (language || 'und').toLowerCase();
-  return ({ rum: 'ro', ron: 'ro', eng: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', ita: 'it', hun: 'hu' })[code] || code;
+  return ({ jpn: 'ja', rum: 'ro', ron: 'ro', eng: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', ita: 'it', hun: 'hu' })[code] || code;
+}
+// Pista audio cu care pornește filmul: limba aleasă în Setări (nu comentariul regizorului), altfel cea implicită.
+function preferredAudioIndex(info) {
+  const byDefault = info.audio.find((a) => a.default);
+  const want = store.settings.audioLang;
+  if (want) {
+    const same = info.audio.filter((a) => castSubtitleLanguage(a.language) === want && !/comment|comentar/i.test(a.title || ''));
+    const hit = same.find((a) => a.default) || same[0];
+    if (hit) return hit.index;
+  }
+  return byDefault ? byDefault.index : 0;
 }
 const CODEC = { ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', dts: 'DTS', truehd: 'Dolby TrueHD', aac: 'AAC', flac: 'FLAC', opus: 'Opus', mp3: 'MP3' };
 ipcMain.handle('media:summary', async (_e, file) => {
@@ -2288,14 +2346,19 @@ ipcMain.handle('media:summary', async (_e, file) => {
     if (v.hdr) out.push({ icon: 'hdr', text: media.videoPassable(v, opts) ? `${res} ${v.hdr}` : `${res} ${v.hdr} → SDR` });
     else if (v.height >= 1700) out.push({ icon: 'hdr', text: res });
   }
-  const aud = (info.audio.find((a) => a.default) || info.audio[0]);
+  const aud = info.audio[preferredAudioIndex(info)] || info.audio[0];
   if (aud) {
+    // pe aplicația Trully de pe televizor decide ce știe ea să redea, nu alegerea din Setări → Sunet
+    const target = getDevice(store.settings.lastDevice);
+    const tvApp = !!(target && target.trullyTv && tvAppToken(target));
+    const caps = tvApp ? await tvAppCaps(target) : null;
     const ch = aud.channels >= 8 ? '7.1' : aud.channels >= 6 ? '5.1' : aud.channels === 1 ? 'mono' : 'stereo';
-    const plan = media.surroundPlan(info, aud.index, null, opts);
+    const plan = tvApp ? tvAppAudioPlan(info, aud.index, caps) : media.surroundPlan(info, aud.index, null, opts);
     const name = CODEC[aud.codec] || aud.codec.toUpperCase();
     let text;
     if (opts.native) text = /^(truehd|eac3|ac3|dts)$/i.test(aud.codec || '')
       ? tr("{} neschimbat spre receiver", `${nativeAudioName(aud)} ${ch}`) : tr("{} decodat de calculator", `${name} ${ch}`);
+    else if (tvApp && !plan) text = caps ? tr("{} {}, redat de televizor", name, ch) : tr("Sunet {}", ch);
     else if (plan && plan.kind === 'direct') text = tr("{} {} spre soundbar", name, ch);
     else if (plan) text = `${name} ${ch} → ${plan.target === 'eac3' ? 'Dolby Digital Plus' : 'Dolby Digital'}`;
     else text = aud.channels > 2 ? tr("{} {}, redat stereo", name, ch) : tr("Sunet {}", ch);
@@ -2354,10 +2417,11 @@ ipcMain.handle('devices:add', async (_e, ip) => {
   ip = String(ip || '').trim();
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) throw new Error(tr("Adresă IP invalidă"));
   const r = await discovery.addByAddress(ip);
-  if (!r) throw new Error(tr("La {} nu răspunde nici un Chromecast, nici un televizor DLNA. Verifică adresa și că televizorul e pornit.", ip));
-  store.data.manualDevices = [...manualDevices().filter((m) => m.address !== ip), { address: ip, kind: r.kind }];
+  if (!r) throw new Error(tr("La {} nu răspunde nici aplicația Trully, nici un Chromecast sau televizor DLNA. Verifică adresa și că televizorul e pornit.", ip));
+  store.data.manualDevices = [...manualDevices().filter((m) => m.address !== ip),
+    { address: ip, kind: r.kind, ...(r.kind === 'trullytv' ? { tvId: r.tvId, name: r.name } : {}) }];
   store.save();
-  log(`adăugat după IP: ${ip} (${r.kind === 'cast' ? 'Chromecast' : 'DLNA'})`);
+  log(`adăugat după IP: ${ip} (${r.kind === 'cast' ? 'Chromecast' : r.kind === 'trullytv' ? 'aplicația Trully' : 'DLNA'})`);
   send('devices', deviceList());
   return r.id;
 });
@@ -2379,6 +2443,11 @@ ipcMain.handle('devices:forget', (_e, id) => {
   const d = deviceList().find((x) => x.id === id);
   if (id.startsWith('trullytv:')) {
     delete tvAppDevices()[id.slice(9)];
+    const added = manualDevices().find((m) => m.kind === 'trullytv' && m.tvId === id.slice(9));
+    if (added) {
+      discovery.forgetManual(added.address);
+      store.data.manualDevices = manualDevices().filter((m) => m !== added);
+    }
   } else if (d && d.address) {
     discovery.forgetManual(d.address);
     store.data.manualDevices = manualDevices().filter((m) => m.address !== d.address);
@@ -3606,7 +3675,7 @@ ipcMain.handle('subtitle:style', async () => {
 });
 
 const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
-  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentDownLimit', 'torrentUpLimit', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
+  'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentDownLimit', 'torrentUpLimit', 'audioLang', 'audioClarity', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
   // sunetul se alege pentru televizorul selectat
@@ -3616,6 +3685,23 @@ ipcMain.handle('settings:set', (_e, patch) => {
     if (audioSystemFor(target) !== v) cancelDolbyUpgrade();
     if (target && target !== 'local' && target !== 'native') store.setSettings({ audioByDevice: { ...audioMap(), [audioKey(target)]: v } });
     delete clean.audioSystem;
+  }
+  if ('audioLang' in clean && !/^[a-z]{0,3}$/.test(clean.audioLang)) delete clean.audioLang;
+  const clarityChanged = 'audioClarity' in clean && clean.audioClarity !== store.settings.audioClarity;
+  if (clarityChanged) {
+    media.setClarity(clean.audioClarity);
+    // fluxul convertit se reface din poziția curentă
+    if (cur.info && ['hls', 'copy', 'ts'].includes(cur.mode) && !cur.loading) {
+      setImmediate(() => play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: cur.subtitle, startAt: currentPosition(), extraSubs: cur.extraSubs }).catch((e) => log(tr("eroare: ") + e.message)));
+    }
+  }
+  // și „ce știe televizorul” se alege pentru televizorul selectat
+  if ('tvCaps' in clean) {
+    const v = ['yes', 'no'].includes(clean.tvCaps) ? clean.tvCaps : 'auto';
+    const target = clean.lastDevice || store.settings.lastDevice;
+    if (tvCapsFor(target) !== v) cancelDolbyUpgrade();
+    if (target && target !== 'local' && target !== 'native') store.setSettings({ tvCapsByDevice: { ...tvCapsMap(), [audioKey(target)]: v } });
+    delete clean.tvCaps;
   }
   if ('torrentEncryption' in clean && !['prefer', 'require', 'off'].includes(clean.torrentEncryption)) delete clean.torrentEncryption;
   if ('theme' in clean && !['classic', 'neon', 'grid', 'galaxy'].includes(clean.theme)) delete clean.theme;
@@ -3662,7 +3748,7 @@ ipcMain.handle('about:open', (_e, which) => { if (RELEASES[which]) shell.openExt
 // audioSystem: cel al televizorului selectat (interfața arată și schimbă setarea lui)
 function publicSettings(s) {
   const { osToken, remoteToken, audioByDevice, ...rest } = s;
-  return { ...rest, audioSystem: audioSystemFor(s.lastDevice) };
+  return { ...rest, audioSystem: audioSystemFor(s.lastDevice), tvCaps: tvCapsFor(s.lastDevice) };
 }
 
 // ---------- Telecomanda de pe telefon ----------

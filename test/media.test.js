@@ -180,3 +180,12 @@ test('derulare înapoi peste segmentele șterse, apoi înainte: FFmpeg reporneș
   await s.getSegment(400); // apoi înainte: FFmpeg-ul de la 100 e departe → FFmpeg nou de la 400
   assert.deepStrictEqual(starts, [100, 400]);
 });
+
+test('aplicația Trully de pe televizor: direct doar ce spune că decodează', () => {
+  const { tvAppVideoOk } = require('../src/media');
+  const caps = { video: ['h264'], hdr: [] };
+  assert.equal(tvAppVideoOk({ codec: 'h264' }, caps), true);
+  assert.equal(tvAppVideoOk({ codec: 'hevc' }, caps), false);
+  assert.equal(tvAppVideoOk({ codec: 'h264', hdr: 'HDR10' }, caps), false);
+  assert.equal(tvAppVideoOk({ codec: 'hevc' }, null), true);
+});

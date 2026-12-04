@@ -103,6 +103,7 @@ class Discovery extends EventEmitter {
       localAddress,
       port: s.port || 8009,
       group: txt.md === 'Google Cast Group',
+      noVideo: txt.ca != null && txt.ca !== '' && !(Number(txt.ca) & 1),
     });
     this.emit('change');
   }
@@ -123,6 +124,8 @@ class Discovery extends EventEmitter {
   // Adăugat după IP: Chromecast dacă răspunde portul Cast, altfel un televizor DLNA (Samsung, LG...),
   // întrebat direct. Întoarce { id, kind } sau null dacă la adresă nu răspunde niciunul.
   async addByAddress(address) {
+    const info = await this.tvInfo(address);
+    if (info) return { id: this.addManualTv(info, address), kind: 'trullytv', tvId: info.id, name: info.name };
     if (await this.probe(address, 8009)) return { id: this.addManual(address), kind: 'cast' };
     const d = await this.dlna.probeAddress(address, localAddressFor(address));
     if (d) { this.emit('change'); return { id: d.id, kind: 'dlna' }; }
@@ -132,9 +135,27 @@ class Discovery extends EventEmitter {
   // un televizor DLNA adăugat după IP înainte: îl întrebăm direct la fiecare căutare (intră în listă când e pornit)
   pinDlna(address) { this.dlna.pinned.add(address); }
 
+  // Răspunde la adresă aplicația Trully? Întoarce { id, name } sau null.
+  async tvInfo(address, port = 47830) {
+    try {
+      const res = await fetch(`http://${address}:${port}/info`, { signal: AbortSignal.timeout(2500) });
+      const info = await res.json();
+      return res.ok && typeof info.id === 'string' && /^[\w-]{4,64}$/.test(info.id) ? { id: info.id, name: String(info.name || address).slice(0, 80) } : null;
+    } catch (_) { return null; }
+  }
+
+  addManualTv({ id: tvId, name }, address) {
+    const id = 'trullytv:' + tvId;
+    this.manual.set(id, { id, name, model: 'trullytv', address, localAddress: localAddressFor(address), port: 47830, group: false, trullyTv: true, tvId });
+    this.emit('change');
+    return id;
+  }
+
   // „Uită” un dispozitiv adăugat după IP
   forgetManual(address) {
-    const had = this.manual.delete('manual:' + address) | this.dlna.pinned.delete(address);
+    let tv = false;
+    for (const [id, d] of this.manual) if (d.trullyTv && d.address === address) tv = this.manual.delete(id);
+    const had = tv | this.manual.delete('manual:' + address) | this.dlna.pinned.delete(address);
     for (const [id, d] of this.dlna.devices) if (d.address === address) { this.dlna.devices.delete(id); this.dlna.known.delete(id); }
     this.emit('change');
     return !!had;

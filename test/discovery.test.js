@@ -61,3 +61,22 @@ test('lista deschisă de utilizator: ce nu răspunde de două ori la 2 s distan�
   assert.deepStrictEqual(names(), ['Sufragerie']);
   assert.ok(Date.now() - t0 < 4000);
 });
+
+test('aplicația Trully se adaugă după IP, iar boxele sunt marcate fără imagine', async () => {
+  const http = require('node:http');
+  const { Discovery } = require('../src/discovery');
+  const server = http.createServer((_q, res) => res.end(JSON.stringify({ id: 'abc123def456', name: 'TV de probă' })));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const d = new Discovery(() => {});
+  assert.deepEqual(await d.tvInfo('127.0.0.1', server.address().port), { id: 'abc123def456', name: 'TV de probă' });
+  server.close();
+  const id = d.addManualTv({ id: 'abc123def456', name: 'TV de probă' }, '192.168.1.60');
+  assert.equal(d.get(id).trullyTv, true);
+  d.forgetManual('192.168.1.60');
+  assert.equal(d.get(id), undefined);
+  const found = new Map();
+  for (const [ca, name] of [['4101', 'TV'], ['2052', 'Boxă'], [undefined, 'Necunoscut']]) {
+    d._add({ name, txt: { id: name, ca }, addresses: ['192.168.1.70'] }, '192.168.1.2', found);
+  }
+  assert.deepEqual([...found.values()].map((x) => x.noVideo), [false, true, false]);
+});

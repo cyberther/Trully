@@ -190,16 +190,18 @@ function renderDevices() {
     const t = h('span');
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
-    const model = dev.local ? tr("Redă în fereastra Trully") : dev.native ? (dev.needsMpv ? tr("Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)") : tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)")) : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
+    const model = dev.missing ? tr("Nu răspunde acum. Verifică să fie pornit.") : dev.local ? tr("Redă în fereastra Trully") : dev.native ? (dev.needsMpv ? tr("Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)") : tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)")) : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
           : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? sleepingLine(dev) : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     // un dispozitiv care redă simultan arată starea lui în loc de model
-    const canMirror = !dev.local && !dev.native && !dev.otherNetwork && !!d && dev.id !== d.id && dev.castId !== d.id && d.castId !== dev.id;
+    const canMirror = !dev.local && !dev.native && !dev.otherNetwork && !dev.missing && !!d && dev.id !== d.id && dev.castId !== d.id && d.castId !== dev.id;
     const mirrorOn = canMirror && (state.settings.mirrorDevices || []).includes(dev.id);
     const ml = mirrorOn ? mirrorLine(dev) : null;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere && !ml ? ' d-move' : '') + (ml ? ' ' + ml.cls : ''), ml ? ml.text : moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
     b.querySelector('.check').style.visibility = d && d.id === dev.id ? 'visible' : 'hidden';
     b.onclick = async () => {
+      // ținut minte din altă rețea: nu-l putem porni de aici, deci nu-l alegem
+      if (dev.otherNetwork) { toast(tr("{} e în altă rețea. Leagă calculatorul la aceeași rețea cu el.", dev.name), 'info', 5000); return; }
       state.settings = await api.invoke('settings:set', { lastDevice: dev.id });
       renderDevices(); renderHome(); closePops();
       if (dev.trullyTv && !dev.paired) { beginTvAppPairing(dev.id); return; }
@@ -231,7 +233,7 @@ function renderDevices() {
       li.appendChild(mb);
     }
     // ținut minte dintr-o rețea în care nu mai ești: arătat estompat, ca să nu pară găsit acum
-    li.classList.toggle('away', !!dev.otherNetwork);
+    li.classList.toggle('away', !!(dev.otherNetwork || dev.missing));
     if (dev.forgettable) {
       li.classList.add('forgettable');
       const f = h('button', 'd-forget');
@@ -980,6 +982,8 @@ $('ipForm').onsubmit = async (e) => {
     state.settings = await api.invoke('settings:set', { lastDevice: id });
     $('ipInput').value = '';
     renderDevices();
+    const added = state.devices.find((d) => d.id === id);
+    if (added && added.trullyTv && !added.paired) beginTvAppPairing(added.id);
   } catch (err) { toast(cleanErr(err), 'err'); }
 };
 
@@ -2104,9 +2108,22 @@ function renderSettings() {
   const tv = currentDevice();
   $('sAudioFor').textContent = tv && !tv.local && !tv.native ? tr("Ce ai la „{}”", tv.name) : tr("Ce ai la televizor");
   $('sAudioHint').textContent = tr(AUDIO_HINTS[$('sAudio').value] || '');
+  // pe calculator alegerea nu se aplică; în aplicația de pe televizor contează doar pentru volum și Chromecast
+  const onPc = !!tv && !!(tv.local || tv.native);
+  $('sAudio').disabled = onPc;
+  $('sAudioHint').hidden = onPc;
+  $('sAudioNote').hidden = !(onPc || (tv && tv.trullyTv));
+  $('sAudioNote').textContent = onPc ? tr("Redai pe acest calculator. Alege un televizor din colțul de sus ca să-i setezi sunetul.")
+    : tr("Aplicația Trully de pe televizor alege singură cum redă sunetul. Alegerea de aici contează pentru volumul soundbarului și când trimit prin Chromecast.");
+  $('sAudioLang').value = s.audioLang || '';
+  $('sClarity').value = s.audioClarity || '';
   $('sMaxHeight').value = String(s.maxHeight);
   $('sTvCaps').value = s.tvCaps || 'auto';
+  // pe calculator și în aplicația de pe televizor nu se alege: se știe, respectiv raportează aplicația
+  const knows = !!tv && !!(tv.local || tv.native || tv.trullyTv);
+  $('sTvCaps').disabled = knows;
   api.invoke('tv:caps').then((c) => {
+    if (knows) { $('sTvCapsHint').textContent = tv.trullyTv ? tr("Aplicația Trully de pe televizor spune singură ce imagine poate reda.") : tr("Se alege doar pentru un televizor."); return; }
     if (!c) { $('sTvCapsHint').textContent = ''; return; }
     $('sTvCapsHint').textContent = c.hevc
       ? tr("{}: filmele HEVC și HDR merg pe televizor așa cum sunt, în 4K.", c.name)
@@ -2204,6 +2221,8 @@ $('sLanguage').onchange = async (event) => {
   }
 };
 $('sAudio').onchange = () => saveSetting({ audioSystem: $('sAudio').value });
+$('sAudioLang').onchange = () => saveSetting({ audioLang: $('sAudioLang').value });
+$('sClarity').onchange = () => saveSetting({ audioClarity: $('sClarity').value });
 $('sMaxHeight').onchange = () => saveSetting({ maxHeight: +$('sMaxHeight').value });
 $('sTvCaps').onchange = () => saveSetting({ tvCaps: $('sTvCaps').value });
 $('sCopy').onchange = () => saveSetting({ copyVideo: $('sCopy').checked });
