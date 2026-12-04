@@ -775,6 +775,7 @@
   "Televizorul apare în urmă? Apasă +.": "La télé est en retard ? Appuyez sur +.",
   "Calculatorul mai devreme": "Ordinateur plus tôt",
   "Calculatorul mai târziu": "Ordinateur plus tard",
+  "aplicația Trully de pe {} nu mai e asociată; cer codul din nou": "l’application Trully sur {} n’est plus associée ; nouvelle demande de code",
   "Nu răspunde acum. Verifică să fie pornit.": "Ne répond pas pour le moment. Vérifiez qu’il est allumé.",
   "{} e în altă rețea. Leagă calculatorul la aceeași rețea cu el.": "{} est sur un autre réseau. Connectez cet ordinateur au même réseau.",
   "La {} nu răspunde nici aplicația Trully, nici un Chromecast sau televizor DLNA. Verifică adresa și că televizorul e pornit.": "Ni l’application Trully, ni un Chromecast ou une télé DLNA ne répond à {}. Vérifiez l’adresse et que la télé est allumée.",

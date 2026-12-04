@@ -40,8 +40,8 @@ class TrullyTvSession extends EventEmitter {
 
   async connect() {
     const info = await this._req('GET', '/info');
-    if (!info.paired) throw Object.assign(new Error('neasociat'), { code: 'UNPAIRED' });
     this.info = info;
+    if (!info.paired) throw Object.assign(new Error('neasociat'), { code: 'UNPAIRED' });
   }
 
   _map(st) {

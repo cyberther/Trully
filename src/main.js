@@ -1271,7 +1271,21 @@ async function createSession(deviceId) {
     : device.native ? new MpvSession({ audioDevice: await nativeAudioDevice(), geometry: nativeGeometry(), log, getPosition: () => store.settings.subPosition || 0,
       extraArgs: process.env.TRULLY_MPV_ARGS && !app.isPackaged ? JSON.parse(process.env.TRULLY_MPV_ARGS) : undefined })
       : new (castModule().CastSession)(device);
-  await s.connect();
+  try {
+    await s.connect();
+  } catch (e) {
+    if (e.code !== 'UNPAIRED' || !device.trullyTv) throw e;
+    // televizorul nu mai știe de acest calculator (aplicație reinstalată, date șterse): o luăm de la capăt.
+    // Dar numai dacă răspunde chiar el: alt televizor ajuns la aceeași adresă nu ne șterge asocierea.
+    if (s.info && s.info.id && s.info.id !== device.tvId) throw new Error(tr("Televizorul nu mai e în rețea"));
+    delete tvAppStore()[device.tvId];
+    store.save();
+    tvCapsCache.delete(device.id);
+    log(tr("aplicația Trully de pe {} nu mai e asociată; cer codul din nou", device.name));
+    send('devices', deviceList());
+    send('tvapp:pair', { deviceId, name: device.name });
+    throw new Error(tr("Asociază întâi aplicația Trully de pe televizor: scrie codul care apare pe ecranul lui."));
+  }
   return { s, device };
 }
 

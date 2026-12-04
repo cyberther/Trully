@@ -775,6 +775,7 @@
   "Televizorul apare în urmă? Apasă +.": "TV picture behind? Press +.",
   "Calculatorul mai devreme": "Computer earlier",
   "Calculatorul mai târziu": "Computer later",
+  "aplicația Trully de pe {} nu mai e asociată; cer codul din nou": "the Trully app on {} is no longer paired; asking for the code again",
   "Nu răspunde acum. Verifică să fie pornit.": "Not responding right now. Check that it is on.",
   "{} e în altă rețea. Leagă calculatorul la aceeași rețea cu el.": "{} is on another network. Connect this computer to the same network.",
   "La {} nu răspunde nici aplicația Trully, nici un Chromecast sau televizor DLNA. Verifică adresa și că televizorul e pornit.": "Neither the Trully app nor a Chromecast or DLNA TV answers at {}. Check the address and that the TV is on.",

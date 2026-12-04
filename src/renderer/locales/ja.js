@@ -775,6 +775,7 @@
   "Televizorul apare în urmă? Apasă +.": "テレビが遅れる場合は + を押してください。",
   "Calculatorul mai devreme": "パソコンを早める",
   "Calculatorul mai târziu": "パソコンを遅らせる",
+  "aplicația Trully de pe {} nu mai e asociată; cer codul din nou": "{} の Trully アプリはペアリングが解除されています。コードをもう一度要求します",
   "Nu răspunde acum. Verifică să fie pornit.": "今は応答しません。電源が入っているか確認してください。",
   "{} e în altă rețea. Leagă calculatorul la aceeași rețea cu el.": "{} は別のネットワークにあります。このパソコンを同じネットワークに接続してください。",
   "La {} nu răspunde nici aplicația Trully, nici un Chromecast sau televizor DLNA. Verifică adresa și că televizorul e pornit.": "{} では Trully アプリも Chromecast や DLNA テレビも応答しません。アドレスと電源を確認してください。",

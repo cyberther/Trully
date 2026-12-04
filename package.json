@@ -1,7 +1,7 @@
 {
   "name": "trully",
   "productName": "Trully",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "description": "Trimite filmele de pe PC pe televizor prin Chromecast.",
   "main": "src/main.js",
   "author": "Trully",
