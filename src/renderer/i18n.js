@@ -774,7 +774,10 @@
   "Corecție {}: {} s": "Correction for {}: {} s",
   "Televizorul apare în urmă? Apasă +.": "TV picture behind? Press +.",
   "Calculatorul mai devreme": "Computer earlier",
-  "Calculatorul mai târziu": "Computer later"
+  "Calculatorul mai târziu": "Computer later",
+  "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} is not responding. Check that it is on and the Trully app is open.",
+  "mutarea pe {} n-a mers; revin pe {}": "moving to {} failed; going back to {}",
+  "Nu pot reda pe {}. Revin pe {}.": "Can’t play on {}. Going back to {}."
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };

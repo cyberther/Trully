@@ -774,5 +774,8 @@
   "Corecție {}: {} s": "{} の補正：{} 秒",
   "Televizorul apare în urmă? Apasă +.": "テレビが遅れる場合は + を押してください。",
   "Calculatorul mai devreme": "パソコンを早める",
-  "Calculatorul mai târziu": "パソコンを遅らせる"
+  "Calculatorul mai târziu": "パソコンを遅らせる",
+  "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} が応答しません。電源が入っていて Trully アプリが開いているか確認してください。",
+  "mutarea pe {} n-a mers; revin pe {}": "{} への移動に失敗しました。{} に戻ります",
+  "Nu pot reda pe {}. Revin pe {}.": "{} で再生できません。{} に戻ります。"
 });

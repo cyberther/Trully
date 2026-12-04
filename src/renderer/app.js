@@ -1989,6 +1989,41 @@ window.addEventListener('mouseup', (e) => { if (e.button === 3 && state.view ===
 $('npTitle').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
 $('npImg').addEventListener('click', () => { if (state.np && state.np.device === tr("Acest calculator")) go('player'); });
 
+// click în afara setărilor: se închid. Un click pe pagină doar le închide, ca să nu pornească din greșeală filmul de sub mouse.
+let swallowClick = false;
+document.addEventListener('mousedown', (e) => {
+  swallowClick = false;
+  if (e.button !== 0 || $('settings').hidden || e.target.closest('#settings, #settingsBtn, dialog, .popover, #toast')) return;
+  closeSettings();
+  swallowClick = !!e.target.closest('#views');
+}, true);
+document.addEventListener('click', (e) => {
+  if (!swallowClick) return;
+  swallowClick = false;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
+// click pe fundalul unei ferestre: se închide. Nu și cea de asociere (se scrie un cod de pe televizor) și nici
+// una în care ai scris deja ceva într-un formular de conectare.
+for (const dlg of document.querySelectorAll('dialog')) {
+  if (dlg.id === 'pairDialog') continue;
+  let typed = false;
+  let downOutside = false;
+  const outside = (e) => {
+    const r = dlg.getBoundingClientRect();
+    return e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  dlg.addEventListener('input', () => { typed = true; });
+  dlg.addEventListener('close', () => { typed = false; });
+  dlg.addEventListener('mousedown', (e) => { downOutside = outside(e); });
+  dlg.addEventListener('click', (e) => {
+    if (!downOutside || !outside(e) || (typed && (dlg.id === 'netDialog' || dlg.id === 'srvDialog'))) return;
+    dlg.dispatchEvent(new Event('cancel'));
+    dlg.close();
+  });
+}
+
 // taste
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { closePops(); if (!$('settings').hidden) closeSettings(); return; }

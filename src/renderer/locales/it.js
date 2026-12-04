@@ -774,5 +774,8 @@
   "Corecție {}: {} s": "Correzione per {}: {} s",
   "Televizorul apare în urmă? Apasă +.": "La TV è in ritardo? Premi +.",
   "Calculatorul mai devreme": "Computer prima",
-  "Calculatorul mai târziu": "Computer dopo"
+  "Calculatorul mai târziu": "Computer dopo",
+  "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} non risponde. Controlla che sia acceso e che l’app Trully sia aperta.",
+  "mutarea pe {} n-a mers; revin pe {}": "spostamento su {} non riuscito; torno su {}",
+  "Nu pot reda pe {}. Revin pe {}.": "Impossibile riprodurre su {}. Torno su {}."
 });

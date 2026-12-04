@@ -774,5 +774,8 @@
   "Corecție {}: {} s": "Corrección para {}: {} s",
   "Televizorul apare în urmă? Apasă +.": "¿La tele va retrasada? Pulsa +.",
   "Calculatorul mai devreme": "Ordenador antes",
-  "Calculatorul mai târziu": "Ordenador después"
+  "Calculatorul mai târziu": "Ordenador después",
+  "{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.": "{} no responde. Comprueba que esté encendido y que la aplicación Trully esté abierta.",
+  "mutarea pe {} n-a mers; revin pe {}": "no se pudo pasar a {}; vuelvo a {}",
+  "Nu pot reda pe {}. Revin pe {}.": "No se puede reproducir en {}. Vuelvo a {}."
 });

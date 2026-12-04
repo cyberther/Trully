@@ -1091,6 +1091,10 @@ function castTwin(d) {
 }
 // La redare: aplicația Trully dacă pornește, altfel Chromecast-ul aceluiași televizor.
 const pairAsked = new Set(); // televizoare cu aplicația neasociată pentru care am cerut deja codul
+// Aplicația de pe televizor n-a răspuns deloc (cererea a expirat sau n-a ajuns): nu are rost să încercăm alt format.
+const noAnswer = (device, e) => !!(device && device.trullyTv) && (e.name === 'AbortError' || /operation was aborted|fetch failed/i.test(e.message));
+const noAnswerError = (device) => new Error(tr("{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.", device.name));
+let lastPlayError = null; // eroarea ultimei porniri nereușite (nu și una anulată de utilizator)
 async function pickTarget(deviceId) {
   const d = getDevice(deviceId);
   if (!d || !d.trullyTv) return deviceId;
@@ -1417,6 +1421,7 @@ async function startMirror(id) {
         discardStream(token);
         token = null;
         if (e.stale || attempt >= 2) throw e;
+        if (noAnswer(device, e)) throw noAnswerError(device);
         if ((mode === 'direct' || mode === 'surround') && !noDirect) { noDirect = true; log(tr("{} a refuzat redarea directă ({}); trec pe conversie", device.name, e.message)); }
         else if (mode === 'copy' && !noCopy) { noCopy = true; log(tr("{} a refuzat imaginea copiată ({}); trec pe conversie completă", device.name, e.message)); }
         else throw e;
@@ -1443,7 +1448,8 @@ async function startMirror(id) {
     sendMirrors();
   } catch (e) {
     // o pornire mai nouă a luat locul acesteia (alt film, sau a fost oprit): doar facem ordine
-    if (session && (!m.session || m.session !== session)) { try { await session.stop(); } catch (_) { /* nu s-a conectat */ } }
+    // dar nu dăm „stop” televizorului care între timp a devenit principal: i-am opri filmul
+    if (session && id !== cur.deviceId && (!m.session || m.session !== session)) { try { await session.stop(); } catch (_) { /* nu s-a conectat */ } }
     if (token && !(m.session && m.token === token)) discardStream(token);
     if (e && e.stale) { if (mirrors.get(id) === m) { mirrors.delete(id); sendMirrors(); } return; }
     if (mirrors.get(id) === m) { m.state = 'ERROR'; m.error = e.message; mirrors.set(id, m); }
@@ -1580,6 +1586,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
     deviceId = await pickTarget(deviceId);
     attempt.signal.throwIfAborted();
+    // televizorul reda simultan și devine principal: oprim întâi redarea însoțitoare de pe el
+    if (mirrors.has(deviceId)) await stopMirror(deviceId);
     const sameFile = cur.info && cur.info.file === q.file;
     const offset = sameFile ? cur.subOffset : 0;
 
@@ -1846,6 +1854,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         throw new Error(tr("Televizorul nu a acceptat fluxul."));
       }
     } catch (e) {
+      if (!attempt.signal.aborted && noAnswer(getDevice(deviceId), e)) throw noAnswerError(getDevice(deviceId));
       // Televizorul n-a acceptat fișierul direct (ex. un Chromecast fără MKV): trecem pe conversie.
       if (!attempt.signal.aborted && (mode === 'direct' || mode === 'surround') && !noDirect) {
         log(tr("televizorul a refuzat redarea directă ({}); trec pe conversie", e.message));
@@ -1906,6 +1915,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
   } catch (e) {
     if (attempt.signal.aborted) return false;
+    lastPlayError = e;
     log(tr("eroare: ") + e.message);
     send('status', { state: 'ERROR', message: e.message });
   } finally {
@@ -2459,12 +2469,19 @@ async function moveTo(deviceId) {
   const at = currentPosition();
   const keep = { index: cur.index, audioIndex: cur.audioIndex, subtitle: cur.subtitle, extraSubs: cur.extraSubs };
   const old = cur.session;
+  const from = cur.deviceId;
   cancelDolbyUpgrade();
   stopPolling();
   cur.session = null;
   if (old) old.stop().catch(() => {});
   log(tr("mut filmul pe {} de la {}", (getDevice(deviceId) || {}).name || deviceId, Math.round(at) + 's'));
-  return play({ ...keep, deviceId, startAt: at });
+  lastPlayError = null;
+  const moved = await play({ ...keep, deviceId, startAt: at });
+  if (moved || !lastPlayError || !getDevice(from)) return moved;
+  const name = (id) => (getDevice(id) || {}).name || id;
+  log(tr("mutarea pe {} n-a mers; revin pe {}", name(deviceId), name(from)));
+  send('toast', tr("Nu pot reda pe {}. Revin pe {}.", name(deviceId), name(from)));
+  return play({ ...keep, deviceId: from, startAt: at });
 }
 ipcMain.handle('play:move', (_e, deviceId) => moveTo(deviceId));
 
@@ -3338,8 +3355,9 @@ async function tvAppReady(device) {
   const ping = () => tvRequest(device, null, 'GET', '/info', null, 2500).then(() => true, () => false);
   const info = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
   if (info) {
-    // pornită, dar acoperită de altă aplicație (de exemplu după Chromecast): o aducem pe ecran
-    if (info.foreground === false && !versionAtLeast(info.version, '0.2.6')) await tvAppToFront(device);
+    // pornită, dar nu e pe ecran: o deschidem cu telecomanda. Și aplicațiile noi au nevoie: singure vin în față
+    // doar cu permisiunea „afișare peste alte aplicații”, altfel televizorul rămâne pe ce arăta
+    if (info.foreground === false) await tvAppToFront(device);
     return;
   }
   send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
@@ -3377,18 +3395,12 @@ async function tvAppReady(device) {
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
 }
 
-function versionAtLeast(v, min) {
-  const a = String(v || '0').split('.').map(Number);
-  const b = String(min).split('.').map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  }
-  return true;
-}
-
 async function tvAppToFront(device) {
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   try {
+    // televizorul poate fi în standby, cu aplicația încă răspunzând: întâi îl aprindem (dacă e deja aprins, nimic)
+    await r.wake();
+    await new Promise((res) => setTimeout(res, 1500));
     await r.launch('trully://open');
     for (let i = 0; i < 16; i++) {
       await new Promise((res) => setTimeout(res, 500));
