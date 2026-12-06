@@ -1113,6 +1113,7 @@ const pairAsked = new Set(); // televizoare cu aplicația neasociată pentru car
 // Aplicația de pe televizor n-a răspuns deloc (cererea a expirat sau n-a ajuns): nu are rost să încercăm alt format.
 const noAnswer = (device, e) => !!(device && device.trullyTv) && (e.name === 'AbortError' || /operation was aborted|fetch failed/i.test(e.message));
 const noAnswerError = (device) => Object.assign(new Error(tr("{} nu răspunde. Verifică să fie aprins și aplicația Trully deschisă.", device.name)), { noAnswer: true });
+const directRejected = new Set(); // „fișier|dispozitiv” refuzate la redarea directă, cât ține aplicația
 let lastPlayError = null; // eroarea ultimei porniri nereușite (nu și una anulată de utilizator)
 async function pickTarget(deviceId) {
   const d = getDevice(deviceId);
@@ -1352,6 +1353,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     }
     deviceId = await pickTarget(deviceId);
     attempt.signal.throwIfAborted();
+    if (!noDirect && directRejected.has(q.file + '|' + deviceId)) noDirect = true;
     const sameFile = cur.info && cur.info.file === q.file;
 
     // La trecerea pe Dolby repornim întâi aplicația de pe televizor: un player curat comută
@@ -1632,6 +1634,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       // Televizorul n-a acceptat fișierul direct (ex. un Chromecast fără MKV): trecem pe conversie.
       if (!attempt.signal.aborted && (mode === 'direct' || mode === 'surround') && !noDirect) {
         log(tr("televizorul a refuzat redarea directă ({}); trec pe conversie", e.message));
+        directRejected.add(q.file + '|' + deviceId);
         retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true,
           quickStereo: !!preparedDolby, autoplay };
       } else if (!attempt.signal.aborted && mode === 'copy' && !noCopy) {
@@ -1948,6 +1951,12 @@ function onStatus(st) {
     // „Transcodează mereu” ajută doar dacă filmul n-a pornit deloc
     send('status', { state: 'ERROR', message: cur.startLogged ? tr("Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.")
       : tr("Televizorul nu a putut reda fișierul. Încearcă „Transcodează mereu” din setări.") });
+  }
+  if (st.playerState === 'PAUSED' && cur.pendingSub && cur.pendingSub.token === cur.token && !cur.loading) {
+    const p = cur.pendingSub;
+    cur.pendingSub = null;
+    play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: p.id, startAt: currentPosition(), extraSubs: p.extra, autoplay: false })
+      .catch((e) => log(tr("eroare: ") + e.message));
   }
   if (st.request) tvButtonRequest(st.request);
   checkNextPrompt(st);
@@ -3811,6 +3820,12 @@ async function autoSubtitle(file, info, choices, token) {
   const extra = [...(cur.extraSubs || []).filter((e) => e.path !== saved), { path: saved, name: path.basename(saved), language: lang }];
   const fresh = subtitleChoices(await getInfo(file), extra);
   const id = fresh.find((c) => c.path === saved).id;
+  // în conversie, o reîncărcare ține zeci de secunde: subtitrarea se pune la prima pauză
+  if (['hls', 'copy', 'ts'].includes(cur.mode)) {
+    cur.pendingSub = { token, id, extra };
+    send('toast', tr("Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.", lang.toUpperCase()));
+    return;
+  }
   send('toast', best.hashMatch
     ? tr("Am găsit pe OpenSubtitles subtitrare în {}, potrivită exact cu fișierul. O pornesc.", lang.toUpperCase())
     : tr("Am găsit pe OpenSubtitles subtitrare în {}. O pornesc; dacă nu e sincronizată, o poți potrivi din Sunet și subtitrare.", lang.toUpperCase()));

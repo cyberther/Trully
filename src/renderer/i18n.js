@@ -819,6 +819,7 @@
   "comanda de deschidere n-a ajuns la {}: {}": "the open command did not reach {}: {}",
   "pe {} prin Chromecast": "on {} via Chromecast",
   "Redarea s-a oprit pe televizor. Apasă Play ca să o reiei.": "Playback stopped on the TV. Press Play to resume.",
+  "Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.": "Found a subtitle on OpenSubtitles in {}. It will be added at the next pause, so the movie does not stop now.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "the Trully app on {} is not on screen; opening it",
   "aplicația Trully de pe {} e pe ecran": "the Trully app on {} is on screen",
   "{} se declară {}; am apăsat {}": "{} reports {}; pressed {}"

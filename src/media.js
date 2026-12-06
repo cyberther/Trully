@@ -299,6 +299,9 @@ function canDirectPlay(info, audioIndex, opts) {
 }
 
 // HDR (PQ / HLG) → SDR, ca imaginea convertită să nu iasă spălată.
+// Tone mappingul rulează pe procesor: la 4K un segment de 6 s durează cam 11 s, deci filmul se oprește. Peste 1080p nu merge.
+const TONEMAP_MAX_HEIGHT = 1080;
+const convertHeight = (v, maxHeight) => (v && v.hdr ? Math.min(maxHeight, TONEMAP_MAX_HEIGHT) : maxHeight);
 function hdrToSdr(fmtOut = 'yuv420p') {
   return 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,' +
     `zscale=t=bt709:m=bt709:r=tv,format=${fmtOut}`;
@@ -465,7 +468,7 @@ class HlsSession {
     const start = n * SEGMENT;
     const info = this.info;
     const v = info.video;
-    const scale = `scale=-2:'min(${this.maxHeight},ih)':flags=bicubic`;
+    const scale = `scale=-2:'min(${convertHeight(v, this.maxHeight)},ih)':flags=bicubic`;
     const pre = [];
     if (v && v.interlaced) pre.push('yadif=0:-1:1');
     const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
@@ -604,7 +607,7 @@ class TsStream {
         else if (v.codec === 'hevc') args.push('-bsf:v', 'hevc_mp4toannexb');
       } else {
         const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
-        const vf = [...(v.interlaced ? ['yadif=0:-1:1'] : []), `scale=-2:'min(${this.maxHeight},ih)':flags=bicubic`,
+        const vf = [...(v.interlaced ? ['yadif=0:-1:1'] : []), `scale=-2:'min(${convertHeight(v, this.maxHeight)},ih)':flags=bicubic`,
           v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`, ...(this.burnText ? burnTextFilter(this.burnText, start) : [])].join(',');
         if (this.burnSubtitle != null) args.push('-filter_complex', `[0:v:0][0:s:${this.burnSubtitle}]overlay=eof_action=pass,${vf}[v]`, '-map', '[v]');
         else args.push('-map', '0:v:0', '-vf', vf);
@@ -1051,7 +1054,7 @@ function setClarity(mode) { clarity = CLARITY[mode] || ''; }
 function stereoFilter(base) { return clarity ? `${clarity},${base}` : base; }
 
 module.exports = {
-  setClarity, stereoFilter, tvAppVideoOk, pickSubtitle,
+  setClarity, stereoFilter, convertHeight, tvAppVideoOk, pickSubtitle,
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
   probe, probeCached, pruneCache, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,

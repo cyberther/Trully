@@ -202,3 +202,10 @@ test('subtitrarea de pornire urmează limbile preferate', () => {
   assert.equal(pickSubtitle(tracks, info, tracks, 'fr').id, 'emb:0');
   assert.equal(pickSubtitle([], info, [], 'ro'), null);
 });
+
+test('conversia HDR → SDR (tone mapping pe procesor) nu trece de 1080p; imaginea SDR păstrează limita aleasă', () => {
+  assert.strictEqual(media.convertHeight({ hdr: true }, 2160), 1080);
+  assert.strictEqual(media.convertHeight({ hdr: true }, 720), 720);
+  assert.strictEqual(media.convertHeight({ hdr: false }, 2160), 2160);
+  assert.strictEqual(media.convertHeight(null, 2160), 2160);
+});
