@@ -61,9 +61,13 @@ function parse(file) {
     const epTitle = tidy(m[4].replace(JUNK, ''));
     return { kind: 'episode', series, season: +m[2], episode: +m[3], epTitle };
   }
-  const year = name.match(/^(.*?)[\s(\[]((?:19|20)\d{2})(?:[\s)\]]|$)/);
-  const title = tidy((year ? year[1] : name).replace(JUNK, '')) || base;
-  return { kind: 'movie', title, year: year ? +year[2] : null };
+  // Anul filmului e ultimul an din nume: „Blade Runner 2049 2017” e din 2017, iar „2049” ține de titlu.
+  // Titlul e tot ce e înaintea anului, fără tăierea etichetelor de release (ele vin după an), ca
+  // „Charlotte's Web (2006)” să nu rămână „Charlotte's”. Fără an, etichetele se taie ca înainte.
+  let year = null;
+  for (const m of name.matchAll(/[\s(\[]((?:19|20)\d{2})(?=[\s)\]]|$)/g)) year = m;
+  const title = tidy(year ? name.slice(0, year.index) : name.replace(JUNK, '')) || base;
+  return { kind: 'movie', title, year: year ? +year[1] : null };
 }
 
 const code = (s, e) => `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`;
@@ -350,17 +354,29 @@ class Library {
     return null;
   }
 
-  // Ce se redă după un fișier: restul episoadelor serialului, în ordine.
+  // Ce se redă după un fișier: restul episoadelor serialului, în ordine, câte o copie din fiecare.
+  // Același episod poate fi în două foldere (o copie veche în 720p și una nouă, una locală și una de pe NAS):
+  // fără asta, după E01 ar porni încă o dată E01. Dintre copii, cea din folderul episodului pornit.
   upNext(file) {
     const e = parse(file);
     if (e.kind !== 'episode') return [file];
     const k = keyOf(e.series);
     const eps = this.files.map((f) => ({ f, p: parse(f) }))
       .filter((x) => x.p.kind === 'episode' && keyOf(x.p.series) === k)
-      .sort((a, b) => a.p.season - b.p.season || a.p.episode - b.p.episode)
-      .map((x) => x.f);
-    const i = eps.indexOf(file);
-    return i >= 0 ? eps.slice(i) : [file];
+      .sort((a, b) => a.p.season - b.p.season || a.p.episode - b.p.episode);
+    // aceeași cale scrisă cu alte majuscule (de pe NAS, deschis din Explorer) e tot fișierul ăsta
+    const at = eps.findIndex((x) => fileKey(x.f) === fileKey(file));
+    if (at < 0) return [file];
+    const here = fileKey(path.dirname(file));
+    const inHere = (f) => fileKey(path.dirname(f)) === here;
+    const id = (p) => `${p.season}x${p.episode}`;
+    const picks = new Map(); // episod -> fișierul ales (în ordinea episoadelor)
+    for (const x of eps.slice(at + 1)) {
+      if (id(x.p) === id(e)) continue;
+      const prev = picks.get(id(x.p));
+      if (!prev || (inHere(x.f) && !inHere(prev))) picks.set(id(x.p), x.f);
+    }
+    return [file, ...picks.values()];
   }
 }
 

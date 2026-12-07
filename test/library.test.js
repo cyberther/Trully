@@ -98,6 +98,58 @@ test('un folder adăugat sau scos în timpul unei scanări nu se pierde, respect
   assert.deepStrictEqual(lib.files.map((f) => path.basename(f)).sort(), ['Trei.2022.mkv', 'Unu.2020.mkv']);
 });
 
+test('filmele cu un an în titlu: anul e ultimul din nume, titlul rămâne întreg', () => {
+  const movie = (f) => { const p = parse('/m/' + f); return [p.title, p.year]; };
+  assert.deepStrictEqual(movie('Blade.Runner.2049.2017.1080p.mkv'), ['Blade Runner 2049', 2017]);
+  assert.deepStrictEqual(movie('Death Race 2000 (1975).mkv'), ['Death Race 2000', 1975]);
+  assert.deepStrictEqual(movie('Wonder.Woman.1984.2020.2160p.mkv'), ['Wonder Woman 1984', 2020]);
+  assert.deepStrictEqual(movie('[Movie] Space [2001].mkv'), ['[Movie] Space', 2001]);
+  // cele care mergeau rămân la fel
+  assert.deepStrictEqual(movie('1917.2019.1080p.mkv'), ['1917', 2019]);
+  assert.deepStrictEqual(movie('2012 (2009).mkv'), ['2012', 2009]);
+  assert.deepStrictEqual(movie('The.Matrix.1999.1080p.BluRay.x264-GRP.mkv'), ['The Matrix', 1999]);
+  // fără an: etichetele de release se taie ca înainte
+  assert.deepStrictEqual(movie('Inception.1080p.BluRay.mkv'), ['Inception', null]);
+});
+
+test('cuvintele care arată ca etichete de release rămân în titlul de dinaintea anului', () => {
+  assert.strictEqual(parse("/m/Charlotte's Web (2006).mkv").title, "Charlotte's Web");
+  assert.strictEqual(parse('/m/The.Proper.Way.2019.WEB-DL.mkv').title, 'The Proper Way');
+});
+
+// un serial cu fișierele date, în foldere sub o rădăcină comună
+function seriesLibrary(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
+  const full = files.map((f) => {
+    const p = path.join(dir, f);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, '');
+    return p;
+  });
+  const lib = new Library(new Store(dir));
+  lib.addRoots([...new Set(files.map((f) => path.join(dir, f.split('/')[0])))]);
+  return { lib, dir, full, rel: (list) => list.map((f) => path.relative(dir, f).split(path.sep).join('/')) };
+}
+
+test('același episod în două foldere nu se redă de două ori; urmează copiile din același folder', () => {
+  const { lib, full, rel } = seriesLibrary([
+    'Seriale/Dark/Dark.S01E01.720p.mkv', 'Seriale/Dark/Dark.S01E02.720p.mkv',
+    'Descarcari/Dark.S01E01.1080p.mkv', 'Descarcari/Dark.S01E02.1080p.mkv', 'Descarcari/Dark.S01E03.1080p.mkv',
+  ]);
+  assert.deepStrictEqual(rel(lib.upNext(full[0])),
+    ['Seriale/Dark/Dark.S01E01.720p.mkv', 'Seriale/Dark/Dark.S01E02.720p.mkv', 'Descarcari/Dark.S01E03.1080p.mkv']);
+  assert.deepStrictEqual(rel(lib.upNext(full[2])),
+    ['Descarcari/Dark.S01E01.1080p.mkv', 'Descarcari/Dark.S01E02.1080p.mkv', 'Descarcari/Dark.S01E03.1080p.mkv']);
+});
+
+test('episodul pornit pe o cale scrisă cu alte majuscule are și el episoadele următoare', { skip: process.platform !== 'win32' }, () => {
+  const { lib, full } = seriesLibrary(['Seriale/Dark.S01E01.mkv', 'Seriale/Dark.S01E02.mkv', 'Seriale/Dark.S01E03.mkv']);
+  const other = full[0].replace('Seriale', 'SERIALE');
+  const queue = lib.upNext(other);
+  assert.strictEqual(queue.length, 3);
+  assert.strictEqual(queue[0], other, 'primul rămâne exact fișierul pornit');
+});
+
 test('prima pornire fără lista salvată: biblioteca nu e goală', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-lib-'));
   const m = path.join(dir, 'm');
