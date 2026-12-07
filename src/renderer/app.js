@@ -2183,6 +2183,8 @@ $('tmdbKey').onchange = async () => {
 async function renderNativeSettings() {
   const o = await api.invoke('native:options').catch(() => null);
   $('sNative').hidden = !o;
+  // libmpv redă pe calculator fără conversie: setările de conversie contează doar la televizoare
+  document.querySelectorAll('.tv-only').forEach((el) => { el.hidden = !o; });
   if (!o) return;
   const sa = $('sNativeAudio');
   sa.innerHTML = '';

@@ -426,6 +426,8 @@
   "generic: ": "générique : ",
   "Ce ai la „{}”": "Ce qui est branché à « {} »",
   "Televizorul nu mai răspunde.": "Le téléviseur ne répond plus.",
+  "Pe acest calculator sunetul rulează așa cum e în film: setarea contează doar la televizoare.": "Sur cet ordinateur, le son est lu tel qu’il est dans le film : ce réglage ne compte que pour les téléviseurs.",
+  "Setările de mai jos sunt pentru televizoare. Pe acest calculator filmul rulează așa cum e, fără conversie.": "Les réglages ci-dessous sont pour les téléviseurs. Sur cet ordinateur, le film est lu tel quel, sans conversion.",
   "Ieșirea audio aleasă nu primește sunetul neschimbat; îl decodez pe calculator.": "La sortie audio choisie n’accepte pas le son non modifié ; je le décode sur l’ordinateur.",
   "Sunetul pe acest calculator": "Le son sur cet ordinateur",
   "Sunet neschimbat spre receiver (Dolby TrueHD, Atmos, DTS-HD)": "Son non modifié vers l’ampli (Dolby TrueHD, Atmos, DTS-HD)",

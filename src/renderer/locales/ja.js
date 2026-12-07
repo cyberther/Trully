@@ -426,6 +426,8 @@
   "generic: ": "エンドクレジット: ",
   "Ce ai la „{}”": "「{}」につないでいる機器",
   "Televizorul nu mai răspunde.": "テレビが応答しなくなりました。",
+  "Pe acest calculator sunetul rulează așa cum e în film: setarea contează doar la televizoare.": "このコンピューターでは音声は映画のまま再生されます。この設定はテレビにのみ適用されます。",
+  "Setările de mai jos sunt pentru televizoare. Pe acest calculator filmul rulează așa cum e, fără conversie.": "以下の設定はテレビ用です。このコンピューターでは映画は変換せずにそのまま再生されます。",
   "Ieșirea audio aleasă nu primește sunetul neschimbat; îl decodez pe calculator.": "選んだ音声出力は音声をそのまま受け付けません。このコンピューターでデコードします。",
   "Sunetul pe acest calculator": "このコンピューターの音声",
   "Sunet neschimbat spre receiver (Dolby TrueHD, Atmos, DTS-HD)": "音声をそのままAVアンプへ送る（Dolby TrueHD、Atmos、DTS-HD）",
