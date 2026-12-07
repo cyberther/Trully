@@ -69,15 +69,21 @@ async function encryptionWithFallback() {
 
 class TorrentEngine extends EventEmitter {
   // privacy: { encryption: 'prefer' | 'require' | 'off', stealth: bool }
-  constructor({ dir, log, privacy }) {
+  // clientOptions: opțiuni WebTorrent în plus (doar în teste, ex. fără DHT și trackere)
+  constructor({ dir, log, privacy, clientOptions }) {
     super();
     this.dir = dir;
     this.log = log || (() => {});
+    this.clientOptions = clientOptions || {};
     this.clientPromise = null;
     this.selected = new Map(); // infoHash -> indexul fișierului pornit
     this.downloads = new Map(); // infoHash -> Set de indexuri descărcate în fundal (fără să ruleze)
     this.errors = new Map(); // infoHash -> ultima eroare a torrentului
-    this.readAt = new Map(); // infoHash -> { index, piece }: unde citește acum playerul
+    this.readAt = new Map(); // infoHash -> { index, piece }: ultima poziție citită de player
+    this.readers = new Map(); // infoHash -> Set de citiri deschise, fiecare cu { index, piece }
+    this.offline = false; // „doar prin VPN” și VPN-ul e oprit: nimic nu pleacă în rețea
+    this.silenced = new Set(); // căutările (torrent-discovery) cu trackerele închise cât e pauza
+    this.quietSockets = new WeakSet(); // socketurile DHT care nu trimit nimic cât e pauza
     this.yielded = new Map(); // infoHash -> Set de descărcări din fundal oprite cât redarea are nevoie de viteză
     this.privacy = { encryption: 'prefer', stealth: true, ...privacy };
     this.limits = { down: -1, up: -1 }; // octeți pe secundă; -1 = fără limită
@@ -107,6 +113,12 @@ class TorrentEngine extends EventEmitter {
   }
 
   client() {
+    // clientul s-a închis singur (WebTorrent îl închide la o eroare fatală, de exemplu a DHT-ului):
+    // pornim altul, altfel open() l-ar primi la nesfârșit pe cel închis și ar bloca aplicația
+    if (this.current && this.current.destroyed) {
+      this.current = null;
+      this.clientPromise = null;
+    }
     // setări schimbate cât rulau torrente: clientul nou pornește când nu mai e niciunul.
     // Verificarea e sincronă, ca să nu închidem clientul chiar când cineva adaugă un torrent în el.
     if (this.pendingRestart && this.current && !this.current.torrents.length) {
@@ -134,8 +146,11 @@ class TorrentEngine extends EventEmitter {
           natPmp: false,
           // mod discret: fără numele și versiunea programului, fără anunțuri în rețeaua locală
           ...(stealth ? { peerId: require('crypto').randomBytes(20), userAgent: '', lsd: false } : {}),
+          ...this.clientOptions,
         });
         client.on('error', (e) => this.log('torrent: ' + e.message));
+        // pornit cât VPN-ul e oprit: DHT-ul tace de la început
+        if (this.offline) this._silence(client);
         this.current = client;
         return client;
       })();
@@ -156,6 +171,8 @@ class TorrentEngine extends EventEmitter {
   // timeoutMs: cât așteptăm lista de fișiere de la surse. checkMs: odată ce o avem, WebTorrent verifică
   // ce e deja descărcat (pe un folder din rețea durează minute) și n-are nevoie de nicio sursă.
   async open(source, { timeoutMs = 60000, checkMs = 15 * 60000 } = {}) {
+    // un torrent nou s-ar anunța imediat la trackere și în DHT, pe conexiunea fără VPN
+    if (this.offline) throw Object.assign(new Error('offline'), { code: 'OFFLINE' });
     const client = await this.client();
     let input = Buffer.isBuffer(source) ? source : String(source).trim();
     if (!Buffer.isBuffer(input) && !/^magnet:/i.test(input) && !/^https?:/i.test(input)) input = await fs.promises.readFile(input);
@@ -263,13 +280,20 @@ class TorrentEngine extends EventEmitter {
 
   // Citirea filmului care rulează. Pe măsură ce avansează (sau după o derulare), piesele din fața ei
   // devin urgente. WebTorrent singur marchează doar piesa la care a ajuns, abia când o așteaptă.
+  // Fiecare citire deschisă își ține poziția: televizorul și FFmpeg citesc deodată și de la începutul
+  // filmului, și indexul de la final.
   readStream(t, file, infoHash, index, start, end) {
     const piece = t.pieceLength;
     const ahead = Math.max(2, Math.min(16, Math.ceil(READ_AHEAD / piece)));
     const lastPiece = Math.floor((file.offset + file.length - 1) / piece);
+    const reader = { index, piece: -1 };
+    if (!this.readers.has(infoHash)) this.readers.set(infoHash, new Set());
+    const open = this.readers.get(infoHash);
+    open.add(reader);
     let marked = -1;
     const mark = (pos) => {
       const p = Math.floor((file.offset + Math.min(pos, file.length - 1)) / piece);
+      reader.piece = p;
       this.readAt.set(infoHash, { index, piece: p });
       if (p === marked || t.destroyed) return;
       marked = p;
@@ -281,20 +305,32 @@ class TorrentEngine extends EventEmitter {
       transform(chunk, _enc, done) { pos += chunk.length; mark(pos); done(null, chunk); },
     });
     // închiderea cititorului (de exemplu la o derulare) închide și fluxul din torrent
-    return pipeline(file.createReadStream({ start, end }), counter, () => {});
+    return pipeline(file.createReadStream({ start, end }), counter, () => {
+      open.delete(reader);
+      if (!open.size && this.readers.get(infoHash) === open) this.readers.delete(infoHash);
+    });
   }
 
-  // Câți octeți din film sunt deja descărcați, la rând, de unde citește playerul.
+  // Câți octeți din film sunt deja descărcați, la rând, de unde citește playerul. Cu mai multe citiri
+  // deschise contează cea mai din urmă: citirea indexului de la final (descărcat primul) nu face bufferul
+  // să pară plin cât începutul filmului încă așteaptă. Fără citiri deschise: ultima poziție cunoscută.
   async bufferedAhead(infoHash) {
-    const at = this.readAt.get(infoHash);
-    const t = at && await this.torrent(infoHash).catch(() => null);
-    const file = t && t.files[at.index];
-    if (!file || !t.bitfield) return 0;
-    if (file.done || file.progress >= 1) return Infinity;
-    const lastPiece = Math.floor((file.offset + file.length - 1) / t.pieceLength);
-    let p = at.piece;
-    while (p <= lastPiece && t.bitfield.get(p)) p++;
-    return p > lastPiece ? Infinity : (p - at.piece) * t.pieceLength;
+    const open = this.readers.get(infoHash);
+    const positions = open && open.size ? [...open] : this.readAt.has(infoHash) ? [this.readAt.get(infoHash)] : [];
+    if (!positions.length) return 0;
+    const t = await this.torrent(infoHash).catch(() => null);
+    if (!t || !t.bitfield) return 0;
+    let least = Infinity;
+    for (const at of positions) {
+      const file = t.files[at.index];
+      if (!file) return 0;
+      if (file.done || file.progress >= 1) continue;
+      const lastPiece = Math.floor((file.offset + file.length - 1) / t.pieceLength);
+      let p = at.piece;
+      while (p <= lastPiece && t.bitfield.get(p)) p++;
+      if (p <= lastPiece) least = Math.min(least, (p - at.piece) * t.pieceLength);
+    }
+    return least;
   }
 
   // Cât rulează un film din torrent cu puțin descărcat în față, descărcările din fundal (episoadele
@@ -444,6 +480,7 @@ class TorrentEngine extends EventEmitter {
     this.selected.delete(infoHash);
     this.downloads.delete(infoHash);
     this.readAt.delete(infoHash);
+    this.readers.delete(infoHash);
     this.yielded.delete(infoHash);
     await new Promise((resolve) => client.remove(t, { destroyStore: false }, () => resolve()));
     if (deleteFiles) {
@@ -455,30 +492,64 @@ class TorrentEngine extends EventEmitter {
     }
   }
 
-  // Oprește tot traficul (conexiuni noi și cele deschise), fără să piardă ce s-a descărcat.
+  // VPN-ul s-a oprit: tot traficul stă (conexiuni, trackere, DHT), fără să piardă ce s-a descărcat.
+  // Nimic nu are voie să plece acum, nici măcar anunțul „stopped” la trackere: ar ieși pe conexiunea fără VPN.
+  // Torrentele rămân deschise (cu selecțiile și citirile lor), ca la reluare totul să continue de unde era.
   async pauseAll() {
+    this.offline = true;
     if (!this.clientPromise) return;
     const client = await this.client();
+    this._silence(client);
+  }
+
+  _silence(client) {
+    // DHT-ul: pachetele nu mai pleacă (cererile lui expiră singure), socketul rămâne pentru reluare
+    const dht = client.dht && client.dht._rpc && client.dht._rpc.socket && client.dht._rpc.socket.socket;
+    if (dht && !this.quietSockets.has(dht)) {
+      this.quietSockets.add(dht);
+      const send = dht.send;
+      dht.send = (...args) => {
+        if (!this.offline) return send.apply(dht, args);
+        const cb = args.find((a) => typeof a === 'function');
+        if (cb) process.nextTick(cb, null);
+      };
+    }
     for (const t of client.torrents) {
       t.pause();
       t.wires.slice().forEach((w) => w.destroy());
-      if (t.discovery && t.discovery.tracker) t.discovery.tracker.stop?.();
+      // trackerele se închid fără anunț (destroy, nu stop); la reluare se fac altele
+      const d = t.discovery;
+      if (d && d.tracker) {
+        const tracker = d.tracker;
+        d.tracker = null;
+        tracker.destroy();
+        this.silenced.add(d);
+      }
     }
   }
 
   async resumeAll() {
+    this.offline = false;
     if (!this.clientPromise) return;
     const client = await this.client();
     for (const t of client.torrents) {
       t.resume();
-      if (t.discovery && t.discovery.tracker) t.discovery.tracker.start?.();
+      const d = t.discovery;
+      if (!d || d.destroyed) continue;
+      // tracker nou (se anunță singur, „started”) și un anunț DHT acum, nu peste un sfert de oră
+      if (this.silenced.has(d) && !d.tracker) d.tracker = d._createTracker();
+      if (d.dht && typeof d._dhtAnnounce === 'function') d._dhtAnnounce();
     }
+    this.silenced.clear();
   }
 
   async destroy() {
     if (!this.clientPromise) return;
     const client = await this.clientPromise.catch(() => null);
-    if (client) await new Promise((r) => client.destroy(() => r()));
+    // client() pornește de acum unul nou
+    this.clientPromise = null;
+    this.current = null;
+    if (client && !client.destroyed) await new Promise((r) => client.destroy(() => r()));
   }
 }
 
