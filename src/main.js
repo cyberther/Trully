@@ -586,6 +586,9 @@ app.whenReady().then(async () => {
   fileLog('──── Trully ' + app.getVersion() + ' pornit · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
   runningElevated().then((admin) => { if (admin) log('pornit CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)'); });
   watchMainThread();
+  // FFmpeg și ffprobe pornesc o dată într-un fir separat: prima lor pornire (verificată de Windows Defender)
+  // nu mai ține pe loc procesul principal; detectarea encoderului și miniaturile o așteaptă
+  media.warmUp(log);
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));

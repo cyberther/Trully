@@ -27,7 +27,57 @@ const SUB_EXT = ['.srt', '.vtt', '.ass', '.ssa', '.sub', '.smi', '.sami'];
 const TEXT_SUB_CODECS = ['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'microdvd', 'sami'];
 const IMAGE_SUB_CODECS = ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'];
 
+// ---------- Încălzirea FFmpeg (Windows) ----------
+// Pe Windows, pornirea lui ffmpeg.exe sau ffprobe.exe (câte 110 MB) ține pe loc firul care o face: 0,3 s pe un
+// calculator rapid, secunde pe un laptop vechi (Windows Defender le verifică). E rapidă (câteva ms) doar cât
+// rulează deja o copie a aceluiași program. Așa că un fir separat (worker) pornește la începutul pornirii Trully
+// câte un ffmpeg și un ffprobe care doar așteaptă date pe intrare (fără procesor) și rămân deschise cât rulează
+// Trully. Prima pornire, cea lentă, are loc în acel fir; după ea, toate pornirile din procesul principal (encoderul,
+// analiza, miniaturile, conversia) durează câteva milisecunde. Până e gata, primele porniri de aici o așteaptă.
+// Cele două se închid singure când se închide Trully (chiar și la o oprire bruscă): li se închide intrarea.
+let warm = Promise.resolve();
+let warmWorker = null;
+function warmUp(log = () => {}) {
+  if (process.platform !== 'win32' || warmWorker) return warm;
+  const exes = [FFMPEG, FFPROBE].filter((f) => fs.existsSync(f));
+  if (!exes.length) return warm;
+  const t0 = Date.now();
+  warm = new Promise((resolve) => {
+    const done = (msg) => { clearTimeout(cap); resolve(); if (msg) log(msg); };
+    // un fir agățat nu ține pe loc FFmpeg-ul pentru totdeauna
+    const cap = setTimeout(() => done('încălzirea FFmpeg durează prea mult; nu o mai aștept'), 30000);
+    try {
+      const { Worker } = require('worker_threads');
+      warmWorker = new Worker(`
+        const { spawn } = require('child_process');
+        const { workerData, parentPort } = require('worker_threads');
+        // ffmpeg: citește sunet brut de pe intrare (care nu vine niciodată); ffprobe: așteaptă datele de analizat
+        const waitArgs = (exe) => /ffprobe/i.test(exe) ? ['-v', 'quiet', '-i', 'pipe:0']
+          : ['-hide_banner', '-v', 'quiet', '-f', 's16le', '-ar', '8000', '-ac', '1', '-i', 'pipe:0', '-f', 'null', '-'];
+        const ms = workerData.map((exe) => {
+          const t = Date.now();
+          const p = spawn(exe, waitArgs(exe), { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+          p.on('error', () => {});
+          return Date.now() - t;
+        });
+        parentPort.postMessage(ms);
+      `, { eval: true, workerData: exes });
+      // firul nu ține Trully (sau testele) pornite
+      warmWorker.unref();
+      warmWorker.once('message', (ms) => {
+        done(`FFmpeg pregătit în fundal în ${((Date.now() - t0) / 1000).toFixed(1)} s (${exes.map((e, i) => path.basename(e) + ' ' + (ms[i] / 1000).toFixed(1) + ' s').join(', ')})`);
+      });
+      warmWorker.once('error', (e) => done('încălzirea FFmpeg: ' + e.message));
+    } catch (e) { done('încălzirea FFmpeg: ' + e.message); }
+  });
+  return warm;
+}
+
 function run(cmd, args, opts = {}) {
+  // primele porniri așteaptă încălzirea (de obicei gata deja)
+  return warm.then(() => runNow(cmd, args, opts));
+}
+function runNow(cmd, args, opts) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...opts }, (err, stdout, stderr) => {
       if (err) { err.stderr = stderr; return reject(err); }
@@ -734,7 +784,7 @@ async function keyframeIndex(file, cacheDir) {
   const st = await fsp.stat(file);
   const key = `${file}|${st.size}|${st.mtimeMs}`;
   if (kfCache.has(key)) return kfCache.get(key);
-  if (!kfJobs.has(key)) kfJobs.set(key, keyframeIndexNow(file, cacheDir, key).finally(() => kfJobs.delete(key)));
+  if (!kfJobs.has(key)) kfJobs.set(key, warm.then(() => keyframeIndexNow(file, cacheDir, key)).finally(() => kfJobs.delete(key)));
   return kfJobs.get(key);
 }
 async function keyframeIndexNow(file, cacheDir, key) {
@@ -1002,7 +1052,7 @@ function limiter(max) {
 // și imaginea de pe telefon trec în fața cozii (urgent): altfel așteptau după toate plăcile din bibliotecă.
 const thumbLimit = limiter(3);
 function thumbnail(file, t, width = 320, hdr = false, urgent = false) {
-  return thumbLimit(() => thumbnailNow(file, t, width, hdr), urgent);
+  return thumbLimit(() => warm.then(() => thumbnailNow(file, t, width, hdr)), urgent);
 }
 
 function thumbnailNow(file, t, width, hdr) {
@@ -1096,7 +1146,7 @@ function stereoFilter(base) { return clarity ? `${clarity},${base}` : base; }
 module.exports = {
   setClarity, stereoFilter, convertHeight, tvAppVideoOk, pickSubtitle,
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
-  probe, probeCached, pruneCache, findExternalSubs, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
+  warmUp, probe, probeCached, pruneCache, findExternalSubs, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,
   setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };
