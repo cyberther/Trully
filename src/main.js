@@ -18,7 +18,7 @@ const { DlnaSession, dlnaCaps, dlnaPrefs } = require('./dlna');
 const castModule = () => require('./cast');
 const tvRemoteModule = () => require('./tvremote');
 const { LocalSession } = require('./local-session');
-const { TorrentEngine } = require('./torrents');
+const { TorrentEngine, loadWebTorrent } = require('./torrents');
 const { MediaServer, localAddressFor } = require('./server');
 const { Store } = require('./store');
 const media = require('./media');
@@ -40,29 +40,39 @@ if (process.env.TRULLY_USERDATA && !app.isPackaged) app.setPath('userData', proc
 // la clic pe un link magnet) să-i trimită ceva, iar linkurile se pierdeau fără nicio urmă. Fără argumente,
 // ne repornim ca program obișnuit, prin Explorer, și închidem copia de administrator. O singură dată la
 // câteva secunde, ca să nu intrăm în buclă acolo unde Windows rulează totul ca administrator.
+// whoami rulează o singură dată și fără să oprească procesul principal (pe un laptop vechi dura secunde,
+// de două ori la fiecare pornire); rezultatul rămâne pentru jurnal.
+let elevatedCheck = null;
 function runningElevated() {
-  if (process.platform !== 'win32') return false;
-  try { return /S-1-16-12288|S-1-16-16384/.test(require('child_process').execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/groups'], { windowsHide: true, timeout: 4000 }).toString()); }
-  catch (_) { return false; }
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  if (!elevatedCheck) {
+    elevatedCheck = new Promise((resolve) => require('child_process').execFile(
+      path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/groups'], { windowsHide: true, timeout: 4000 },
+      (e, out) => resolve(!e && /S-1-16-12288|S-1-16-16384/.test(String(out)))));
+  }
+  return elevatedCheck;
 }
-function relaunchUnelevated() {
+async function relaunchUnelevated() {
   // testul de pornire din CI rulează pe un runner cu drepturi de administrator: trebuie să ruleze chiar aici
   if (process.env.TRULLY_SMOKE === '1') return false;
   if (!app.isPackaged || process.argv.slice(1).some((a) => !a.startsWith('--'))) return false;
-  if (!runningElevated()) return false;
+  if (!(await runningElevated())) return false;
   const marker = path.join(os.tmpdir(), 'trully-unelevate.txt');
-  try { if (Date.now() - Number(fs.readFileSync(marker, 'utf8')) < 15000) return false; } catch (_) {}
+  try { if (Date.now() - Number(await fs.promises.readFile(marker, 'utf8')) < 15000) return false; } catch (_) {}
   try {
-    fs.writeFileSync(marker, String(Date.now()));
+    await fs.promises.writeFile(marker, String(Date.now()));
+    // copia nouă trebuie să poată deveni instanța principală
+    app.releaseSingleInstanceLock();
     require('child_process').spawn('explorer.exe', [process.execPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     return true;
   } catch (_) { return false; }
 }
-const relaunched = relaunchUnelevated();
-if (relaunched) app.exit(0);
 // testul de pornire din CI rulează cu un folder de date separat (nu atinge setările, nici instanța deja pornită)
 if (process.env.TRULLY_SMOKE === '1') app.setPath('userData', path.join(os.tmpdir(), 'trully-smoke-' + process.pid));
-const primaryInstance = !relaunched && app.requestSingleInstanceLock();
+// Codul compilat al modulelor încărcate de aici încolo (mai ales WebTorrent, sute de fișiere) rămâne pe disc:
+// de la a doua pornire, încărcarea lor ține procesul principal ocupat mult mai puțin.
+try { require('module').enableCompileCache?.(path.join(app.getPath('userData'), 'compile-cache')); } catch (_) {}
+const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 // Filmul din fereastra Trully: fără planul video hardware al Windows (DirectComposition overlay). Acela rămânea
 // uneori la mărimea de dinainte de ecranul complet, cu imaginea comprimată sus (mai ales cu filmul pe pauză).
@@ -167,6 +177,29 @@ function fileLog(line) {
   } catch (_) {}
 }
 const log = (msg) => { console.log('[trully]', msg); fileLog(msg); send('log', String(msg)); };
+
+// Procesul principal blocat: Windows scrie „Not responding” pe fereastră după ~5 s în care procesul nu
+// răspunde. Notăm în jurnal orice blocare de peste o secundă și ce pornise ultima dată (busy), ca să
+// aflăm cauza și pe calculatoarele altora (un laptop vechi), din trully.log.
+let lastBusy = { what: 'pornire', at: Date.now() };
+const busy = (what) => { lastBusy = { what, at: Date.now() }; };
+function watchMainThread() {
+  const step = 250;
+  let last = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    const late = now - last - step;
+    last = now;
+    if (late < 1000) return;
+    const ago = Math.max(0, (now - late - lastBusy.at) / 1000);
+    log(`procesul principal a stat blocat ${(late / 1000).toFixed(1)} s (ultima acțiune: ${lastBusy.what}, pornită cu ${ago.toFixed(1)} s înainte)`);
+  }, step);
+}
+// fiecare cerere din interfață își notează numele (handle și on)
+for (const kind of ['handle', 'on']) {
+  const register = ipcMain[kind].bind(ipcMain);
+  ipcMain[kind] = (channel, fn) => register(channel, (...args) => { busy('interfața: ' + channel); return fn(...args); });
+}
 // linkurile din jurnal: fără parametrii lungi (trackere), ca să rămână lizibil
 const shortArg = (a) => (/^magnet:/i.test(a) ? a.replace(/&tr=[^&]*/g, '').slice(0, 120) : a);
 
@@ -276,6 +309,14 @@ function createWindow() {
   });
   rendererReady = false;
   win.webContents.on('did-finish-load', flushPending);
+  // interfața (renderer) ocupată, oprită, și cât a durat până a apărut: în jurnal, pentru blocări
+  win.on('unresponsive', () => log('fereastra nu răspunde (interfața e ocupată; ultima acțiune: ' + lastBusy.what + ')'));
+  win.on('responsive', () => log('fereastra răspunde din nou'));
+  win.webContents.on('render-process-gone', (_e, d) => log('interfața s-a oprit: ' + d.reason + ' (cod ' + d.exitCode + ')'));
+  win.webContents.once('did-finish-load', () => {
+    log(`fereastra gata după ${process.uptime().toFixed(1)} s de la pornire`);
+    preloadTorrentEngine();
+  });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Doar pentru dezvoltare: TRULLY_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
   // TRULLY_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
@@ -512,10 +553,16 @@ app.whenReady().then(async () => {
   if (!primaryInstance) return;
   registerImageProtocol();
   if (process.env.TRULLY_SMOKE === '1') return smokeTest();
-  fileLog('──── Trully ' + app.getVersion() + ' pornit' + (runningElevated() ? ' CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)' : '') + ' · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
+  // pornit ca administrator, fără argumente: ne repornim ca program obișnuit (vezi relaunchUnelevated)
+  if (await relaunchUnelevated()) { app.exit(0); return; }
+  fileLog('──── Trully ' + app.getVersion() + ' pornit · ' + process.argv.slice(app.isPackaged ? 1 : 2).map(shortArg).join(' '));
+  runningElevated().then((admin) => { if (admin) log('pornit CA ADMINISTRATOR (linkurile din browser nu pot ajunge la el)'); });
+  watchMainThread();
   setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
+  const flushStore = store.flush.bind(store);
+  store.flush = () => { busy('salvarea setărilor'); flushStore(); };
   store.onChange = () => invalidateLibraryView();
   // limba aleasă în installer: la prima pornire după fiecare instalare (apoi o schimbi din Setări)
   let installedAt = null;
@@ -524,6 +571,7 @@ app.whenReady().then(async () => {
     store.setSettings({ language: installedLanguage(), languageInstallerAt: installedAt });
   } else if (!['ro', 'en', 'fr', 'it', 'es', 'ja'].includes(store.settings.language)) store.settings.language = installedLanguage();
   setLanguage(store.settings.language);
+  busy('biblioteca');
   library = new Library(store);
   // biblioteca apare din lista de la pornirea trecută; discul se parcurge în fundal
   library.scanAsync().then((changed) => { if (changed) { sendLibrary(true); fillDurations(); enrichLibrary(); } })
@@ -554,12 +602,14 @@ app.whenReady().then(async () => {
     else if (m.kind === 'trullytv') discovery.addManualTv({ id: m.tvId, name: m.name }, m.address);
     else discovery.pinDlna(m.address);
   }
+  busy('căutarea televizoarelor');
   discovery.start();
   media.detectEncoder().then((e) => {
     detectedEncoder = e;
     log(tr("encoder video: ") + e);
     send('encoder', e);
   });
+  busy('fereastra');
   createWindow();
   createTray();
   applyOpenAtLogin();
@@ -729,6 +779,7 @@ function applyRemote() {
 
 let remoteScan = null;
 function refreshRemote() {
+  busy('serverele Jellyfin / Plex');
   if (!servers || !servers.sources.length) return Promise.resolve();
   if (remoteScan) return remoteScan;
   remoteScan = servers.syncAll()
@@ -785,6 +836,7 @@ ipcMain.handle('srv:remove', (_e, id) => { servers.remove(id); applyRemote(); se
 // Citește din nou folderele din rețea (în fundal), apoi actualizează biblioteca.
 let netScan = null;
 function refreshNetwork() {
+  busy('folderele din rețea');
   if (!library || !library.roots.some(isNetwork)) return Promise.resolve();
   if (netScan) return netScan;
   netScan = library.scanNetwork()
@@ -892,6 +944,7 @@ function libraryView() {
   return libViewCache;
 }
 function buildLibraryView() {
+  busy('lista bibliotecii');
   const v = library.view();
   v.servers = servers ? servers.view() : [];
   if (!tmdb || !tmdb.enabled) return v;
@@ -920,6 +973,7 @@ function buildLibraryView() {
 
 // În fundal, câte un titlu pe rând: filmele, serialele și sezoanele care nu sunt încă în cache.
 async function enrichLibrary() {
+  busy('imaginile și descrierile TMDB');
   if (enriching || !tmdb || !tmdb.enabled) return;
   enriching = true;
   try {
@@ -953,6 +1007,7 @@ ipcMain.handle('tmdb:check', async () => {
 // Durata fiecărui episod (pentru „se termină la…”), aflată în fundal, câte un fișier pe rând.
 let durationsRunning = false;
 async function fillDurations() {
+  busy('duratele filmelor');
   if (durationsRunning) return;
   durationsRunning = true;
   try {
@@ -2394,6 +2449,24 @@ async function deleteTorrentDownloads() {
 function torrentPrivacy() {
   return { encryption: store.settings.torrentEncryption, stealth: store.settings.torrentStealth };
 }
+// Biblioteca WebTorrent se încarcă în fundal, la câteva secunde după ce apare fereastra, nu abia la primul
+// link magnet: încărcarea ține procesul principal ocupat (pe un laptop vechi, secunde, iar fereastra arăta
+// „Not responding” chiar când adăugai torrentul). Clientul (DHT, trackere) pornește tot la primul torrent.
+let torrentPreload = null;
+function preloadTorrentEngine() {
+  if (torrentPreload || process.env.TRULLY_SMOKE === '1') return;
+  torrentPreload = setTimeout(() => {
+    const t0 = Date.now();
+    busy('încărcarea motorului de torrente');
+    loadWebTorrent()
+      .then(() => {
+        log(`motorul de torrente încărcat în ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        // codul compilat ajunge pe disc acum, nu abia la ieșire (o oprire forțată l-ar pierde)
+        try { require('module').flushCompileCache?.(); } catch (_) {}
+      })
+      .catch((e) => log('motorul de torrente: ' + e.message));
+  }, 6000);
+}
 function torrentEngine() {
   if (!torrents) {
     torrents = new TorrentEngine({ dir: torrentDir(), log, privacy: torrentPrivacy() });
@@ -2932,6 +3005,7 @@ ipcMain.handle('torrent:pick', async () => {
 
 ipcMain.handle('torrent:open', (_e, source) => openTorrentSource(source));
 async function openTorrentSource(source) {
+  busy('deschiderea unui torrent');
   if (!source || !String(source).trim()) throw new Error(tr("Lipește un link magnet sau alege un fișier .torrent."));
   await requireVpn();
   log('deschid torrentul: ' + shortArg(String(source)));

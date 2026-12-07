@@ -67,6 +67,23 @@ async function encryptionWithFallback() {
   };
 }
 
+// Încărcarea bibliotecii WebTorrent (sute de fișiere): ține procesul principal ocupat de la ~0,4 s pe un
+// calculator rapid până la câteva secunde pe un laptop vechi cu HDD, iar fereastra arăta „Not responding”.
+// O singură dată pe sesiune; main.js o pornește în fundal după pornire, nu abia la primul link magnet.
+// Doar încarcă modulul: clientul (DHT, trackere, conexiuni) pornește tot la primul torrent.
+let webTorrentModule = null;
+function loadWebTorrent() {
+  if (!webTorrentModule) {
+    webTorrentModule = (async () => {
+      const { default: WebTorrent } = await import(pathToFileURL(require.resolve('webtorrent')).href);
+      await encryptionWithFallback();
+      return WebTorrent;
+    })();
+    webTorrentModule.catch(() => { webTorrentModule = null; });
+  }
+  return webTorrentModule;
+}
+
 class TorrentEngine extends EventEmitter {
   // privacy: { encryption: 'prefer' | 'require' | 'off', stealth: bool }
   // clientOptions: opțiuni WebTorrent în plus (doar în teste, ex. fără DHT și trackere)
@@ -130,9 +147,7 @@ class TorrentEngine extends EventEmitter {
     }
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
-        const entry = pathToFileURL(require.resolve('webtorrent')).href;
-        const { default: WebTorrent } = await import(entry);
-        await encryptionWithFallback();
+        const WebTorrent = await loadWebTorrent();
         const stealth = !!this.privacy.stealth;
         const client = new WebTorrent({
           utp: false,
@@ -553,4 +568,4 @@ class TorrentEngine extends EventEmitter {
   }
 }
 
-module.exports = { TorrentEngine, VIDEO, encryptionWithFallback };
+module.exports = { TorrentEngine, VIDEO, encryptionWithFallback, loadWebTorrent };

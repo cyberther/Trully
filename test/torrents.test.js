@@ -7,7 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const net = require('net');
-const { TorrentEngine, encryptionWithFallback } = require('../src/torrents');
+const { TorrentEngine, encryptionWithFallback, loadWebTorrent } = require('../src/torrents');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(check, ms) {
@@ -224,4 +224,16 @@ test('bufferul ține de citirea cea mai din urmă cât sunt deschise mai multe',
   ahead.destroy();
   await wait(50);
   assert.strictEqual(await engine.bufferedAhead('h'), 6 * 1000, 'fără citiri deschise: ultima poziție cunoscută');
+});
+
+test('biblioteca WebTorrent se încarcă o singură dată, fără să pornească un client', async () => {
+  const first = loadWebTorrent();
+  assert.strictEqual(loadWebTorrent(), first, 'a doua cerere primește aceeași încărcare');
+  const WebTorrent = await first;
+  assert.strictEqual(typeof WebTorrent, 'function');
+  // clientul pornit după încărcare folosește aceeași bibliotecă
+  const eng = new TorrentEngine({ dir: os.tmpdir(), clientOptions: { dht: false, tracker: false, lsd: false, natUpnp: false, natPmp: false } });
+  const client = await eng.client();
+  assert.ok(client instanceof WebTorrent);
+  await new Promise((r) => client.destroy(r));
 });
