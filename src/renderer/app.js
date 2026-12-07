@@ -178,7 +178,7 @@ function renderDevices() {
     const t = h('span');
     // un film rulează pe alt dispozitiv: clicul îl mută aici, din același punct
     const moveHere = !!(state.np && state.np.deviceId && state.np.deviceId !== dev.id);
-    const model = dev.missing ? tr("Nu răspunde acum. Verifică să fie pornit.") : dev.local ? tr("Redă în fereastra Trully") : dev.native ? (dev.needsMpv ? tr("Sunet neschimbat spre receiver · prima dată descarcă mpv (~34 MB)") : tr("Pe tot ecranul, sunetul neschimbat spre receiver (HDMI)")) : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
+    const model = dev.missing ? tr("Nu răspunde acum. Verifică să fie pornit.") : dev.local ? tr("Redă în fereastra Trully") : dev.trullyTv && dev.castId && !dev.paired ? tr("Aplicația Trully · alege-l ca s-o asociezi")
           : dev.trullyTv && dev.castId ? tr("Aplicația Trully · dacă nu pornește, Chromecast") : dev.trullyTv ? (dev.sleeping ? sleepingLine(dev) : tr("Aplicația Trully de pe televizor")) : dev.dlna ? [tr("Televizor DLNA"), dev.model].filter(Boolean).join(' · ') : dev.group ? tr("Grup de boxe") : dev.model === 'manual' ? tr("Adăugat după IP · {}", dev.address) : dev.model;
     t.append(h('span', 'd-name', dev.name), h('span', 'd-model' + (moveHere ? ' d-move' : ''), moveHere ? tr("Mută filmul aici") : model));
     b.append(t, icon('check', 'check'));
@@ -189,7 +189,6 @@ function renderDevices() {
       state.settings = await api.invoke('settings:set', { lastDevice: dev.id });
       renderDevices(); renderHome(); closePops();
       if (dev.trullyTv && !dev.paired) { beginTvAppPairing(dev.id); return; }
-      if (dev.native && dev.needsMpv) { askInstallMpv(); return; }
       if (moveHere) {
         toast(tr("Mut filmul pe {}…", dev.name), 'info', 3000);
         api.invoke('play:move', dev.id).catch((e) => toast(cleanErr(e), 'err'));
@@ -1846,6 +1845,8 @@ document.addEventListener('keydown', (e) => {
 
 api.on('local:load', ({ seq, media, opts }) => {
   pvStarting = false;
+  $('pvStage').classList.remove('mpv');
+  pvGpu.hidden = true;
   pvSeq = seq;
   pvReset();
   $('pvTitle').textContent = displayTitle(state.np && state.np.file, (media.metadata && media.metadata.title) || '');
@@ -1918,6 +1919,33 @@ pv.addEventListener('waiting', () => { $('pvWaitText').textContent = tr("Se înc
 pv.addEventListener('dblclick', toggleFullscreen);
 pv.addEventListener('click', () => $('playBtn').click());
 $('pvFull').onclick = toggleFullscreen;
+
+// „Acest calculator” cu libmpv (Windows): filmul îl desenează mpv în pânza #pvGpu (vezi preload.js), cu tot cu
+// subtitrări; comenzile merg direct la sesiunea din main. Aici doar arătăm playerul și „Se încarcă…”.
+const pvGpu = $('pvGpu');
+api.on('mpv:show', ({ title }) => {
+  pvStarting = false;
+  pvSeq++; // un raport întârziat al playerului din pagină nu mai contează
+  pvReset();
+  $('pvStage').classList.add('mpv');
+  pvGpu.hidden = false;
+  pvGpu.dataset.waiting = '1';
+  $('pvTitle').textContent = displayTitle(state.np && state.np.file, title || '');
+  $('pvWaitText').textContent = tr("Se încarcă…");
+  $('pvWait').hidden = false;
+  if (state.view !== 'player') go('player');
+});
+pvGpu.addEventListener('mpvframe', () => { $('pvWait').hidden = true; });
+api.on('mpv:hide', () => {
+  if (!$('pvStage').classList.contains('mpv')) return;
+  $('pvStage').classList.remove('mpv');
+  pvGpu.hidden = true;
+  delete pvGpu.dataset.waiting;
+  $('pvWait').hidden = true;
+  if (state.view === 'player') leavePlayer(); else exitFullscreen();
+});
+pvGpu.addEventListener('dblclick', toggleFullscreen);
+pvGpu.addEventListener('click', () => $('playBtn').click());
 $('skipIntroBtn').onclick = () => api.invoke('intro:skip');
 
 // temporizator de oprire
@@ -2047,7 +2075,7 @@ async function renderAbout() {
     ? a.tvApps.map((t) => (t.version ? tr("{}: versiunea {}", t.name, t.version) : tr("{}: nu răspunde acum", t.name))).join('\n')
     : tr("Neasociată");
   $('aboutPhone').textContent = tr("aceeași versiune ({}), vine de la calculator", a.version) + (a.phone.url ? '\n' + a.phone.url : '');
-  $('aboutParts').textContent = [a.parts.ffmpeg && 'FFmpeg ' + a.parts.ffmpeg, a.parts.mpv && 'mpv ' + a.parts.mpv.split('-')[0],
+  $('aboutParts').textContent = [a.parts.ffmpeg && 'FFmpeg ' + a.parts.ffmpeg, a.parts.mpv && 'libmpv ' + a.parts.mpv.split('-')[0],
     'Electron ' + a.parts.electron].filter(Boolean).join('\n');
 }
 $('aboutApp').onclick = () => api.invoke('about:open', 'app');
@@ -2151,25 +2179,20 @@ $('tmdbKey').onchange = async () => {
   state.settings = await api.invoke('settings:set', { tmdbKey: $('tmdbKey').value.trim() });
   renderTmdbState(true);
 };
-// sunet direct: ieșirile audio și ecranele, cerute când se deschid setările
+// sunetul pe acest calculator (libmpv, Windows): ieșirile audio, cerute când se deschid setările
 async function renderNativeSettings() {
   const o = await api.invoke('native:options').catch(() => null);
   $('sNative').hidden = !o;
   if (!o) return;
   const sa = $('sNativeAudio');
   sa.innerHTML = '';
-  const autoName = o.auto && (o.devices.find((d) => d.name === o.auto) || {}).description;
-  sa.appendChild(new Option(autoName ? tr("Automat ({})", autoName) : tr("Automat (ieșirea implicită din Windows)"), ''));
+  sa.appendChild(new Option(tr("Automat (ieșirea implicită din Windows)"), ''));
   for (const d of o.devices) sa.appendChild(new Option(d.description, d.name));
   sa.value = state.settings.nativeAudioDevice || '';
-  const ss = $('sNativeScreen');
-  ss.innerHTML = '';
-  ss.appendChild(new Option(o.screens.length > 1 ? tr("Automat (ecranul secundar cel mai mare)") : tr("Automat"), ''));
-  for (const s of o.screens) ss.appendChild(new Option(s.label, s.id));
-  ss.value = state.settings.nativeScreen || '';
+  $('sPassthrough').checked = !!state.settings.localPassthrough;
 }
 $('sNativeAudio').onchange = () => saveSetting({ nativeAudioDevice: $('sNativeAudio').value });
-$('sNativeScreen').onchange = () => saveSetting({ nativeScreen: $('sNativeScreen').value });
+$('sPassthrough').onchange = () => saveSetting({ localPassthrough: $('sPassthrough').checked });
 $('sTorEnc').onchange =() => saveSetting({ torrentEncryption: $('sTorEnc').value });
 $('sTorStealth').onchange = () => saveSetting({ torrentStealth: $('sTorStealth').checked });
 $('sTorVpn').onchange = () => saveSetting({ torrentVpnOnly: $('sTorVpn').checked });
@@ -2324,29 +2347,6 @@ function drawNextPrompt() {
   }
   if (p.running && c.fraction < 1 && !nextRaf) nextRaf = requestAnimationFrame(drawNextPrompt);
 }
-// „Acest calculator · sunet direct” folosește mpv, care se descarcă doar la prima folosire, cu acordul tău
-let mpvAsking = false;
-async function askInstallMpv() {
-  if (mpvAsking) return;
-  mpvAsking = true;
-  try {
-    const info = await api.invoke('mpv:info');
-    if (info.installed) return;
-    const mb = Math.round(info.size / 1e6);
-    if (!confirm(tr("Pentru sunet direct spre receiver, Trully folosește playerul mpv (licență GPL). Îl descarc acum de pe github.com/shinchiro/mpv-winbuild-cmake ({} MB) și îl verific înainte de folosire?", mb))) return;
-    toast(tr("Descarc mpv…"), 'info', 3000);
-    await api.invoke('mpv:install');
-    toast(tr("mpv e gata. Poți folosi sunetul direct."), 'info', 4000);
-  } catch (e) {
-    toast(tr("Nu am putut descărca mpv: {}", cleanErr(e)), 'err');
-  } finally { mpvAsking = false; }
-}
-api.on('mpv:needed', () => askInstallMpv());
-let mpvToastAt = 0;
-api.on('mpv:progress', (p) => {
-  if (p < 1 && Date.now() - mpvToastAt > 1500) { mpvToastAt = Date.now(); toast(tr("Descarc mpv… {}%", Math.round(p * 100)), 'info', 2000); }
-});
-
 api.on('nextPrompt', (p) => { state.nextPrompt = p; renderNextPrompt(); });
 for (const id of ['nextEpBtn', 'pvNextBtn']) $(id).onclick = (e) => { e.stopPropagation(); api.invoke('next:now'); };
 for (const id of ['nextEpCancel', 'pvNextCancel']) $(id).onclick = (e) => { e.stopPropagation(); api.invoke('next:cancel'); };

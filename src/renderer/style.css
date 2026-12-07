@@ -177,6 +177,10 @@ select option { background: var(--surface); }
 body.in-player #views { padding: 0; overflow: hidden; }
 .pv-stage { position: relative; flex: 1; min-height: 0; background: #000; display: flex; align-items: center; justify-content: center; }
 .pv-stage video { width: 100%; height: 100%; object-fit: contain; background: #000; cursor: pointer; }
+/* „Acest calculator” cu libmpv (Windows): filmul desenat de mpv, cu benzile negre puse tot de el */
+.pv-stage canvas.pv-gpu { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: #000; cursor: pointer; }
+.pv-stage canvas.pv-gpu[hidden] { display: none; }
+.pv-stage.mpv video { visibility: hidden; }
 .pv-stage video::cue { font-family: var(--font); font-size: calc(var(--cue-scale, 1) * 1.15em); color: #fff; background: transparent; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
 .pv-stage video.cue-bg::cue { background: rgb(0 0 0 / .66); text-shadow: none; }
 /* Subtitrările le desenează Trully (după timpul filmului), nu playerul: replica veche nu mai rămâne pe ecran peste cea nouă */

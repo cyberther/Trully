@@ -13,7 +13,7 @@
     "predist": "node scripts/os-key.js",
     "predist:mac": "node scripts/os-key.js",
     "icon": "node scripts/make-icon.js",
-    "dist": "node scripts/fetch-ffmpeg.js && electron-builder --win nsis --x64",
+    "dist": "node scripts/fetch-ffmpeg.js && node scripts/fetch-libmpv.js && node scripts/build-libmpv.js && electron-builder --win nsis --x64",
     "dist:mac": "node scripts/fetch-ffmpeg.js && electron-builder --mac dmg --arm64"
   },
   "dependencies": {
@@ -32,7 +32,9 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "ffmpeg-static": "^5.2.0",
-    "ffprobe-static": "^3.1.0"
+    "ffprobe-static": "^3.1.0",
+    "node-addon-api": "^8.9.2",
+    "node-gyp": "^13.1.0"
   },
   "build": {
     "appId": "app.zbor.desktop",
@@ -64,12 +66,16 @@
       "!**/node_modules/tesseract.js/dist/**",
       "!**/node_modules/tesseract.js/docs/**",
       "!**/node_modules/7zip-bin/{linux,mac}/**",
-      "!**/node_modules/7zip-bin/win/{arm64,ia32}/**"
+      "!**/node_modules/7zip-bin/win/{arm64,ia32}/**",
+      "native/electron-libmpv/index.js",
+      "native/electron-libmpv/LICENSE.md",
+      "native/electron-libmpv/build/Release/electron-libmpv.node"
     ],
     "asarUnpack": [
       "node_modules/tesseract.js/**",
       "node_modules/tesseract.js-core/**",
-      "node_modules/7zip-bin/win/x64/**"
+      "node_modules/7zip-bin/win/x64/**",
+      "native/electron-libmpv/build/Release/*.node"
     ],
     "win": {
       "target": "nsis",
@@ -80,6 +86,15 @@
           "to": "ffmpeg",
           "filter": [
             "*.exe",
+            "LICENSE.txt",
+            "VERSION"
+          ]
+        },
+        {
+          "from": "vendor/libmpv",
+          "to": "libmpv",
+          "filter": [
+            "libmpv-2.dll",
             "LICENSE.txt",
             "VERSION"
           ]

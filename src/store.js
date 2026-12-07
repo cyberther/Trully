@@ -33,8 +33,8 @@ const DEFAULTS = {
   theme: 'classic',           // tema Trully de pe calculator (și a telecomenzii): classic | neon | grid | galaxy
   sleepTvOff: false, // temporizatorul stinge și televizorul (prin telecomanda Android TV)
   subPosition: 0, // subtitrarea mai sus față de marginea de jos (fracțiune din înălțime)
-  nativeAudioDevice: '', // sunet direct (mpv): ieșirea audio; gol = aleasă singur (HDMI / receiver)
-  nativeScreen: '', // sunet direct: ecranul; gol = cel mai mare ecran secundar
+  nativeAudioDevice: '', // „Acest calculator” (libmpv, Windows): ieșirea audio; gol = cea implicită a Windows
+  localPassthrough: false, // „Acest calculator”: Dolby / DTS trimise neschimbate spre receiver
   subLanguages: 'ro,en', // limbi preferate pentru OpenSubtitles
   osApiKey: '',
   tmdbKey: '',           // cheie TMDB (v3) sau token de citire (v4), pentru imagini și descrieri

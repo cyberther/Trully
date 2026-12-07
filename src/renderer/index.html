@@ -227,6 +227,7 @@
     <section id="view-player" class="view player-view" hidden>
       <div id="pvStage" class="pv-stage">
         <video id="pv" crossorigin="anonymous" playsinline></video>
+        <canvas id="pvGpu" class="pv-gpu" hidden></canvas>
         <div id="pvCues" class="pv-cues" aria-hidden="true"></div>
         <button id="pvSkipIntro" class="btn pv-skip" hidden>Sari peste intro</button>
         <div id="pvNext" class="pv-next" hidden>
@@ -393,11 +394,10 @@
         </div>
       </section>
       <section id="sNative" hidden>
-        <h3>Sunet direct (acest calculator)</h3>
-        <p class="hint">Pentru calculatorul legat cu HDMI la receiver. Filmul rulează pe tot ecranul, iar sunetul (Dolby TrueHD, Atmos, DTS-HD MA) ajunge neschimbat la receiver, care îl decodează. Volumul îl reglezi din receiver.</p>
+        <h3>Sunetul pe acest calculator</h3>
         <label class="field"><span>Ieșirea audio</span><select id="sNativeAudio"></select></label>
-        <label class="field"><span>Ecranul</span><select id="sNativeScreen"></select></label>
-        <p class="hint">Alege ieșirea HDMI a receiverului (de exemplu „DENON-AVR”). Dacă receiverul afișează PCM în loc de TrueHD sau DTS, în Windows → Sunet → proprietățile ieșirii, bifează „Permite aplicațiilor să preia controlul exclusiv”.</p>
+        <label class="switch"><input type="checkbox" id="sPassthrough"><span>Sunet neschimbat spre receiver (Dolby TrueHD, Atmos, DTS-HD)</span></label>
+        <p class="hint">Pentru calculatorul legat cu HDMI la receiver: receiverul decodează singur sunetul, iar volumul îl reglezi din receiver. Alege mai sus ieșirea HDMI a receiverului (de exemplu „DENON-AVR”). Dacă ieșirea nu primește sunetul neschimbat, Trully îl decodează pe calculator. Dacă receiverul afișează PCM în loc de TrueHD sau DTS, în Windows → Sunet → proprietățile ieșirii, bifează „Permite aplicațiilor să preia controlul exclusiv”.</p>
       </section>
       <section>
         <h3>Torrente</h3>
@@ -498,7 +498,7 @@
           <dt>Telecomanda de pe telefon</dt><dd id="aboutPhone"></dd>
           <dt>Componente</dt><dd id="aboutParts"></dd>
         </dl>
-        <p class="hint">FFmpeg și mpv sunt programe libere (LGPL / GPL); textele licențelor sunt în folderul aplicației, la resources\ffmpeg și resources\mpv.</p>
+        <p class="hint">FFmpeg și mpv sunt programe libere (LGPL / GPL); textele licențelor sunt în folderul aplicației, la resources\ffmpeg și resources\libmpv.</p>
         <div class="row-actions tight">
           <button class="btn small" id="aboutApp">Versiuni Trully pe GitHub</button>
           <button class="btn small" id="aboutTvLink">Aplicația TV pe GitHub</button>

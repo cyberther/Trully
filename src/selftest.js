@@ -60,6 +60,7 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     return;
   }
   const status = async () => { const s = getCur().session; return s ? s.status() : null; };
+
   const waitPlaying = async (ms) => {
     const end = Date.now() + ms;
     while (Date.now() < end) {
@@ -69,6 +70,44 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     }
     return status().catch(() => null);
   };
+
+  // „Acest calculator” (libmpv pe Windows): pornește cfg.files[0] de la cfg.start, derulează, pune pauză,
+  // reia și oprește; scrie stările și salvează o captură a ferestrei în cfg.shot (dacă e dat).
+  if (cfg.scenario === 'local') {
+    (async () => {
+      await sleep(1500);
+      addToQueue(cfg.files);
+      const dev = getDevice('local');
+      out('dispozitiv:', JSON.stringify({ native: dev.native }));
+      const t = Date.now();
+      await play({ index: 0, deviceId: 'local', startAt: cfg.start || 0 });
+      let st = await waitPlaying(30000);
+      out(`pornit în ${((Date.now() - t) / 1000).toFixed(1)} s | mod ${getCur().mode} (${getCur().audioLabel || '-'}) | ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s`);
+      await sleep(cfg.watch || 4000);
+      if (cfg.shot) {
+        const { BrowserWindow } = require('electron');
+        const img = await BrowserWindow.getAllWindows()[0].webContents.capturePage();
+        require('fs').writeFileSync(cfg.shot, img.toPNG());
+        out('captură:', cfg.shot);
+      }
+      await invoke('control', { action: 'seek', value: (cfg.start || 0) + 60 });
+      await sleep(2500);
+      st = await status();
+      out('după derulare +60 s:', st && st.playerState, st && st.currentTime.toFixed(1));
+      await invoke('control', { action: 'pause' });
+      await sleep(1000);
+      st = await status();
+      out('după pauză:', st && st.playerState);
+      await invoke('control', { action: 'play' });
+      await sleep(1500);
+      st = await status();
+      out('după reluare:', st && st.playerState, st && st.currentTime.toFixed(1));
+      await invoke('control', { action: 'stop' });
+      await sleep(1000);
+      out('oprit; sesiune:', getCur().session ? 'încă deschisă' : 'închisă');
+    })().catch((e) => out('EȘEC', e && e.stack || e)).finally(() => setTimeout(() => app.quit(), 1500));
+    return;
+  }
 
   async function basic(dev) {
     await play({ index: 0, deviceId: dev.id, startAt: 0 });

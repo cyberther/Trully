@@ -3,3 +3,4 @@ dist/
 *.log
 vendor/
 src/os-key.js
+native/electron-libmpv/build/

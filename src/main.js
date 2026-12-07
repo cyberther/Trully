@@ -52,7 +52,7 @@ const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library, parse: parseName, code: epCode, isNetwork, hostOf, reachable } = require('./library');
 const { seekTarget, phoneVolume } = require('./controls');
 const { torrentFileState } = require('./torrent-files');
-const { MpvSession, mpvBinary, audioDevices, setMpvDir, installMpv } = require('./mpv-session');
+const { LibmpvSession, libmpvAvailable, libmpvError, currentEngine, getEngine } = require('./libmpv-session');
 const { TrullyTvSession, request: tvRequest } = require('./trullytv-session');
 const { Tmdb } = require('./tmdb');
 const { MediaServers, isRemote } = require('./mediaservers');
@@ -555,6 +555,8 @@ async function smokeTest() {
     },
     // informativ: pe runnerele fără placă video iese „procesor”, nu e o eroare
     decodare: async () => (await media.detectHwDecoder()) || 'procesor',
+    // „Acest calculator” pe Windows: modulul nativ și libmpv-2.dll din installer se încarcă
+    ...(process.platform === 'win32' ? { libmpv: async () => { if (!libmpvAvailable()) throw new Error(libmpvError()); return 'ok'; } } : {}),
   };
   let failed = 0;
   for (const [name, check] of Object.entries(checks)) {
@@ -589,9 +591,10 @@ app.whenReady().then(async () => {
   // FFmpeg și ffprobe pornesc o dată într-un fir separat: prima lor pornire (verificată de Windows Defender)
   // nu mai ține pe loc procesul principal; detectarea encoderului și miniaturile o așteaptă
   media.warmUp(log);
-  setMpvDir(path.join(app.getPath('userData'), 'mpv'));
   migrateFromZbor();
   store = new Store(app.getPath('userData'));
+  // „Acest calculator · sunet direct” (mpv separat) a devenit „Acest calculator” cu sunetul direct pornit
+  if (store.settings.lastDevice === 'native') store.setSettings({ lastDevice: 'local', localPassthrough: true });
   const flushStore = store.flush.bind(store);
   store.flush = () => { busy('salvarea setărilor'); flushStore(); };
   store.onChange = () => invalidateLibraryView();
@@ -1140,26 +1143,18 @@ function runOcr(info, subIndex) {
 // ---------- Redare ----------
 
 // „Acest calculator”: redare în fereastra Trully. Apare primul în lista de dispozitive.
+// Pe Windows îl redă libmpv, așa cum e în fișier (fără conversie, cu sunetul direct spre receiver, dacă e ales);
+// unde libmpv nu poate porni (și pe Mac), playerul din pagină, cu conversie din mers când e nevoie.
+let libmpvLogged = false;
 function localDevice() {
-  return { id: 'local', name: tr("Acest calculator"), model: 'local', address: '127.0.0.1', localAddress: '127.0.0.1', local: true };
+  const native = libmpvAvailable();
+  if (!native && process.platform === 'win32' && !libmpvLogged) { libmpvLogged = true; log('libmpv nu poate fi folosit: ' + libmpvError() + '; redau în playerul din pagină'); }
+  return { id: 'local', name: tr("Acest calculator"), model: 'local', address: '127.0.0.1', localAddress: '127.0.0.1', local: true, native };
 }
-// „Acest calculator · sunet direct”: mpv pe tot ecranul, sunetul neschimbat spre receiverul de pe HDMI.
-function nativeDevice() {
-  if (process.platform !== 'win32') return null;
-  // mpv se descarcă la prima folosire (needsMpv: încă nu e pe calculator)
-  return { id: 'native', name: tr("Acest calculator · sunet direct"), model: 'native', address: '127.0.0.1', localAddress: '127.0.0.1', native: true, needsMpv: !mpvBinary() };
-}
-let mpvInstalling = null;
-ipcMain.handle('mpv:install', () => {
-  mpvInstalling ??= installMpv((p) => send('mpv:progress', p))
-    .then(() => { log(tr("mpv instalat")); send('devices', deviceList()); return true; })
-    .finally(() => { mpvInstalling = null; });
-  return mpvInstalling;
-});
-ipcMain.handle('mpv:info', () => ({ size: require('./mpv-release').SIZE, installed: !!mpvBinary() }));
 function getDevice(id) {
   if (id === 'local') return localDevice();
-  if (id === 'native') return nativeDevice();
+  // „Acest calculator · sunet direct” (mpv separat) nu mai există: e același „Acest calculator”
+  if (id === 'native') return localDevice();
   const d = discovery.get(id);
   if (d || !String(id).startsWith('trullytv:')) return d;
   // aplicația de pe televizor e închisă: folosim ultima adresă cunoscută (o pornim la redare)
@@ -1175,7 +1170,7 @@ function deviceList() {
       // ținut minte dintr-o rețea în care calculatorul nu mai e (alt Wi-Fi): nu-l putem porni de aici
       otherNetwork: !subnetAddressFor(d.address), forgettable: true }));
   // fără boxe: filmul are nevoie de ecran
-  const all = [localDevice(), nativeDevice(), ...live.filter((d) => !d.noVideo), ...remembered].filter(Boolean);
+  const all = [localDevice(), ...live.filter((d) => !d.noVideo), ...remembered].filter(Boolean);
   keepSelected(all);
   // Un televizor cu aplicația Trully și cu Chromecast apare o singură dată: întâi aplicația,
   // Chromecast doar dacă aplicația nu pornește (DLNA e deja ascuns pentru el). Neasociată, alegerea
@@ -1252,28 +1247,6 @@ async function pickTarget(deviceId) {
   }
 }
 
-// Ieșirea audio pentru sunetul direct: cea aleasă în setări, altfel una HDMI / de receiver, altfel cea implicită.
-async function nativeAudioDevice() {
-  const chosen = store.settings.nativeAudioDevice;
-  if (chosen) return chosen;
-  const list = await audioDevices().catch(() => []);
-  // doar receivere recunoscute după nume; ieșirea HDMI a unui monitor nu e un receiver
-  const avr = list.find((d) => /denon|marantz|yamaha|onkyo|pioneer|integra|arcam|anthem|avr|receiver/i.test(d.description));
-  return avr ? avr.name : null;
-}
-// Ecranul pe care pornește mpv: cel ales, altfel cel mai mare ecran secundar (de obicei televizorul), altfel cel principal.
-function nativeGeometry() {
-  const { screen } = require('electron');
-  const all = screen.getAllDisplays();
-  const primary = screen.getPrimaryDisplay();
-  const d = all.find((x) => String(x.id) === String(store.settings.nativeScreen))
-    || all.filter((x) => x.id !== primary.id).sort((a, b) => b.size.width * b.size.height - a.size.width * a.size.height)[0]
-    || primary;
-  const p = screen.dipToScreenPoint ? screen.dipToScreenPoint({ x: d.bounds.x + 40, y: d.bounds.y + 40 })
-    : { x: (d.bounds.x + 40) * (d.scaleFactor || 1), y: (d.bounds.y + 40) * (d.scaleFactor || 1) };
-  // mpv: „+-100” înseamnă 100 de pixeli la stânga / deasupra ecranului principal
-  return `640x360+${Math.round(p.x)}+${Math.round(p.y)}`;
-}
 function nativeAudioName(a) {
   if (!a) return tr("sunet");
   const c = String(a.codec || '').toLowerCase();
@@ -1337,8 +1310,9 @@ function deviceSettings(id) {
 }
 function deviceProfile(id) {
   const d = getDevice(id);
-  if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
+  // libmpv redă orice; playerul din pagină are nevoie de conversie pentru HEVC, HDR și MKV
   if (d && d.native) return { ...store.settings, hevc: true, hdr: true, mkv: true, uhd: true, native: true };
+  if (d && d.local) return { ...store.settings, audioSystem: 'stereo', hevc: false, hdr: false, mkv: false, uhd: true, local: true };
   const audio = { audioSystem: audioSystemFor(id) };
   if (d && d.trullyTv) {
     const caps = (tvCapsCache.get(d.id) || {}).caps || {};
@@ -1361,20 +1335,27 @@ async function createSession(deviceId) {
     throw new Error(tr("Asociază întâi aplicația Trully de pe televizor: scrie codul care apare pe ecranul lui."));
   }
   if (device.trullyTv) await tvAppReady(device);
-  if (device.native && !mpvBinary()) {
-    // mpv încă nu e descărcat: Trully de pe calculator întreabă utilizatorul
-    send('mpv:needed');
-    throw new Error(tr("Pentru sunet direct, Trully trebuie să descarce întâi playerul mpv. Acceptă descărcarea în Trully, pe calculator."));
-  }
-  const s = device.local ? new LocalSession(send)
+  const s = device.native ? new LibmpvSession({
+      getTarget: () => (win && !win.isDestroyed() ? win.webContents : null), log,
+      audioDevice: store.settings.nativeAudioDevice || null, passthrough: !!store.settings.localPassthrough,
+      getPosition: () => store.settings.subPosition || 0,
+      onShow: (m) => send('mpv:show', { title: (m.metadata && m.metadata.title) || '' }),
+    })
+    : device.local ? new LocalSession(send)
     : device.trullyTv ? new TrullyTvSession(device, tvAppToken(device), () => ({
       background: !!store.settings.subBackground, scale: store.settings.subSize || 1, position: store.settings.subPosition || 0 }))
     : device.dlna ? new DlnaSession(device, log)
-    : device.native ? new MpvSession({ audioDevice: await nativeAudioDevice(), geometry: nativeGeometry(), log, getPosition: () => store.settings.subPosition || 0,
-      extraArgs: process.env.TRULLY_MPV_ARGS && !app.isPackaged ? JSON.parse(process.env.TRULLY_MPV_ARGS) : undefined })
       : new (castModule().CastSession)(device);
   try {
     await s.connect();
+    if (device.native) {
+      // ce a spus pagina înainte să existe playerul (ecran HDR, mărimea playerului)
+      currentEngine().setHdr(pendingHdr);
+      if (pendingSize) currentEngine().resize(pendingSize.w, pendingSize.h);
+      // filmul oprit (sau alt dispozitiv ales): pagina iese din player, ca la playerul din pagină
+      s.on('closed', () => send('mpv:hide'));
+      s.on('passthrough-failed', () => send('toast', tr("Ieșirea audio aleasă nu primește sunetul neschimbat; îl decodez pe calculator.")));
+    }
   } catch (e) {
     if (e.code !== 'UNPAIRED' || !device.trullyTv) throw e;
     // televizorul nu mai știe de acest calculator (aplicație reinstalată, date șterse): o luăm de la capăt.
@@ -1725,7 +1706,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
 
     const nativeAudio = info.audio[audioIndex];
     const passthrough = nativeAudio && /^(truehd|eac3|ac3|dts)$/i.test(nativeAudio.codec || '');
-    const audioLabel = nativeTarget ? (passthrough ? tr("{} neschimbat spre receiver", nativeAudioName(nativeAudio)) : tr("{} decodat de calculator", nativeAudioName(nativeAudio)))
+    const audioLabel = nativeTarget ? (passthrough && store.settings.localPassthrough ? tr("{} neschimbat spre receiver", nativeAudioName(nativeAudio)) : tr("{} decodat de calculator", nativeAudioName(nativeAudio)))
       : surround ? ({ ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus' }[surround.target] || surround.target) : null;
     const label = {
       surround: tr("{} spre soundbar{}", audioLabel, surround && surround.kind === 'prepare' ? tr(" (sunet convertit)") : ''),
@@ -3463,20 +3444,19 @@ ipcMain.handle('dlna:prefs', async (_e, patch = {}) => {
   return dlnaPrefsFor(d);
 });
 
-// Setările sunetului direct: ieșirile audio văzute de mpv și ecranele.
+// Setările sunetului de pe „Acest calculator” (libmpv): ieșirile audio și sunetul direct spre receiver.
 ipcMain.handle('native:options', async () => {
-  if (!nativeDevice()) return null;
-  const { screen } = require('electron');
-  const primary = screen.getPrimaryDisplay();
-  return {
-    devices: await audioDevices().catch(() => []),
-    auto: await nativeAudioDevice().then((d) => (store.settings.nativeAudioDevice ? null : d)).catch(() => null),
-    screens: screen.getAllDisplays().map((d, i) => ({
-      id: String(d.id), primary: d.id === primary.id,
-      label: tr("Ecranul {} · {}×{}", i + 1, Math.round(d.size.width * (d.scaleFactor || 1)), Math.round(d.size.height * (d.scaleFactor || 1))) + (d.id === primary.id ? tr(" (principal)") : ''),
-    })),
-  };
+  if (!libmpvAvailable()) return null;
+  let devices = [];
+  try { devices = getEngine({ getTarget: () => (win && !win.isDestroyed() ? win.webContents : null), log }).audioDevices(); }
+  catch (e) { log('libmpv: ' + e.message); }
+  return { devices };
 });
+// Pagina îi spune lui libmpv cât e de mare playerul și dacă ecranul ferestrei are HDR pornit.
+let pendingHdr = false;
+let pendingSize = null;
+ipcMain.on('mpv:resize', (_e, w, h) => { pendingSize = { w, h }; const en = currentEngine(); if (en) en.resize(w, h); });
+ipcMain.on('mpv:hdr', (_e, on) => { pendingHdr = !!on; const en = currentEngine(); if (en) en.setHdr(on); });
 async function setSubtitle(id) {
   if (!cur.info || !cur.session || cur.loading) return;
   const prev = (cur.choices || []).find((c) => c.id === cur.subtitle) || {};
@@ -3544,7 +3524,7 @@ ipcMain.handle('subtitle:style', async () => {
   }
 });
 
-const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'nativeScreen', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'subColor', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
+const SAFE_SETTINGS = ['sleepTvOff', 'subPosition', 'nativeAudioDevice', 'localPassthrough', 'maxHeight', 'forceTranscode', 'subSize', 'subBackground', 'subColor', 'lastDevice', 'osApiKey', 'subLanguages', 'copyVideo', 'hwDecode', 'audioSystem', 'tvCaps', 'autoSubs', 'tmdbKey',
   'torrentEncryption', 'torrentStealth', 'torrentVpnOnly', 'torrentDownLimit', 'torrentUpLimit', 'audioLang', 'audioClarity', 'torrentCleanOnQuit', 'magnetLinks', 'theme', 'keepInTray', 'openAtLogin'];
 ipcMain.handle('settings:set', (_e, patch) => {
   const clean = Object.fromEntries(Object.entries(patch || {}).filter(([k]) => SAFE_SETTINGS.includes(k)));
@@ -3610,7 +3590,7 @@ async function aboutInfo() {
   return {
     version: app.getVersion(), tvApps,
     phone: { url: server && server.port ? phoneUrl() : null },
-    parts: { ffmpeg: vendorVersion('ffmpeg'), mpv: vendorVersion('mpv'), electron: process.versions.electron, chromium: process.versions.chrome },
+    parts: { ffmpeg: vendorVersion('ffmpeg'), mpv: libmpvAvailable() ? vendorVersion('libmpv') : null, electron: process.versions.electron, chromium: process.versions.chrome },
     releases: RELEASES,
   };
 }
@@ -3712,7 +3692,7 @@ function phoneDevices() {
   return deviceList().map((d) => (d.trullyTv && !d.paired && d.castId ? { ...getDevice(d.castId), id: d.castId } : d))
     .filter((d) => d && !(d.trullyTv && !d.paired)).map((d) => ({
     id: d.id, name: d.name,
-    kind: d.local ? tr("Fereastra Trully de pe calculator") : d.native ? tr("Calculator · sunet direct spre receiver")
+    kind: d.local ? tr("Fereastra Trully de pe calculator")
       : d.trullyTv ? (d.castId ? tr("Aplicația Trully · altfel Chromecast") : d.sleeping ? tr("Aplicația Trully · o pornesc la redare") : tr("Aplicația Trully de pe televizor"))
         : d.dlna ? tr("Televizor DLNA") : d.group ? tr("Grup de boxe") : 'Chromecast',
   }));
