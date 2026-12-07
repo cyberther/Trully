@@ -2298,17 +2298,31 @@ $('osForm').addEventListener('submit', (e) => { if (e.submitter && e.submitter.v
 // ---------- evenimente din aplicație ----------
 api.on('devices', (d) => { state.devices = d; renderDevices(); if (state.view === 'home') renderHero(); });
 api.on('library', (l) => { state.library = l; if (state.view === 'torrents') refreshTorrents(); else render(); });
-// „Episodul următor” de la începutul genericului, cu numărătoare (o ține Trully, pentru toate ecranele)
+// „Episodul următor” de la începutul genericului, cu numărătoare (o ține Trully, pentru toate ecranele).
+// Trully trimite timpul rămas cam o dată pe secundă, neregulat; între actualizări numărăm aici, cadru cu cadru,
+// ca bara să se umple continuu și secundele să scadă exact o dată pe secundă (înainte sărea câte 10%).
+let nextShown = null; // { p, at }
+let nextRaf = 0;
 function renderNextPrompt() {
   const p = state.nextPrompt;
   $('nextEp').hidden = !p;
   $('pvNext').hidden = !p;
-  if (!p) return;
-  const text = tr("{} · {} s", p.label, p.seconds);
+  nextShown = p ? { p, at: performance.now() } : null;
+  cancelAnimationFrame(nextRaf); // o singură buclă de desenare
+  drawNextPrompt();
+}
+function drawNextPrompt() {
+  nextRaf = 0;
+  if (!nextShown) return;
+  const { p, at } = nextShown;
+  const c = window.trullyCountdown.countdownAt(p, performance.now() - at);
+  const text = tr("{} · {} s", p.label, c.seconds);
   for (const b of [$('nextEpBtn'), $('pvNextBtn')]) {
-    b.querySelector('span').textContent = text;
-    b.style.setProperty('--p', `${Math.round((1 - p.seconds / 10) * 100)}%`);
+    const span = b.querySelector('span');
+    if (span.textContent !== text) span.textContent = text;
+    b.style.setProperty('--f', c.fraction);
   }
+  if (p.running && c.fraction < 1 && !nextRaf) nextRaf = requestAnimationFrame(drawNextPrompt);
 }
 // „Acest calculator · sunet direct” folosește mpv, care se descarcă doar la prima folosire, cu acordul tău
 let mpvAsking = false;

@@ -26,6 +26,27 @@
   };
   const paint = (r) => r.style.setProperty('--pct', ((r.value / (r.max || 1)) * 100) + '%');
 
+  // „Episodul următor”: Trully trimite timpul rămas cam o dată pe secundă, neregulat; între actualizări numărăm
+  // aici, cadru cu cadru, ca bara să se umple lin (aceeași socoteală ca src/renderer/countdown.js)
+  let nextShown = null;
+  let nextRaf = 0;
+  function countdownAt(p, elapsedMs) {
+    const total = p.total || 10;
+    const start = p.remaining != null ? p.remaining : p.seconds;
+    const left = Math.max(0, start - (p.running ? elapsedMs / 1000 : 0));
+    return { seconds: Math.max(1, Math.ceil(left - 1e-9)), fraction: Math.min(1, Math.max(0, 1 - left / total)) };
+  }
+  function drawNext() {
+    nextRaf = 0;
+    if (!nextShown) return;
+    const c = countdownAt(nextShown.p, performance.now() - nextShown.at);
+    const text = `${nextShown.p.label} · ${c.seconds} s`;
+    const b = $('nextNow');
+    if (b.textContent !== text) b.textContent = text;
+    b.style.setProperty('--f', c.fraction.toFixed(4));
+    if (nextShown.p.running && c.fraction < 1 && !document.hidden) nextRaf = requestAnimationFrame(drawNext);
+  }
+
   // Fiecare apăsare pleacă imediat (nu mai așteaptă după cea dinainte); vibrația confirmă atingerea pe loc.
   async function cmd(action, value) {
     if (navigator.vibrate) navigator.vibrate(12);
@@ -67,11 +88,10 @@
       if (np.intro) $('intro').textContent = np.intro.label;
       // „Episodul următor”, de la începutul genericului, cu numărătoarea ținută de Trully
       $('nextRow').hidden = !np.next;
-      if (np.next) {
-        $('nextNow').textContent = `${np.next.label} · ${np.next.seconds} s`;
-        $('nextNow').style.setProperty('--p', `${Math.round((1 - np.next.seconds / 10) * 100)}%`);
-        $('nextCancel').textContent = np.next.cancel;
-      }
+      nextShown = np.next ? { p: np.next, at: performance.now() } : null;
+      if (np.next) $('nextCancel').textContent = np.next.cancel;
+      cancelAnimationFrame(nextRaf); // o singură buclă de desenare
+      drawNext();
       const key = np.file; // cadru fix, nu se schimbă cât rulează
       if (key !== artKey) { artKey = key; $('art').src = base + '/art?k=' + encodeURIComponent(key); }
       const sel = $('subs');

@@ -4075,9 +4075,13 @@ async function runCreditsQueue() {
 }
 const fmtClock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
+// remaining (cu zecimale) și running: ecranele numără singure între actualizări, ca bara să se umple lin
 function nextPromptView() {
   const p = cur.nextPrompt;
-  return p ? { seconds: Math.max(0, Math.ceil(p.remaining)), label: p.label } : null;
+  return p ? {
+    seconds: Math.max(0, Math.ceil(p.remaining)), label: p.label,
+    remaining: Math.max(0, Math.round(p.remaining * 1000) / 1000), total: NEXT_COUNTDOWN, running: !!p.running,
+  } : null;
 }
 function setNextPrompt(p) {
   if (!p && !cur.nextPrompt) return;
@@ -4107,6 +4111,7 @@ function checkNextPrompt(st) {
     if (st.playerState === 'PLAYING') p.remaining -= (now - p.tick) / 1000;
     p.tick = now;
   }
+  p.running = st.playerState === 'PLAYING';
   if (p.remaining <= 0) return nextEpisodeNow();
   setNextPrompt(p);
 }

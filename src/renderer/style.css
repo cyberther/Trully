@@ -205,8 +205,10 @@ body.fs.fs-ui .pv-skip { bottom: 112px; }
 .pv-skip { position: absolute; right: 28px; bottom: 32px; transition: bottom .25s var(--ease); height: 46px; padding: 0 22px; background: rgb(var(--text-rgb) / .92); color: var(--ground); border: 0; font-weight: 700; }
 .pv-skip:hover { background: var(--text); }
 body:not(.fs) .pv-skip { display: none; }
-/* „Episodul următor”: butonul se umple pe măsură ce trec cele 10 s */
-.next-btn { --p: 0%; background: linear-gradient(90deg, var(--amber-hover) var(--p), var(--amber) var(--p)); color: var(--amber-ink); border: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* „Episodul următor”: butonul se umple lin pe măsură ce trec cele 10 s (--f de la 0 la 1, la fiecare cadru;
+   umplerea e un strat mutat prin transform, fără să redesenăm fundalul butonului) */
+.next-btn { --f: 0; position: relative; overflow: hidden; isolation: isolate; background: var(--amber); color: var(--amber-ink); border: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.next-btn::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--amber-hover); transform-origin: left center; transform: scaleX(var(--f)); pointer-events: none; }
 .next-btn:hover { background: var(--amber-hover); }
 .next-ep { display: inline-flex; align-items: center; gap: 4px; }
 .next-ep[hidden], .pv-next[hidden] { display: none; }
@@ -214,7 +216,7 @@ body:not(.fs) .pv-skip { display: none; }
 .pv-next .btn { height: 46px; padding: 0 20px; }
 body.fs.fs-ui .pv-next { bottom: 112px; }
 body:not(.fs) .pv-next { display: none; }
-@media (prefers-reduced-motion: reduce) { .next-btn { --p: 0% !important; } }
+@media (prefers-reduced-motion: reduce) { .next-btn::before { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) { .pv-wait .spinner { animation-duration: 3s; } }
 @keyframes viewIn { from { opacity: 0; transform: translateY(6px); } }
 
