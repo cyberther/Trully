@@ -25,6 +25,7 @@ const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library, parse: parseName, code: epCode, isNetwork, hostOf, reachable } = require('./library');
 const { seekTarget, phoneVolume } = require('./controls');
+const { torrentFileState } = require('./torrent-files');
 const { MpvSession, mpvBinary, audioDevices, setMpvDir, installMpv } = require('./mpv-session');
 const { TrullyTvSession, request: tvRequest } = require('./trullytv-session');
 const { Tmdb } = require('./tmdb');
@@ -2663,10 +2664,19 @@ function prefetchNextEpisode(st) {
   });
 }
 
-const torrentComplete = (q) => {
-  const saved = savedTorrents().find((x) => x.infoHash === q.torrent.infoHash);
-  return !!(saved && saved.progress && saved.progress[q.torrent.index] >= 1 && fs.existsSync(q.file));
-};
+// Descărcat și întreg pe disc (nu doar după procentul ținut minte; vezi torrent-files.js). Un fișier rămas mai
+// scurt (scriere pierdută pe NAS) e marcat nedescărcat: torrentul se redeschide, își verifică bucățile și
+// le descarcă pe cele lipsă, iar filmul pornește din torrent, nu din fișierul tăiat.
+function torrentFileComplete(saved, index, file) {
+  const st = torrentFileState(saved, index, file);
+  if (st.short) {
+    log(`torrent: ${path.basename(file)} are pe disc ${(st.short.size / 1e6).toFixed(0)} MB din ${(st.short.length / 1e6).toFixed(0)} MB; descarc ce lipsește`);
+    saved.progress[index] = Math.min(0.99, st.short.size / st.short.length);
+    store.save();
+  }
+  return st.complete;
+}
+const torrentComplete = (q) => torrentFileComplete(savedTorrents().find((x) => x.infoHash === q.torrent.infoHash), q.torrent.index, q.file);
 async function waitForTorrentStart(q, signal) {
   let end = Date.now() + 120000;
   let lastHave = -1;
@@ -2747,8 +2757,7 @@ async function prepareTorrent(q) {
   clearTimeout(warmTimers.get(infoHash));
   warmTimers.delete(infoHash);
   const saved = savedTorrents().find((x) => x.infoHash === infoHash);
-  const complete = saved && saved.progress && saved.progress[index] >= 1 && fs.existsSync(q.file);
-  if (complete) { media.setInput(q.file, null); server.removeStream(q.file); return; }
+  if (torrentFileComplete(saved, index, q.file)) { media.setInput(q.file, null); server.removeStream(q.file); return; }
   await requireVpn();
   await requireSpace(infoHash, index);
   send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Caut surse pentru torrent…") });
