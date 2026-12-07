@@ -822,5 +822,22 @@
   "Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.": "OpenSubtitles で {} の字幕が見つかりました。映画を止めないよう、次の一時停止時に追加します。",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "{} の Trully アプリが画面にありません。開きます",
   "aplicația Trully de pe {} e pe ecran": "{} の Trully アプリは画面に表示されています",
-  "{} se declară {}; am apăsat {}": "{} の状態は {}。{} を送信しました"
+  "{} se declară {}; am apăsat {}": "{} の状態は {}。{} を送信しました",
+  "Reconectez televizorul": "テレビに再接続しています",
+  "scanarea bibliotecii: ": "ライブラリのスキャン: ",
+  "legătura cu {} s-a întrerupt ({}); mă reconectez, filmul rulează mai departe": "{} との接続が切れました（{}）。再接続中です。映画はそのまま再生されます",
+  "m-am reconectat la {}": "{} に再接続しました",
+  "televizorul a refuzat imaginea copiată ({}); trec pe conversie completă": "テレビがコピーした映像を受け付けませんでした（{}）。完全変換に切り替えます",
+  "redarea cu imaginea copiată s-a oprit; reiau de la {} s cu conversie completă": "コピーした映像での再生が止まりました。{} 秒から完全変換で再開します",
+  "fișierul nu are index de cadre cheie": "このファイルにはキーフレームの索引がありません",
+  "segmentul {} a eșuat; reîncerc": "セグメント {} に失敗しました。再試行します",
+  "Aplicația Trully de pe televizor nu mai răspunde.": "テレビの Trully アプリが応答しません。",
+  "Pentru imaginile oficiale, descrierile filmelor și titlurile episoadelor ai nevoie de o cheie gratuită: îți faci cont pe themoviedb.org, apoi la": "公式の画像、映画の説明、エピソードのタイトルには無料のキーが必要です。themoviedb.org でアカウントを作成し、",
+  "ceri o cheie și o copiezi aici.": "でキーを申請し、ここに貼り付けてください。",
+  "Tema": "テーマ",
+  "Serverul": "サーバー",
+  "−0,5 s": "−0.5 秒",
+  "+0,5 s": "+0.5 秒",
+  "0,0 s": "0.0 秒",
+  "\\\\NAS\\Filme": "\\\\NAS\\Movies"
 });

@@ -822,5 +822,22 @@
   "Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.": "Ho trovato un sottotitolo in {} su OpenSubtitles. Verrà aggiunto alla prossima pausa, così il film non si ferma adesso.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "l’app Trully su {} non è sullo schermo; la apro",
   "aplicația Trully de pe {} e pe ecran": "l’app Trully su {} è sullo schermo",
-  "{} se declară {}; am apăsat {}": "{} si dichiara {}; tasto inviato: {}"
+  "{} se declară {}; am apăsat {}": "{} si dichiara {}; tasto inviato: {}",
+  "Reconectez televizorul": "Riconnessione alla TV",
+  "scanarea bibliotecii: ": "scansione della libreria: ",
+  "legătura cu {} s-a întrerupt ({}); mă reconectez, filmul rulează mai departe": "connessione con {} persa ({}); mi riconnetto, il film continua",
+  "m-am reconectat la {}": "riconnesso a {}",
+  "televizorul a refuzat imaginea copiată ({}); trec pe conversie completă": "la TV ha rifiutato il video copiato ({}); passo alla conversione completa",
+  "redarea cu imaginea copiată s-a oprit; reiau de la {} s cu conversie completă": "la riproduzione con il video copiato si è fermata; riprendo da {} s con conversione completa",
+  "fișierul nu are index de cadre cheie": "il file non ha un indice dei fotogrammi chiave",
+  "segmentul {} a eșuat; reîncerc": "il segmento {} non è riuscito; riprovo",
+  "Aplicația Trully de pe televizor nu mai răspunde.": "L’app Trully sulla TV non risponde più.",
+  "Pentru imaginile oficiale, descrierile filmelor și titlurile episoadelor ai nevoie de o cheie gratuită: îți faci cont pe themoviedb.org, apoi la": "Le immagini ufficiali, le descrizioni dei film e i titoli degli episodi richiedono una chiave gratuita. Crea un account su themoviedb.org, poi in",
+  "ceri o cheie și o copiezi aici.": "richiedi una chiave e incollala qui.",
+  "Tema": "Tema",
+  "Serverul": "Server",
+  "−0,5 s": "−0,5 s",
+  "+0,5 s": "+0,5 s",
+  "0,0 s": "0,0 s",
+  "\\\\NAS\\Filme": "\\\\NAS\\Film"
 });

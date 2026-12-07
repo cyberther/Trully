@@ -822,5 +822,22 @@
   "Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.": "Sous-titre trouvé sur OpenSubtitles en {}. Il sera ajouté à la prochaine pause, pour ne pas interrompre le film maintenant.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "l’application Trully sur {} n’est pas à l’écran ; ouverture",
   "aplicația Trully de pe {} e pe ecran": "l’application Trully sur {} est à l’écran",
-  "{} se declară {}; am apăsat {}": "{} se déclare {} ; touche envoyée : {}"
+  "{} se declară {}; am apăsat {}": "{} se déclare {} ; touche envoyée : {}",
+  "Reconectez televizorul": "Reconnexion à la TV",
+  "scanarea bibliotecii: ": "analyse de la bibliothèque : ",
+  "legătura cu {} s-a întrerupt ({}); mă reconectez, filmul rulează mai departe": "connexion avec {} perdue ({}) ; reconnexion, le film continue",
+  "m-am reconectat la {}": "reconnecté à {}",
+  "televizorul a refuzat imaginea copiată ({}); trec pe conversie completă": "la TV a refusé la vidéo copiée ({}) ; passage à la conversion complète",
+  "redarea cu imaginea copiată s-a oprit; reiau de la {} s cu conversie completă": "la lecture avec la vidéo copiée s’est arrêtée ; reprise à {} s avec conversion complète",
+  "fișierul nu are index de cadre cheie": "le fichier n’a pas d’index d’images clés",
+  "segmentul {} a eșuat; reîncerc": "le segment {} a échoué ; nouvel essai",
+  "Aplicația Trully de pe televizor nu mai răspunde.": "L’appli Trully de la TV ne répond plus.",
+  "Pentru imaginile oficiale, descrierile filmelor și titlurile episoadelor ai nevoie de o cheie gratuită: îți faci cont pe themoviedb.org, apoi la": "Les images officielles, les descriptions des films et les titres des épisodes demandent une clé gratuite. Crée un compte sur themoviedb.org, puis dans",
+  "ceri o cheie și o copiezi aici.": "demande une clé et colle-la ici.",
+  "Tema": "Thème",
+  "Serverul": "Serveur",
+  "−0,5 s": "−0,5 s",
+  "+0,5 s": "+0,5 s",
+  "0,0 s": "0,0 s",
+  "\\\\NAS\\Filme": "\\\\NAS\\Films"
 });

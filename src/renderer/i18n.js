@@ -822,7 +822,24 @@
   "Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.": "Found a subtitle on OpenSubtitles in {}. It will be added at the next pause, so the movie does not stop now.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "the Trully app on {} is not on screen; opening it",
   "aplicația Trully de pe {} e pe ecran": "the Trully app on {} is on screen",
-  "{} se declară {}; am apăsat {}": "{} reports {}; pressed {}"
+  "{} se declară {}; am apăsat {}": "{} reports {}; pressed {}",
+  "Reconectez televizorul": "Reconnecting the TV",
+  "scanarea bibliotecii: ": "library scan: ",
+  "legătura cu {} s-a întrerupt ({}); mă reconectez, filmul rulează mai departe": "lost the connection to {} ({}); reconnecting, the movie keeps playing",
+  "m-am reconectat la {}": "reconnected to {}",
+  "televizorul a refuzat imaginea copiată ({}); trec pe conversie completă": "the TV refused the copied video ({}); switching to full conversion",
+  "redarea cu imaginea copiată s-a oprit; reiau de la {} s cu conversie completă": "playback with the copied video stopped; resuming from {} s with full conversion",
+  "fișierul nu are index de cadre cheie": "the file has no keyframe index",
+  "segmentul {} a eșuat; reîncerc": "segment {} failed; retrying",
+  "Aplicația Trully de pe televizor nu mai răspunde.": "The Trully app on the TV is no longer responding.",
+  "Pentru imaginile oficiale, descrierile filmelor și titlurile episoadelor ai nevoie de o cheie gratuită: îți faci cont pe themoviedb.org, apoi la": "Official images, movie descriptions and episode titles require a free key. Create an account at themoviedb.org, then under",
+  "ceri o cheie și o copiezi aici.": "request a key and paste it here.",
+  "Tema": "Theme",
+  "Serverul": "Server",
+  "−0,5 s": "−0.5 s",
+  "+0,5 s": "+0.5 s",
+  "0,0 s": "0.0 s",
+  "\\\\NAS\\Filme": "\\\\NAS\\Movies"
 });
   const LANGUAGES = ['ro', 'en', 'fr', 'it', 'es', 'ja'];
   const LOCALES = { ro: 'ro-RO', en: 'en-GB', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' };

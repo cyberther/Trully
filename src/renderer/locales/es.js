@@ -822,5 +822,22 @@
   "Am găsit pe OpenSubtitles subtitrare în {}. O pun la prima pauză, ca filmul să nu se oprească acum.": "Encontré un subtítulo en {} en OpenSubtitles. Se pondrá en la próxima pausa, para que la película no se detenga ahora.",
   "aplicația Trully de pe {} nu e pe ecran; o deschid": "la aplicación Trully en {} no está en pantalla; la abro",
   "aplicația Trully de pe {} e pe ecran": "la aplicación Trully en {} está en pantalla",
-  "{} se declară {}; am apăsat {}": "{} se declara {}; tecla enviada: {}"
+  "{} se declară {}; am apăsat {}": "{} se declara {}; tecla enviada: {}",
+  "Reconectez televizorul": "Reconectando la TV",
+  "scanarea bibliotecii: ": "análisis de la biblioteca: ",
+  "legătura cu {} s-a întrerupt ({}); mă reconectez, filmul rulează mai departe": "se perdió la conexión con {} ({}); reconectando, la película sigue",
+  "m-am reconectat la {}": "reconectado a {}",
+  "televizorul a refuzat imaginea copiată ({}); trec pe conversie completă": "la TV rechazó el vídeo copiado ({}); paso a la conversión completa",
+  "redarea cu imaginea copiată s-a oprit; reiau de la {} s cu conversie completă": "la reproducción con el vídeo copiado se detuvo; reanudo desde {} s con conversión completa",
+  "fișierul nu are index de cadre cheie": "el archivo no tiene índice de fotogramas clave",
+  "segmentul {} a eșuat; reîncerc": "el segmento {} falló; reintento",
+  "Aplicația Trully de pe televizor nu mai răspunde.": "La aplicación Trully de la TV ya no responde.",
+  "Pentru imaginile oficiale, descrierile filmelor și titlurile episoadelor ai nevoie de o cheie gratuită: îți faci cont pe themoviedb.org, apoi la": "Las imágenes oficiales, las descripciones de las películas y los títulos de los episodios necesitan una clave gratuita. Crea una cuenta en themoviedb.org y en",
+  "ceri o cheie și o copiezi aici.": "pide una clave y pégala aquí.",
+  "Tema": "Tema",
+  "Serverul": "Servidor",
+  "−0,5 s": "−0,5 s",
+  "+0,5 s": "+0,5 s",
+  "0,0 s": "0,0 s",
+  "\\\\NAS\\Filme": "\\\\NAS\\Peliculas"
 });

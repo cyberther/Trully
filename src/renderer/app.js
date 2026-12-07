@@ -960,12 +960,19 @@ $('quickStereoBtn').onclick = async () => {
     button.disabled = false;
   }
 };
-$('backBtn').onclick = () => api.invoke('control', { action: 'skip', value: -10 });
-$('fwdBtn').onclick = () => api.invoke('control', { action: 'skip', value: 30 });
-$('nextBtn').onclick = () => api.invoke('control', { action: 'next' });
-$('prevBtn').onclick = () => api.invoke('control', { action: 'prev' });
+// o comandă care nu reușește (televizorul nu răspunde) spune de ce, în loc să nu se întâmple nimic
+const command = (action, value) => api.invoke('control', { action, value }).catch((e) => toast(cleanErr(e), 'err'));
+$('backBtn').onclick = () => command('skip', -10);
+$('fwdBtn').onclick = () => command('skip', 30);
+$('nextBtn').onclick = () => command('next');
+$('prevBtn').onclick = () => command('prev');
 seek.oninput = () => { state.seeking = true; $('tPos').textContent = fmt(+seek.value); paintRange(seek); };
-seek.onchange = async () => { await api.invoke('control', { action: 'seek', value: +seek.value }); setTimeout(() => { state.seeking = false; }, 1500); };
+// și când derularea nu reușește, bara revine la poziția filmului (altfel rămânea înghețată)
+seek.onchange = async () => {
+  try { await api.invoke('control', { action: 'seek', value: +seek.value }); }
+  catch (e) { toast(cleanErr(e), 'err'); }
+  finally { setTimeout(() => { state.seeking = false; }, 1500); }
+};
 let volTimer;
 let volumeRequest = 0;
 let volumePending = false;
@@ -2465,7 +2472,7 @@ function setSrvKind(kind) {
 }
 document.querySelectorAll('[data-srv]').forEach((b) => { b.onclick = () => setSrvKind(b.dataset.srv); });
 async function openSrvDialog() {
-  clearInterval(plexPoll);
+  plexPoll?.stop();
   $('srvErr').textContent = '';
   $('srvPlexMsg').textContent = '';
   $('srvFound').innerHTML = '';
@@ -2487,7 +2494,7 @@ async function openSrvDialog() {
   if (plex.length) $('srvPlexMsg').textContent = tr("Am găsit în rețea: {}.", plex.map((p) => p.name).join(', '));
 }
 $('srvAddBtn').onclick = openSrvDialog;
-$('srvDialog').addEventListener('close', () => clearInterval(plexPoll));
+$('srvDialog').addEventListener('close', () => plexPoll?.stop());
 ['srvUrl', 'srvUser', 'srvPass'].forEach((id) => $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('srvOk').click(); } }));
 $('srvForm').addEventListener('submit', async (e) => {
   if (!e.submitter || e.submitter.value !== 'go') return;
@@ -2499,22 +2506,25 @@ $('srvForm').addEventListener('submit', async (e) => {
     try {
       const id = await api.invoke('srv:plexStart');
       $('srvPlexMsg').textContent = tr("Confirmă în browser, apoi revino aici. Aștept…");
-      const started = Date.now();
-      clearInterval(plexPoll);
-      plexPoll = setInterval(async () => {
-        if (Date.now() - started > 5 * 60 * 1000) { clearInterval(plexPoll); ok.disabled = false; $('srvPlexMsg').textContent = ''; $('srvErr').textContent = tr("Nu a venit confirmarea de la Plex. Încearcă din nou."); return; }
-        const r = await api.invoke('srv:plexCheck', id).catch(() => ({ pending: true }));
-        if (r.pending) return;
-        clearInterval(plexPoll);
-        ok.disabled = false;
-        if (!r.added.length) {
-          $('srvPlexMsg').textContent = '';
-          $('srvErr').textContent = r.unreachable.length ? tr("Nu pot ajunge la {} din rețeaua asta.", r.unreachable.join(', ')) : tr("Contul Plex nu are niciun server.");
-          return;
-        }
-        $('srvDialog').close();
-        toast(tr("Am adăugat {}.", r.added.map((s) => s.name + ' (' + tr("{} titluri", s.count) + ')').join(', ')), 'info', 5000);
-      }, 2000);
+      // o verificare durează des peste 2 s (plex.tv, adresele serverelor, biblioteca): următoarea pornește
+      // abia după ea, altfel citeam aceeași bibliotecă de mai multe ori și „Am adăugat” apărea de două ori
+      plexPoll?.stop();
+      const poll = plexPoll = window.trullyPoll.pollSequential(async () => {
+        const r = await api.invoke('srv:plexCheck', id);
+        return r.pending ? undefined : r;
+      }, { every: 2000, timeout: 5 * 60 * 1000 });
+      const out = await poll.promise;
+      if (out.stopped) { ok.disabled = false; return; }
+      ok.disabled = false;
+      if (out.timedOut) { $('srvPlexMsg').textContent = ''; $('srvErr').textContent = tr("Nu a venit confirmarea de la Plex. Încearcă din nou."); return; }
+      const r = out.value;
+      if (!r.added.length) {
+        $('srvPlexMsg').textContent = '';
+        $('srvErr').textContent = r.unreachable.length ? tr("Nu pot ajunge la {} din rețeaua asta.", r.unreachable.join(', ')) : tr("Contul Plex nu are niciun server.");
+        return;
+      }
+      $('srvDialog').close();
+      toast(tr("Am adăugat {}.", r.added.map((s) => s.name + ' (' + tr("{} titluri", s.count) + ')').join(', ')), 'info', 5000);
     } catch (err) { ok.disabled = false; $('srvErr').textContent = cleanErr(err); }
     return;
   }
