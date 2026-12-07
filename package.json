@@ -13,7 +13,7 @@
     "predist": "node scripts/os-key.js",
     "predist:mac": "node scripts/os-key.js",
     "icon": "node scripts/make-icon.js",
-    "dist": "node scripts/fetch-ffmpeg.js && node scripts/fetch-mpv.js && node scripts/make-icon.js && electron-builder --win nsis --x64",
+    "dist": "node scripts/fetch-ffmpeg.js && electron-builder --win nsis --x64",
     "dist:mac": "node scripts/fetch-ffmpeg.js && electron-builder --mac dmg --arm64"
   },
   "dependencies": {
