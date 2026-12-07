@@ -90,3 +90,145 @@ test('HDR: automat da la mărcile moderne, nu la cele necunoscute; alegerea îl 
   assert.strictEqual(dlnaCaps(samsung, dlnaPrefs(samsung, { hdr: 'no' })).hdr, false);
   assert.strictEqual(dlnaCaps(unknown, dlnaPrefs(unknown, { hdr: 'yes' })).hdr, true);
 });
+
+// ---------- Sesiunea: un televizor fals care răspunde la comenzile SOAP ----------
+
+const { DlnaSession } = require('../src/dlna');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// starts: ce face la Play ('play' = redă, 'error' = refuză fișierul, 'nothing' = rămâne oprit)
+async function soapTv({ starts = 'play', slowUri = 0 } = {}) {
+  const tv = { state: 'STOPPED', status: 'OK', rel: '0:00:00', actions: [], starts };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', async () => {
+      const action = /#(\w+)/.exec(req.headers.soapaction)[1];
+      if (!/^Get/.test(action)) tv.actions.push(action);
+      if (action === 'Stop') tv.state = 'STOPPED';
+      if (action === 'SetAVTransportURI') { tv.status = 'OK'; await sleep(slowUri); }
+      if (action === 'Play' && tv.starts === 'play') tv.state = 'PLAYING';
+      if (action === 'Play' && tv.starts === 'error') tv.status = 'ERROR_OCCURRED';
+      if (action === 'Pause') tv.state = 'PAUSED_PLAYBACK';
+      res.end(`<a><CurrentTransportState>${tv.state}</CurrentTransportState><CurrentTransportStatus>${tv.status}</CurrentTransportStatus><RelTime>${tv.rel}</RelTime></a>`);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  tv.device = { dlna: { avt: `http://127.0.0.1:${server.address().port}/avt`, rc: null, sink: '' } };
+  tv.close = () => { server.closeAllConnections(); server.close(); };
+  return tv;
+}
+
+const film = (live) => ({ contentId: 'http://pc/v/ab/' + (live ? 'stream.ts' : 'file'), contentType: live ? 'video/mp2t' : 'video/mp4', duration: 3600, dlna: { live },
+  tracks: [{ trackId: 1, trackContentId: 'http://pc/v/ab/sub/1.vtt' }] });
+
+async function withTv(opts, sessionOpts, run) {
+  const tv = await soapTv(opts);
+  const s = new DlnaSession(tv.device, () => {}, sessionOpts);
+  try { await run(tv, s); } finally { s.close(); tv.close(); }
+}
+
+test('derularea înapoi de la generic nu e luată drept final de film', () => withTv({ slowUri: 300 }, {}, async (tv, s) => {
+  await s.load(film(true), { currentTime: 3590 });
+  assert.strictEqual((await s.status()).playerState, 'PLAYING');
+  const seeking = s.seek(100);
+  await sleep(100);
+  const during = await s.status();
+  assert.strictEqual(during.playerState, 'BUFFERING');
+  assert.strictEqual(during.idleReason, undefined);
+  assert.strictEqual(during.currentTime, 100);
+  await seeking;
+  assert.strictEqual((await s.status()).playerState, 'PLAYING');
+}));
+
+test('o derulare eșuată pe fluxul convertit nu lasă „se încarcă” la nesfârșit', () => withTv({}, {}, async (tv, s) => {
+  await s.load(film(true), { currentTime: 100 });
+  const good = tv.device.dlna.avt;
+  tv.device.dlna.avt = 'http://127.0.0.1:1/avt';
+  await assert.rejects(s.seek(500));
+  tv.device.dlna.avt = good;
+  tv.state = 'STOPPED';
+  assert.strictEqual((await s.status()).idleReason, 'CANCELLED');
+}));
+
+test('filmul oprit la final e raportat ca terminat', () => withTv({}, {}, async (tv, s) => {
+  await s.load(film(false), {});
+  tv.rel = '0:59:50';
+  await s.status();
+  tv.state = 'STOPPED';
+  assert.strictEqual((await s.status()).idleReason, 'FINISHED');
+}));
+
+test('încărcat pe pauză: apare pe pauză, iar Play pornește de unde era', () => withTv({}, {}, async (tv, s) => {
+  const loaded = await s.load(film(true), { currentTime: 100, autoplay: false });
+  assert.strictEqual(loaded.playerState, 'PAUSED');
+  assert.strictEqual(loaded.currentTime, 100);
+  assert.ok(!tv.actions.includes('Play'));
+  await s.pause();
+  assert.ok(!tv.actions.includes('Pause'), 'un televizor oprit nu primește Pause');
+  assert.strictEqual((await s.play()).playerState, 'PLAYING');
+}));
+
+test('fișier direct încărcat pe pauză: poziția se aplică la Play', () => withTv({}, {}, async (tv, s) => {
+  await s.load(film(false), { currentTime: 600, autoplay: false });
+  assert.ok(!tv.actions.includes('Seek'));
+  await s.play();
+  assert.deepStrictEqual(tv.actions.slice(-2), ['Play', 'Seek']);
+}));
+
+test('încărcat pe pauză: derularea și subtitrarea nu pornesc filmul', () => withTv({}, {}, async (tv, s) => {
+  await s.load(film(true), { currentTime: 100, autoplay: false });
+  assert.strictEqual((await s.seek(900)).currentTime, 900);
+  const st = await s.setTracks([1]);
+  assert.strictEqual(st.playerState, 'PAUSED');
+  assert.strictEqual(st.currentTime, 900);
+  assert.ok(!tv.actions.includes('Play'));
+}));
+
+test('televizorul care nu poate reda fișierul dă eroare chiar din load, o singură dată', () => withTv({ starts: 'error' }, {}, async (tv, s) => {
+  const loaded = await s.load(film(false), { currentTime: 600 });
+  assert.strictEqual(loaded.playerState, 'IDLE');
+  assert.strictEqual(loaded.idleReason, 'ERROR');
+  assert.ok(!tv.actions.includes('Seek'));
+  const again = await s.status();
+  assert.strictEqual(again.playerState, 'IDLE');
+  assert.strictEqual(again.idleReason, undefined);
+}));
+
+test('eroarea de la schimbarea subtitrării ajunge și la următoarea verificare', () => withTv({}, {}, async (tv, s) => {
+  await s.load(film(true), {});
+  tv.starts = 'error';
+  await s.setTracks([1]);
+  assert.strictEqual((await s.status()).idleReason, 'ERROR');
+}));
+
+test('televizorul care nu pornește deloc dă eroare după termenul limită', () => withTv({ starts: 'nothing' }, { startWait: 100, startTimeout: 600 }, async (tv, s) => {
+  const loaded = await s.load(film(true), {});
+  assert.strictEqual(loaded.playerState, 'BUFFERING');
+  await sleep(700);
+  assert.strictEqual((await s.status()).idleReason, 'ERROR');
+}));
+
+test('o încărcare anulată nu mai așteaptă televizorul', () => withTv({ starts: 'nothing' }, {}, async (tv, s) => {
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 200);
+  const t0 = Date.now();
+  await s.load(film(true), { signal: abort.signal });
+  assert.ok(Date.now() - t0 < 3000);
+}));
+
+test('televizorul care revine pe alt port primește comenzile la adresa nouă', async () => {
+  const serve = async () => {
+    const server = http.createServer((req, res) => res.end(DESC(server.address().port).replace(/<service><serviceType>[^<]*ConnectionManager.*<\/service>/, '')));
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    return server;
+  };
+  const a = await serve();
+  const b = await serve();
+  const d = new DlnaDiscovery();
+  try {
+    for (const server of [a, b]) await d._found(`http://127.0.0.1:${server.address().port}/desc.xml`, '127.0.0.1', '127.0.0.1', new Set());
+    assert.strictEqual(d.list().length, 1);
+    assert.strictEqual(d.list()[0].dlna.avt, `http://127.0.0.1:${b.address().port}/avt`);
+  } finally { for (const server of [a, b]) { server.closeAllConnections(); server.close(); } }
+});

@@ -152,7 +152,9 @@ class DlnaDiscovery extends EventEmitter {
     if (!d) { setTimeout(() => this.descs.delete(location), 5 * 60e3); return; }
     answered.add(d.id);
     const known = this.devices.get(d.id);
-    if (!known || known.address !== address || known.localAddress !== localAddress) {
+    // și adresele de comandă: după o repornire, unele televizoare răspund pe alt port
+    if (!known || known.address !== address || known.localAddress !== localAddress
+      || known.dlna.avt !== d.dlna.avt || known.dlna.rc !== d.dlna.rc) {
       this.devices.set(d.id, { ...d, address, localAddress });
       this.known.set(d.id, this.devices.get(d.id));
       this.emit('change');
@@ -264,10 +266,14 @@ function didl({ title, url, mime, live, duration, srt }) {
 }
 
 class DlnaSession extends EventEmitter {
-  constructor(device, log = () => {}) {
+  // startWait: cât așteaptă load() să pornească televizorul (ca refuzul să ajungă la cel care a cerut filmul);
+  // startTimeout: după cât timp de la Play un film care tot n-a pornit e socotit refuzat
+  constructor(device, log = () => {}, { startWait = 20000, startTimeout = 90000 } = {}) {
     super();
     this.device = device;
     this.log = log;
+    this.startWait = startWait;
+    this.startTimeout = startTimeout;
     this.closed = false;
     this.failures = 0;
     this.media = null;
@@ -277,6 +283,11 @@ class DlnaSession extends EventEmitter {
     this.last = { playerState: 'IDLE', currentTime: 0 };
     this.wasPlaying = false;
     this.stopping = false;
+    this.gen = 0; // crește la fiecare reîncărcare: o verificare pornită înainte nu mai e crezută
+    this.reloading = null; // { at }: filmul se reîncarcă (Stop + fișier nou), televizorul pare oprit
+    this.held = null; // { at }: încărcat pe pauză, fără Play; televizorul stă oprit până la play()
+    this.playSentAt = 0;
+    this.errorReported = false;
   }
 
   _avt(action, args = {}, timeout) { return soap(this.device.dlna.avt, AVT, action, { InstanceID: 0, ...args }, timeout); }
@@ -317,35 +328,86 @@ class DlnaSession extends EventEmitter {
     this.base = d.live ? Math.max(0, Math.floor(start)) : 0;
   }
 
-  // așteaptă până televizorul chiar redă (unele încarcă câteva secunde)
-  async _waitPlaying(ms = 20000) {
+  // Așteaptă până televizorul chiar redă (unele încarcă câteva secunde).
+  // Întoarce 'playing', 'error' (televizorul a refuzat fișierul) sau 'timeout' (și la anulare).
+  async _waitPlaying(ms, signal) {
     const t0 = Date.now();
-    while (Date.now() - t0 < ms && !this.closed) {
-      const st = tag(await this._avt('GetTransportInfo', {}, 5000).catch(() => ''), 'CurrentTransportState');
-      if (st === 'PLAYING' || st === 'PAUSED_PLAYBACK') return true;
+    while (Date.now() - t0 < ms && !this.closed && !(signal && signal.aborted)) {
+      const ti = await this._avt('GetTransportInfo', {}, 5000).catch(() => '');
+      const st = tag(ti, 'CurrentTransportState');
+      if (st === 'PLAYING' || st === 'PAUSED_PLAYBACK') return 'playing';
+      if (tag(ti, 'CurrentTransportStatus') === 'ERROR_OCCURRED') return 'error';
       await new Promise((r) => setTimeout(r, 500));
     }
-    return false;
+    return 'timeout';
+  }
+
+  // Filmul se reîncarcă (Stop + fișier nou): cât durează, televizorul pare oprit, dar nu s-a terminat nimic.
+  // O verificare făcută între timp vede „se încarcă”, din momentul cerut.
+  async _reload(at, fn) {
+    const gen = ++this.gen;
+    const wasPlaying = this.wasPlaying;
+    this.reloading = { at };
+    this.wasPlaying = false;
+    this.errorReported = false;
+    this.playSentAt = 0;
+    try { await fn(); } catch (e) {
+      if (this.gen === gen) this.wasPlaying = wasPlaying; // a rămas filmul de dinainte (sau nimic)
+      throw e;
+    } finally {
+      if (this.gen === gen) this.reloading = null;
+    }
+  }
+
+  async _play() {
+    await this._avt('Play', { Speed: 1 }, 10000);
+    this.playSentAt = Date.now();
+  }
+
+  // După Play: la fișierul direct, derularea la poziția de pornire, abia când televizorul chiar redă.
+  // wait = așteaptă pornirea și când nu e de derulat (ca load() să afle dacă televizorul refuză fișierul).
+  async _afterPlay(at, { wait, signal } = {}) {
+    const seek = !this._live() && at > 1;
+    if (!wait && !seek) return;
+    const started = await this._waitPlaying(this.startWait, signal);
+    if (!seek || this.closed || (signal && signal.aborted)) return;
+    if (started === 'playing') await this._avt('Seek', { Unit: 'REL_TIME', Target: hms(at) }, 10000).catch((e) => this.log('DLNA: ' + e.message));
+    else if (started === 'timeout') this.log(`DLNA: filmul n-a pornit în ${Math.round(this.startWait / 1000)} s; nu sar la ${hms(at)}`);
   }
 
   // media: ca la Cast, plus media.dlna = { live } (live = flux convertit, fără derulare a televizorului)
-  async load(media, opts = {}) {
+  // opts.signal: anulează așteptarea pornirii (alt film cerut între timp)
+  load(media, opts = {}) { return this._load(media, opts, true); }
+
+  // consume: eroarea televizorului se socotește anunțată (vezi _status)
+  async _load(media, opts, consume) {
     this.media = media;
     this.activeTrackIds = opts.activeTrackIds || [];
     const start = opts.currentTime || 0;
     this.stopping = false;
-    this.wasPlaying = false;
-    await this._setUri(start);
-    if (opts.autoplay !== false) {
-      await this._avt('Play', { Speed: 1 }, 10000);
-      if (!this._live() && start > 1) {
-        if (await this._waitPlaying()) await this._avt('Seek', { Unit: 'REL_TIME', Target: hms(start) }, 10000).catch((e) => this.log('DLNA: ' + e.message));
-      }
-    }
-    return this.status().catch(() => ({ playerState: 'BUFFERING', currentTime: start, media: media.duration ? { duration: media.duration } : undefined }));
+    this.held = null;
+    await this._reload(start, async () => {
+      await this._setUri(start);
+      // pe pauză: fără Play; televizorul stă oprit, iar poziția se ține minte până la play()
+      if (opts.autoplay === false) this.held = { at: start };
+      else await this._play();
+    });
+    if (!this.held) await this._afterPlay(start, { wait: true, signal: opts.signal });
+    return this._status(consume).catch(() => ({ playerState: 'BUFFERING', currentTime: start, media: media.duration ? { duration: media.duration } : undefined }));
   }
 
-  async status() {
+  // verificarea periodică (ce întoarce merge spre interfață)
+  status() { return this._status(true); }
+
+  _buffering(at) {
+    this.last = { ...this.last, playerState: 'BUFFERING', idleReason: undefined, currentTime: at, activeTrackIds: this.activeTrackIds };
+    return this.last;
+  }
+
+  // consume = false: eroarea e întoarsă, dar și următoarea verificare o anunță (cine a cerut nu se uită la ea)
+  async _status(consume) {
+    if (this.reloading) return this._buffering(this.reloading.at);
+    const gen = this.gen;
     let ti, pi;
     try {
       [ti, pi] = await Promise.all([this._avt('GetTransportInfo', {}, 5000), this._avt('GetPositionInfo', {}, 5000)]);
@@ -354,14 +416,28 @@ class DlnaSession extends EventEmitter {
       if (++this.failures >= 5) this._fail(new Error(tr("Televizorul nu mai răspunde.")));
       throw e;
     }
+    // răspunsul e de dinaintea unei reîncărcări: nu mai spune nimic despre filmul de acum
+    if (gen !== this.gen) return this._status(consume);
     const state = tag(ti, 'CurrentTransportState');
     const rel = secs(tag(pi, 'RelTime'));
     const duration = (this.media && this.media.duration) || secs(tag(pi, 'TrackDuration')) || 0;
-    const currentTime = this.base + rel;
+    let currentTime = this.base + rel;
     let playerState = { PLAYING: 'PLAYING', PAUSED_PLAYBACK: 'PAUSED', TRANSITIONING: 'BUFFERING' }[state] || 'IDLE';
     let idleReason;
-    if (playerState === 'PLAYING') this.wasPlaying = true;
-    if (playerState === 'IDLE') {
+    if (playerState === 'PLAYING') { this.wasPlaying = true; this.held = null; this.errorReported = false; }
+    if (this.held) { playerState = 'PAUSED'; currentTime = this.held.at; }
+    // refuzat: televizorul anunță eroarea sau n-a pornit deloc la mult timp după Play
+    const failed = tag(ti, 'CurrentTransportStatus') === 'ERROR_OCCURRED';
+    const late = !this.wasPlaying && !this.stopping && this.playSentAt > 0 && Date.now() - this.playSentAt > this.startTimeout;
+    if ((playerState === 'IDLE' || playerState === 'BUFFERING') && (failed || late || this.errorReported)) {
+      playerState = 'IDLE';
+      // o singură dată: altfel aplicația ar arăta eroarea la fiecare verificare
+      if (!this.errorReported) {
+        idleReason = 'ERROR';
+        if (consume) this.errorReported = true;
+        this.log(failed ? 'DLNA: televizorul nu poate reda fluxul' : `DLNA: filmul n-a pornit în ${Math.round(this.startTimeout / 1000)} s`);
+      }
+    } else if (playerState === 'IDLE') {
       if (!this.wasPlaying && !this.stopping) playerState = 'BUFFERING'; // încă încarcă
       // oprit la final (sau din telecomanda televizorului)
       else idleReason = !this.stopping && duration && this.last.currentTime > duration - 20 ? 'FINISHED' : 'CANCELLED';
@@ -373,29 +449,44 @@ class DlnaSession extends EventEmitter {
     return this.last;
   }
 
-  play() { return this._avt('Play', { Speed: 1 }).then(() => this.status()); }
-  pause() { return this._avt('Pause').then(() => this.status()); }
+  async play() {
+    if (this.held) {
+      // încărcat pe pauză: abia acum pornește (și, la fișierul direct, sare la poziția ținută minte)
+      const { at } = this.held;
+      await this._play();
+      this.held = null;
+      await this._afterPlay(at);
+    } else await this._avt('Play', { Speed: 1 });
+    return this._status(false);
+  }
+
+  pause() {
+    if (this.held) return this._status(false); // nu rulează nimic
+    return this._avt('Pause').then(() => this._status(false));
+  }
 
   async seek(t) {
-    if (this._live()) {
+    if (this.held) {
+      // pe pauză: fluxul convertit se pregătește din noul moment, fișierul direct sare acolo la play()
+      if (this._live()) await this._reload(t, () => this._setUri(t));
+      this.held = { at: t };
+    } else if (this._live()) {
       // fluxul convertit pornește din nou din momentul cerut
-      await this._setUri(t);
-      this.wasPlaying = false;
-      await this._avt('Play', { Speed: 1 }, 10000);
+      await this._reload(t, async () => { await this._setUri(t); await this._play(); });
     } else {
       await this._avt('Seek', { Unit: 'REL_TIME', Target: hms(t) }, 10000);
     }
-    return this.status().catch(() => null);
+    return this._status(false).catch(() => null);
   }
 
-  // subtitrarea se schimbă reîncărcând filmul din același loc (televizoarele DLNA nu au comandă pentru asta)
+  // subtitrarea se schimbă reîncărcând filmul din același loc (televizoarele DLNA nu au comandă pentru asta);
+  // un film pe pauză rămâne pe pauză
   async setTracks(ids) {
     const next = ids || [];
     if (String(next) === String(this.activeTrackIds) || !this.media) { this.activeTrackIds = next; return this.last; }
-    this.activeTrackIds = next;
-    const at = this.last.currentTime || 0;
-    const media = this.media;
-    return this.load(media, { currentTime: at, activeTrackIds: next });
+    const paused = !!this.held || this.last.playerState === 'PAUSED';
+    const at = this.held ? this.held.at : this.last.currentTime || 0;
+    return this._load(this.media, { currentTime: at, activeTrackIds: next, autoplay: !paused }, false);
   }
 
   async getVolume() {

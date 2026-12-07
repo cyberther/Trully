@@ -1625,6 +1625,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       loaded = await session.load(mediaInfo, {
         autoplay, currentTime: startAt,
         activeTrackIds: initialTrack && !(item.ts && item.ts.burnText) ? [initialTrack] : [],
+        // DLNA așteaptă să pornească televizorul; alt film cerut între timp oprește așteptarea
+        // (doar la DLNA: Cast trimite opțiunile mai departe, la televizor)
+        ...(dlnaTarget ? { signal: attempt.signal } : {}),
       });
       if (loaded?.playerState === 'IDLE' && loaded.idleReason === 'ERROR') {
         throw new Error(tr("Televizorul nu a acceptat fluxul."));
