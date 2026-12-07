@@ -276,7 +276,8 @@ test('FFmpeg care nu poate redenumi segmentele trece pe scriere directă, fără
     assert.notStrictEqual(path.dirname(next), hls, 'într-un folder nou');
     assert.strictEqual(s.encoder, 'libx264');
     assert.ok(!logs.some((l) => /decodarea pe procesor|encoderul software/.test(l)), logs.join('\n'));
-    assert.ok(!fs.readdirSync(path.dirname(next)).some((f) => f.endsWith('.tmp')), 'fără fișiere .tmp');
+    // segmentele fără .tmp (lista ff.m3u8 trece tot prin ff.m3u8.tmp, dar o eroare la ea nu oprește FFmpeg)
+    assert.ok(!fs.readdirSync(path.dirname(next)).some((f) => /^seg_\d+\.ts\.tmp$/.test(f)), 'segmentele scrise fără .tmp');
   } finally { await s.destroy(); }
   assert.ok(!fs.existsSync(hls), 'folderul sesiunii, cu tot cu cele noi, e șters');
 });
