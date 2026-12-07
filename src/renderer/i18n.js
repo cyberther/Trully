@@ -455,6 +455,7 @@
     "generic: ": "credits: ",
     "Ce ai la „{}”": "What is connected to “{}”",
     "Televizorul nu mai răspunde.": "The TV is no longer responding.",
+    "{}: televizorul n-a răspuns în {} s": "{}: the TV did not answer within {} s",
     "fără control de volum": "no volume control",
     "televizorul a închis redarea; o pornesc din nou de la {}": "the TV closed playback; starting it again from {}",
     "aplicația Trully de pe {} nu a pornit; trimit prin Chromecast": "the Trully app on {} did not start; casting with Chromecast",

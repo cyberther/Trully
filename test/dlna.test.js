@@ -97,8 +97,10 @@ const { DlnaSession } = require('../src/dlna');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // starts: ce face la Play ('play' = redă, 'error' = refuză fișierul, 'nothing' = rămâne oprit)
-async function soapTv({ starts = 'play', slowUri = 0 } = {}) {
-  const tv = { state: 'STOPPED', status: 'OK', rel: '0:00:00', actions: [], starts };
+// slowPlay: răspunsul la Play vine abia după atâtea ms, după ce filmul pornește (ca LG UN73);
+// busyOnce: primul SetAVTransportURI e refuzat cu 701 „Transition not available”
+async function soapTv({ starts = 'play', slowUri = 0, slowPlay = 0, busyOnce = false } = {}) {
+  const tv = { state: 'STOPPED', status: 'OK', rel: '0:00:00', actions: [], starts, busyOnce };
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -106,7 +108,14 @@ async function soapTv({ starts = 'play', slowUri = 0 } = {}) {
       const action = /#(\w+)/.exec(req.headers.soapaction)[1];
       if (!/^Get/.test(action)) tv.actions.push(action);
       if (action === 'Stop') tv.state = 'STOPPED';
+      if (action === 'SetAVTransportURI' && tv.busyOnce) {
+        tv.busyOnce = false;
+        res.statusCode = 500;
+        res.end('<s:Fault><UPnPError><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></s:Fault>');
+        return;
+      }
       if (action === 'SetAVTransportURI') { tv.status = 'OK'; await sleep(slowUri); }
+      if (action === 'Play' && slowPlay) { setTimeout(() => { if (tv.starts === 'play') tv.state = 'PLAYING'; }, slowPlay / 2); await sleep(slowPlay); }
       if (action === 'Play' && tv.starts === 'play') tv.state = 'PLAYING';
       if (action === 'Play' && tv.starts === 'error') tv.status = 'ERROR_OCCURRED';
       if (action === 'Pause') tv.state = 'PAUSED_PLAYBACK';
@@ -231,4 +240,27 @@ test('televizorul care revine pe alt port primește comenzile la adresa nouă', 
     assert.strictEqual(d.list().length, 1);
     assert.strictEqual(d.list()[0].dlna.avt, `http://127.0.0.1:${b.address().port}/avt`);
   } finally { for (const server of [a, b]) { server.closeAllConnections(); server.close(); } }
+});
+
+test('televizorul care confirmă Play abia după ce pornește filmul nu mai e luat drept mort', () => withTv({ slowPlay: 1200 }, { playTimeout: 300 }, async (tv, s) => {
+  const logs = [];
+  s.log = (m) => logs.push(m);
+  const st = await s.load(film(true), { currentTime: 40 });
+  assert.strictEqual(st.playerState, 'PLAYING');
+  assert.ok(logs.some((l) => /n-a confirmat Play/.test(l)), logs.join('\n'));
+}));
+
+test('„Transition not available” la schimbarea filmului: încă o oprire și încă o încercare', () => withTv({ busyOnce: true }, {}, async (tv, s) => {
+  const st = await s.load(film(true), { currentTime: 0 });
+  assert.strictEqual(st.playerState, 'PLAYING');
+  assert.strictEqual(tv.actions.filter((a) => a === 'SetAVTransportURI').length, 2);
+}));
+
+test('o comandă fără răspuns spune în eroare care comandă a expirat', async () => {
+  const server = http.createServer(() => {}); // nu răspunde niciodată
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const s = new DlnaSession({ dlna: { avt: `http://127.0.0.1:${server.address().port}/avt`, rc: null, sink: '' } }, () => {});
+  try {
+    await assert.rejects(s._avt('GetTransportInfo', {}, 300), (e) => e.code === 'ETIMEDOUT' && /GetTransportInfo/.test(e.message));
+  } finally { s.close(); server.closeAllConnections(); server.close(); }
 });

@@ -459,6 +459,9 @@ function contentTypeFor(file) {
 // Erorile de scriere în folderul temporar (nu de conversie). Pe Windows, antivirusul (Windows Defender) ține
 // deschis câteva clipe fiecare fișier nou, iar redenumirea seg_N.ts.tmp → seg_N.ts eșuează („Operation not permitted”).
 const WRITE_ERROR = /failed to rename|Failed to open (file|segment)|Operation not permitted|Permission denied/i;
+// După prima asemenea eroare, și filmele următoare scriu direct (până la repornirea Trully): altfel fiecare
+// film nou pierdea întâi câteva secunde cu o încercare sortită eșecului.
+let writeDirect = false;
 
 class HlsSession {
   // audioDelay (secunde): sunetul mai târziu (+) sau mai devreme (−) față de imagine
@@ -472,7 +475,7 @@ class HlsSession {
     this.hwdec = hwFor(hwdec, info.video); // decodarea pe placa video, dacă testul de la pornire a mers
     this.root = dir; // folderul sesiunii; dir e cel în care scrie FFmpeg-ul de acum
     this.dir = dir;
-    this.direct = false; // segmentele scrise direct, fără .tmp și redenumire (vezi WRITE_ERROR)
+    this.direct = writeDirect; // segmentele scrise direct, fără .tmp și redenumire (vezi WRITE_ERROR)
     this.attempt = 0;
     this.log = log || (() => {});
     this.count = Math.max(1, Math.ceil(info.duration / SEGMENT));
@@ -594,6 +597,7 @@ class HlsSession {
       if (WRITE_ERROR.test(err)) {
         if (!this.direct) {
           this.direct = true;
+          writeDirect = true;
           this.log('Windows nu a lăsat FFmpeg să redenumească segmentele (de obicei antivirusul le verifică chiar atunci); de acum le scrie direct, într-un folder nou');
         }
         return;

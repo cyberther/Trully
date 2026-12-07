@@ -455,6 +455,7 @@
   "generic: ": "générique : ",
   "Ce ai la „{}”": "Ce qui est branché à « {} »",
   "Televizorul nu mai răspunde.": "Le téléviseur ne répond plus.",
+  "{}: televizorul n-a răspuns în {} s": "{}: le téléviseur n’a pas répondu en {} s",
   "fără control de volum": "pas de contrôle du volume",
   "televizorul a închis redarea; o pornesc din nou de la {}": "le téléviseur a fermé la lecture ; je la relance à partir de {}",
   "aplicația Trully de pe {} nu a pornit; trimit prin Chromecast": "l'application Trully sur {} n'a pas démarré ; j'envoie avec Chromecast",

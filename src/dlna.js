@@ -30,11 +30,18 @@ async function soap(url, service, action, args = {}, timeout = 8000) {
     '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>' +
     `<u:${action} xmlns:u="${service}">` + Object.entries(args).map(([k, v]) => `<${k}>${xmlEsc(v)}</${k}>`).join('') +
     `</u:${action}></s:Body></s:Envelope>`;
-  const res = await fetch(url, {
-    method: 'POST', body, signal: AbortSignal.timeout(timeout),
-    headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"${service}#${action}"` },
-  });
-  const text = await res.text();
+  let res, text;
+  try {
+    res = await fetch(url, {
+      method: 'POST', body, signal: AbortSignal.timeout(timeout),
+      headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"${service}#${action}"` },
+    });
+    text = await res.text();
+  } catch (e) {
+    // fără numele comenzii, jurnalul spunea doar „The operation was aborted due to timeout”
+    if (e.name === 'TimeoutError') throw Object.assign(new Error(tr("{}: televizorul n-a răspuns în {} s", action, Math.round(timeout / 1000))), { code: 'ETIMEDOUT' });
+    throw e;
+  }
   if (!res.ok) {
     const desc = tag(text, 'errorDescription') || `HTTP ${res.status}`;
     throw Object.assign(new Error(`${action}: ${desc}`), { upnpCode: +tag(text, 'errorCode') || null });
@@ -268,10 +275,11 @@ function didl({ title, url, mime, live, duration, srt }) {
 class DlnaSession extends EventEmitter {
   // startWait: cât așteaptă load() să pornească televizorul (ca refuzul să ajungă la cel care a cerut filmul);
   // startTimeout: după cât timp de la Play un film care tot n-a pornit e socotit refuzat
-  constructor(device, log = () => {}, { startWait = 20000, startTimeout = 90000 } = {}) {
+  constructor(device, log = () => {}, { startWait = 20000, startTimeout = 90000, playTimeout = 10000 } = {}) {
     super();
     this.device = device;
     this.log = log;
+    this.playTimeout = playTimeout;
     this.startWait = startWait;
     this.startTimeout = startTimeout;
     this.closed = false;
@@ -324,7 +332,16 @@ class DlnaSession extends EventEmitter {
     });
     // unele televizoare refuză un nou fișier cât rulează altul
     await this._avt('Stop', {}, 5000).catch(() => {});
-    await this._avt('SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: meta }, 15000);
+    try {
+      await this._avt('SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: meta }, 15000);
+    } catch (e) {
+      // 701 „Transition not available”: televizorul încă încarcă filmul de dinainte; încă o oprire, apoi o dată
+      if (e.upnpCode !== 701 && !/Transition not available/i.test(e.message)) throw e;
+      this.log('DLNA: televizorul încă schimba filmul; îl opresc și încerc din nou');
+      await this._avt('Stop', {}, 5000).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1500));
+      await this._avt('SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: meta }, 15000);
+    }
     this.base = d.live ? Math.max(0, Math.floor(start)) : 0;
   }
 
@@ -360,7 +377,15 @@ class DlnaSession extends EventEmitter {
   }
 
   async _play() {
-    await this._avt('Play', { Speed: 1 }, 10000);
+    try {
+      await this._avt('Play', { Speed: 1 }, this.playTimeout);
+    } catch (e) {
+      // Unele televizoare (LG UN73) răspund la Play abia după ce filmul chiar pornește; un flux convertit din
+      // mers (4K HEVC, subtitrare în imagine) le ia peste 10 s, iar mutarea pe ele eșua mereu. Cât n-au refuzat
+      // nimic, mergem mai departe: _afterPlay și verificările de după văd dacă pornește sau nu.
+      if (e.code !== 'ETIMEDOUT') throw e;
+      this.log(`DLNA: televizorul n-a confirmat Play în ${Math.round(this.playTimeout / 1000)} s; aștept să pornească`);
+    }
     this.playSentAt = Date.now();
   }
 

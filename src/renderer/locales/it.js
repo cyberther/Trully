@@ -455,6 +455,7 @@
   "generic: ": "titoli di coda: ",
   "Ce ai la „{}”": "Cosa è collegato a «{}»",
   "Televizorul nu mai răspunde.": "Il televisore non risponde più.",
+  "{}: televizorul n-a răspuns în {} s": "{}: il televisore non ha risposto entro {} s",
   "fără control de volum": "nessun controllo del volume",
   "televizorul a închis redarea; o pornesc din nou de la {}": "il televisore ha chiuso la riproduzione; la riavvio da {}",
   "aplicația Trully de pe {} nu a pornit; trimit prin Chromecast": "l'app Trully su {} non si è avviata; invio con Chromecast",

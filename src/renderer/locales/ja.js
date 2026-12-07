@@ -455,6 +455,7 @@
   "generic: ": "エンドクレジット: ",
   "Ce ai la „{}”": "「{}」につないでいる機器",
   "Televizorul nu mai răspunde.": "テレビが応答しなくなりました。",
+  "{}: televizorul n-a răspuns în {} s": "{}: テレビが {} 秒以内に応答しませんでした",
   "fără control de volum": "音量を操作できません",
   "televizorul a închis redarea; o pornesc din nou de la {}": "テレビが再生を終了しました。{} から再開します",
   "aplicația Trully de pe {} nu a pornit; trimit prin Chromecast": "{} の Trully アプリが起動しませんでした。Chromecast で送ります",
