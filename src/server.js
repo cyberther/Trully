@@ -101,18 +101,23 @@ class MediaServer {
       req.socket.setNoDelay(true);
       let last = '';
       let busy = false;
+      let iv, hb;
+      // închiderea se ascultă înainte de prima stare: un telefon care pleacă chiar acum (o reîncărcare a
+      // paginii) ar lăsa altfel verificarea pornită până la închiderea aplicației
+      let gone = false;
+      res.on('close', () => { gone = true; clearInterval(iv); clearInterval(hb); });
       const tick = async () => {
-        if (busy) return;
+        if (busy || gone) return;
         busy = true;
         try {
           const s = JSON.stringify(await this.remote.state());
-          if (s !== last) { last = s; res.write('data: ' + s + '\n\n'); }
+          if (s !== last && !gone) { last = s; res.write('data: ' + s + '\n\n'); }
         } catch (_) {} finally { busy = false; }
       };
       await tick();
-      const iv = setInterval(tick, 400);
-      const hb = setInterval(() => res.write(': \n\n'), 15000);
-      req.on('close', () => { clearInterval(iv); clearInterval(hb); });
+      if (gone) return;
+      iv = setInterval(tick, 400);
+      hb = setInterval(() => res.write(': \n\n'), 15000);
       return;
     }
     if (rest === '/state' && req.method === 'GET') {
@@ -121,10 +126,16 @@ class MediaServer {
       return res.end(JSON.stringify(await this.remote.state()));
     }
     if (rest === '/cmd' && req.method === 'POST') {
-      let body = '';
-      for await (const chunk of req) { body += chunk; if (body.length > 16384) { res.writeHead(413, headers); return res.end(); } }
+      // octeții se adună și devin text abia la final: o literă ca „Ș” poate cădea între două pachete
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 16384) { res.writeHead(413, headers); return res.end(); }
+        chunks.push(chunk);
+      }
       let data;
-      try { data = JSON.parse(body); } catch (_) { res.writeHead(400, headers); return res.end(); }
+      try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { res.writeHead(400, headers); return res.end(); }
       const out = await this.remote.command(data);
       res.writeHead(200, { ...headers, ...cors, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify(out));
