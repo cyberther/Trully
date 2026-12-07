@@ -27,7 +27,7 @@ const DEFAULTS = {
   torrentDir: '', // folderul descărcărilor; gol = Videos\Trully Torrents
   torrentCleanOnQuit: false, // la închidere șterge filmele descărcate din torrente
   magnetLinks: true,          // linkurile magnet din browser se deschid cu Trully
-  keepInTray: true,           // închiderea ferestrei lasă Trully pornit lângă ceas (telecomanda merge mai departe)
+  keepInTray: false,          // închiderea ferestrei lasă Trully pornit lângă ceas (telecomanda merge mai departe); implicit: ieșire
   openAtLogin: false,         // pornește odată cu Windows, fără fereastră
   trayHintShown: false,
   theme: 'classic',           // tema Trully de pe calculator (și a telecomenzii): classic | neon | grid | galaxy
@@ -83,6 +83,13 @@ class Store {
       console.log('[trully] trully.json e blocat de alt program: pornesc cu setările implicite și nu salvez nimic până la repornire');
     }
     if (saved) this.data = { ...saved, settings: { ...DEFAULTS, ...(saved.settings || {}) }, positions: saved.positions || {} };
+    // Până la 0.33.1, închiderea ferestrei lăsa implicit Trully lângă ceas, iar setarea e salvată la toată lumea
+    // (fișierul ține toate setările, și pe cele implicite). O singură dată trecem pe ieșire; cine o pornește
+    // din nou în Setări → Pornire o păstrează.
+    if (!this.data.trayDefaultOff) {
+      this.data.settings.keepInTray = false;
+      this.data.trayDefaultOff = true;
+    }
   }
 
   get settings() { return this.data.settings; }

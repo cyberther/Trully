@@ -67,6 +67,29 @@ test('orice salvare anunță schimbarea (invalidează vederea bibliotecii)', () 
   assert.strictEqual(n, 2);
 });
 
+// ---------- Închiderea ferestrei: implicit ieșire, nu rămâne lângă ceas ----------
+
+test('prima pornire: închiderea ferestrei oprește Trully', () => {
+  assert.strictEqual(new Store(tmpDir()).settings.keepInTray, false);
+});
+
+test('actualizare: cine avea „rămâi lângă ceas” salvat (vechiul implicit) trece o dată pe ieșire', () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'trully.json'), JSON.stringify({ settings: { keepInTray: true, maxHeight: 2160 }, positions: {} }));
+  const s = new Store(dir);
+  assert.strictEqual(s.settings.keepInTray, false);
+  assert.strictEqual(s.settings.maxHeight, 2160, 'restul setărilor rămâne');
+});
+
+test('cine pornește din nou „rămâi lângă ceas” după actualizare îl păstrează', () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'trully.json'), JSON.stringify({ settings: { keepInTray: true }, positions: {} }));
+  const s = new Store(dir);
+  s.setSettings({ keepInTray: true });
+  s.flush();
+  assert.strictEqual(new Store(dir).settings.keepInTray, true);
+});
+
 // ---------- trully.json blocat de alt program (antivirus, backup) la pornire ----------
 
 // readFileSync aruncă EBUSY pentru numele date, de `times` ori (Infinity = mereu)
