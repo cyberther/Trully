@@ -1,6 +1,7 @@
 const api = window.trully;
 const { tr, setLanguage, localizeMarkup, locale } = window.trullyI18n;
 const $ = (id) => document.getElementById(id);
+const { morph, morphChildren } = window.trullyMorph;
 const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = (name, cls = '') => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'ic ' + cls); const u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
 
@@ -1373,10 +1374,8 @@ function renderTorrents() {
     const el = old.get(t.infoHash);
     if (!el) return fresh;
     if (el.dataset.sig !== fresh.dataset.sig) {
-      el.className = fresh.className;
-      el.replaceChildren(...fresh.childNodes);
-      el.dataset.sig = fresh.dataset.sig;
-      el.setAttribute('aria-label', fresh.getAttribute('aria-label') || '');
+      // se descarcă: se schimbă doar procentul și bara, pe loc (înlocuit, conținutul pâlpâia în fiecare secundă)
+      morph(el, fresh);
     } else {
       // imaginea (păstrată, aceeași pentru poster) a fost mutată în posterul nou: o punem la loc
       const img = fresh.querySelector('img');
@@ -1528,12 +1527,14 @@ function renderTorrentDetail(t) {
     else loadTmdbImg(bd, m.image, null, glowFrom);
   } else { bd.removeAttribute('src'); bd.dataset.want = ''; bd.classList.remove('ready'); }
   const facts = $('torFacts');
-  facts.innerHTML = '';
+  let factsHtml = '';
   if (m) {
     const parts = [m.year, (m.genres || []).join(', ')].filter(Boolean).map(esc);
     if (m.rating) parts.push(`<span class="star">★</span> ${esc(m.rating.toLocaleString(locale()))}`);
-    facts.innerHTML = parts.join('  ·  ');
+    factsHtml = parts.join('  ·  ');
   }
+  // rescris doar când s-a schimbat (pagina se redesenează în fiecare secundă cât se descarcă)
+  if (facts.dataset.html !== factsHtml) { facts.innerHTML = factsHtml; facts.dataset.html = factsHtml; }
   $('torOverview').textContent = (m && m.overview) || '';
   const eps = t.items.filter((x) => x.kind === 'episode');
   $('torSub').textContent = [
@@ -1578,17 +1579,17 @@ function renderTorrentDetail(t) {
     }
   }
   const allSeasons = [...seasons, ...elsewhere.keys()].sort((a, b) => a - b);
-  tabs.innerHTML = '';
   tabs.hidden = allSeasons.length < 2;
-  for (const n of allSeasons) {
+  // aceleași butoane de la o secundă la alta (refăcute, cel de sub mouse pâlpâia cât se descarcă ceva)
+  morphChildren(tabs, allSeasons.map((n) => {
     const b = h('button', 'seg-btn', tr("Sezonul {}", n));
     b.setAttribute('aria-selected', String(n === state.torSeason));
     const other = elsewhere.get(n);
     b.onclick = other
       ? () => { state.torrentOpen = other.infoHash; state.torSeason = n; renderTorrents(); $('views').scrollTop = 0; }
       : () => { state.torSeason = n; renderTorrentDetail(t); };
-    tabs.appendChild(b);
-  }
+    return b;
+  }));
   const shown = seasons.length > 1 ? t.items.filter((x) => x.kind !== 'episode' || x.season === state.torSeason) : t.items;
 
   const rows = $('torRows');
@@ -1665,14 +1666,16 @@ function renderTorrentDetail(t) {
   $('torName').textContent = t.name && t.name !== t.title ? t.name : '';
 }
 
-// Lista vine din nou în fiecare secundă cât se descarcă ceva. Rândurile neschimbate rămân aceleași elemente
-// (fără pâlpâit sub mouse și fără să se reîncarce imaginile); doar cele schimbate se înlocuiesc.
+// Lista vine din nou în fiecare secundă cât se descarcă ceva. Toate rândurile rămân aceleași elemente
+// (fără pâlpâit sub mouse și fără să se reîncarce imaginile); în cele schimbate (procentul descărcării)
+// se schimbă pe loc doar ce diferă.
 function keepUnchanged(box, fresh) {
   const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
   const want = fresh.map((el) => {
     el.dataset.sig = el.className + '|' + el.innerHTML;
     const prev = old.get(el.dataset.key);
-    if (!prev || prev.dataset.sig !== el.dataset.sig) return el;
+    if (!prev) return el;
+    if (prev.dataset.sig !== el.dataset.sig) return morph(prev, el);
     // imaginea păstrată a fost mutată în rândul nou: o punem la loc în cel vechi
     const img = el.querySelector('img');
     if (img && !prev.contains(img)) { const slot = prev.querySelector('.ep-thumb'); if (slot) slot.prepend(img); }
