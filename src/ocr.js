@@ -92,12 +92,16 @@ function firstSubtitlePts(file, subIndex) {
 async function ocrSubtitleTrack({ file, subIndex, language, duration, start = 0, cacheDir, onProgress, signal }) {
   const Tesseract = require('tesseract.js');
   const lang = tessLang(language);
+  const cancelled = () => { if (signal && signal.aborted) throw new Error('anulat'); };
+  cancelled();
   const firstPts = await firstSubtitlePts(file, subIndex);
   const workers = await Promise.all([0, 1].map(() => Tesseract.createWorker(lang, 1, {
     cachePath: cacheDir, // datele limbii se descarcă o dată și rămân aici
     logger: () => {},
   })));
   try {
+    // anulat cât se pregăteau workerii (prima dată se descarcă datele limbii): FFmpeg nu mai pornește
+    cancelled();
     for (const w of workers) await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
 
     const cues = []; // { start, end, png, text }
@@ -107,6 +111,8 @@ async function ocrSubtitleTrack({ file, subIndex, language, duration, start = 0,
         '-filter_complex', `[0:s:${subIndex}]scale='min(1280,iw)':-2,format=gray,showinfo[o]`,
         '-map', '[o]', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'];
       const proc = spawn(FFMPEG, args, { windowsHide: true });
+      // FFmpeg care nu poate porni: eroare pentru OCR, nu eroare neprinsă (fereastră pe calculator)
+      proc.on('error', (e) => reject(new Error('FFmpeg nu a pornit: ' + e.message)));
       if (signal) signal.addEventListener('abort', () => proc.kill('SIGKILL'), { once: true });
       let w = 0, h = 0, frameSize = 0;
       const times = [];

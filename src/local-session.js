@@ -26,9 +26,10 @@ class LocalSession extends EventEmitter {
       if (changed) this.emit('volume', this.volume);
     }
     if (this.pending && (st.loaded || st.error)) {
-      const { resolve, reject, timer } = this.pending;
+      const { resolve, reject, timer, cleanup } = this.pending;
       this.pending = null;
       clearTimeout(timer);
+      cleanup();
       if (st.error) { reject(new Error(st.error)); return; }
       this._set(st);
       resolve(this._status());
@@ -56,18 +57,32 @@ class LocalSession extends EventEmitter {
     };
   }
 
+  // opts.signal: alt film cerut între timp oprește așteptarea (semnalul nu pleacă spre interfață)
   load(media, opts = {}) {
+    const { signal, ...rest } = opts;
     const seq = ++this.seq;
-    this.activeTrackIds = opts.activeTrackIds || [];
-    if (this.pending) { clearTimeout(this.pending.timer); this.pending.reject(new Error('înlocuit')); }
+    this.activeTrackIds = rest.activeTrackIds || [];
+    this._endPending(new Error('înlocuit'));
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
       const timer = setTimeout(() => {
-        if (this.pending && this.pending.seq === seq) this.pending = null;
-        reject(new Error('Playerul nu a pornit filmul.'));
+        if (this.pending && this.pending.seq === seq) this._endPending(new Error('Playerul nu a pornit filmul.'));
       }, 60000);
-      this.pending = { seq, resolve, reject, timer };
-      this.send('local:load', { seq, media, opts });
+      const onAbort = () => { if (this.pending && this.pending.seq === seq) this._endPending(signal.reason); };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.pending = { seq, resolve, reject, timer, cleanup: () => signal?.removeEventListener('abort', onAbort) };
+      this.send('local:load', { seq, media, opts: rest });
     });
+  }
+
+  // încărcarea în curs se termină cu o eroare (oprită, înlocuită sau prea lentă)
+  _endPending(err) {
+    const p = this.pending;
+    if (!p) return;
+    this.pending = null;
+    clearTimeout(p.timer);
+    p.cleanup();
+    p.reject(err);
   }
 
   _cmd(cmd, value) { this.send('local:cmd', { seq: this.seq, cmd, value }); }
@@ -89,6 +104,8 @@ class LocalSession extends EventEmitter {
   close() {
     if (this.closed) return;
     this.closed = true;
+    // interfața oprește playerul fără să mai raporteze; încărcarea în curs se termină aici, nu după un minut
+    this._endPending(new Error('oprit'));
     this._cmd('stop');
   }
 }

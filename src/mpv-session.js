@@ -274,21 +274,37 @@ class MpvSession extends EventEmitter {
 
 // Descarcă mpv (versiunea fixă din mpv-release.js), verifică SHA-256 și îl pune în mpvDir.
 // onProgress(fracție 0..1). Doar după ce utilizatorul a acceptat descărcarea.
-async function installMpv(onProgress = () => {}) {
+// idleTimeout: dacă nu mai vine nimic atâtea ms, descărcarea se oprește cu o eroare (se poate încerca din nou),
+// în loc să rămână agățată la nesfârșit pe o rețea înghețată.
+async function installMpv(onProgress = () => {}, { idleTimeout = 30000 } = {}) {
   const rel = require('./mpv-release');
   if (!mpvDir) throw new Error('mpvDir lipsește');
   const os = require('os');
   const crypto = require('crypto');
   const { execFile } = require('child_process');
-  const res = await fetch(rel.URL);
-  if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
-  const total = Number(res.headers.get('content-length')) || rel.SIZE;
+  const ctrl = new AbortController();
+  let idle = null;
+  const stall = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => ctrl.abort(new Error('descărcarea s-a oprit (nu mai vine nimic din rețea)')), idleTimeout);
+  };
   const chunks = [];
   let got = 0;
-  for await (const c of res.body) {
-    chunks.push(c);
-    got += c.length;
-    onProgress(Math.min(0.95, got / total));
+  stall();
+  try {
+    const res = await fetch(rel.URL, { signal: ctrl.signal });
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+    const total = Number(res.headers.get('content-length')) || rel.SIZE;
+    for await (const c of res.body) {
+      stall();
+      chunks.push(c);
+      got += c.length;
+      onProgress(Math.min(0.95, got / total));
+    }
+  } catch (e) {
+    throw ctrl.signal.aborted ? ctrl.signal.reason : e;
+  } finally {
+    clearTimeout(idle);
   }
   const buf = Buffer.concat(chunks);
   const sum = crypto.createHash('sha256').update(buf).digest('hex');

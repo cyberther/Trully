@@ -1419,6 +1419,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const tvApp = !!(getDevice(deviceId) || {}).trullyTv;
     // televizoarele DLNA nu redau HLS: primesc fișierul sau un flux continuu, convertit din mers; Dolby nu pregătim
     const dlnaTarget = !!(getDevice(deviceId) || {}).dlna;
+    const localTarget = !!(getDevice(deviceId) || {}).local;
     const tvCaps = tvApp ? await tvAppCaps(getDevice(deviceId)) : null;
     const burn = chosen.kind === 'image' && !nativeTarget && !tvApp ? chosen.index : null;
 
@@ -1636,9 +1637,9 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       loaded = await session.load(mediaInfo, {
         autoplay, currentTime: startAt,
         activeTrackIds: initialTrack && !(item.ts && item.ts.burnText) ? [initialTrack] : [],
-        // DLNA așteaptă să pornească televizorul; alt film cerut între timp oprește așteptarea
-        // (doar la DLNA: Cast trimite opțiunile mai departe, la televizor)
-        ...(dlnaTarget ? { signal: attempt.signal } : {}),
+        // DLNA și „Acest calculator” așteaptă să pornească playerul; alt film cerut între timp oprește
+        // așteptarea (nu la Cast: Cast trimite opțiunile mai departe, la televizor)
+        ...(dlnaTarget || localTarget ? { signal: attempt.signal } : {}),
       });
       if (loaded?.playerState === 'IDLE' && loaded.idleReason === 'ERROR') {
         throw new Error(tr("Televizorul nu a acceptat fluxul."));
