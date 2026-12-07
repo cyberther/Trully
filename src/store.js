@@ -44,22 +44,43 @@ const DEFAULTS = {
   osRemaining: null,
 };
 
+// așteptare sincronă (doar la pornire, cât un alt program ține trully.json blocat)
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 class Store {
-  constructor(dir) {
+  // readRetries, retryDelay: cât încercăm din nou un trully.json blocat (alte valori doar în teste)
+  constructor(dir, { readRetries = 10, retryDelay = 200 } = {}) {
     this.file = path.join(dir, 'trully.json');
     this.data = { settings: { ...DEFAULTS }, positions: {} };
+    this.readOnly = false;
     // trully.json, iar dacă lipsește sau e stricat, copia de la salvarea dinainte (trully.json.bak).
     // Un fișier stricat nu e suprascris cu setările implicite: îl păstrăm alături, ca să nu se piardă biblioteca.
     const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+    // blocat de antivirus, backup sau OneDrive (EBUSY, EPERM): de obicei doar o clipă, așa că mai încercăm
+    const readPatiently = (f) => {
+      for (let i = 0; ; i++) {
+        try { return read(f); } catch (e) {
+          if (e instanceof SyntaxError || e.code === 'ENOENT' || i >= readRetries) throw e;
+          pause(retryDelay);
+        }
+      }
+    };
     let saved = null;
-    try { saved = read(this.file); } catch (e) {
-      // doar un fișier chiar stricat (JSON invalid) e mutat deoparte; unul blocat moment de antivirus sau
-      // OneDrive (EBUSY, EPERM) rămâne pe loc, iar pentru pornirea asta citim copia
+    let locked = false;
+    try { saved = readPatiently(this.file); } catch (e) {
+      // doar un fișier chiar stricat (JSON invalid) e mutat deoparte; unul blocat rămâne pe loc,
+      // iar pentru pornirea asta citim copia
       if (e instanceof SyntaxError) {
         try { fs.renameSync(this.file, `${this.file}.corrupt-${Date.now()}`); } catch (_) {}
-      }
+      } else if (e.code !== 'ENOENT') locked = true;
       if (e.code !== 'ENOENT') console.log('[trully] trully.json nu se poate citi (' + e.message + '); încerc copia trully.json.bak');
       try { saved = read(this.file + '.bak'); } catch (_) { /* prima pornire */ }
+    }
+    // Blocat și fără copie: pornim cu setările implicite, dar nu salvăm nimic în sesiunea asta. Altfel primele
+    // două salvări ar înlocui trully.json și apoi copia cu datele goale, iar biblioteca s-ar pierde definitiv.
+    if (locked && !saved) {
+      this.readOnly = true;
+      console.log('[trully] trully.json e blocat de alt program: pornesc cu setările implicite și nu salvez nimic până la repornire');
     }
     if (saved) this.data = { ...saved, settings: { ...DEFAULTS, ...(saved.settings || {}) }, positions: saved.positions || {} };
   }
@@ -82,15 +103,34 @@ class Store {
     return k ? this.data.positions[k] : null;
   }
 
-  clearPosition(file) { delete this.data.positions[file]; this.save(); }
+  // Cheile salvate pentru același film. Pe Windows, și cele scrise cu alte majuscule (același film de pe NAS,
+  // găsit pe alt drum): scrierea și ștergerea trebuie să le atingă pe toate, ca getPosition să nu găsească una veche.
+  _sameFilm(file) {
+    const keys = Object.prototype.hasOwnProperty.call(this.data.positions, file) ? [file] : [];
+    if (process.platform !== 'win32') return keys;
+    const low = String(file).toLowerCase();
+    for (const k of Object.keys(this.data.positions)) if (k !== file && k.toLowerCase() === low) keys.push(k);
+    return keys;
+  }
+
+  clearPosition(file) {
+    for (const k of this._sameFilm(file)) delete this.data.positions[k];
+    this.save();
+  }
 
   setPosition(file, pos, duration) {
+    const same = this._sameFilm(file);
     if (duration && pos > duration - 60) {
-      // terminat: nu mai reluăm de aici și îl marcăm văzut
-      delete this.data.positions[file];
+      // terminat: nu mai reluăm de aici și îl marcăm văzut (și pe scrierea căii sub care era salvat)
       this.data.watched = this.data.watched || {};
-      this.data.watched[file] = Date.now();
-    } else if (pos > 30) this.data.positions[file] = { pos, duration, at: Date.now() };
+      for (const k of new Set([file, ...same])) this.data.watched[k] = Date.now();
+      for (const k of same) delete this.data.positions[k];
+    } else if (pos > 30) {
+      // o singură intrare pe film: cea existentă (dublurile rămase de la versiunile vechi se unesc aici)
+      const key = same[0] || file;
+      for (const k of same) delete this.data.positions[k];
+      this.data.positions[key] = { pos, duration, at: Date.now() };
+    }
     // păstrăm doar ultimele 500
     const keys = Object.keys(this.data.positions);
     if (keys.length > 500) {
@@ -112,6 +152,7 @@ class Store {
 
   flush() {
     clearTimeout(this.timer);
+    if (this.readOnly) return; // trully.json era blocat la pornire: nu-l înlocuim cu datele goale
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     // scris complet pe disc (fsync) înainte de înlocuire; versiunea de dinainte rămâne ca .bak
     const tmp = this.file + '.tmp';

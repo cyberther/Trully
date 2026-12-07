@@ -66,3 +66,95 @@ test('orice salvare anunță schimbarea (invalidează vederea bibliotecii)', () 
   s.clearPosition('/filme/a.mkv');
   assert.strictEqual(n, 2);
 });
+
+// ---------- trully.json blocat de alt program (antivirus, backup) la pornire ----------
+
+// readFileSync aruncă EBUSY pentru numele date, de `times` ori (Infinity = mereu)
+function lockFiles(names, times = Infinity) {
+  const original = fs.readFileSync;
+  let left = times;
+  fs.readFileSync = function (f, ...rest) {
+    if (names.includes(path.basename(String(f))) && left > 0) {
+      left--;
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    }
+    return original.call(this, f, ...rest);
+  };
+  return () => { fs.readFileSync = original; };
+}
+const quick = { readRetries: 3, retryDelay: 10 };
+
+test('trully.json blocat, fără copie: nu e suprascris cu setările implicite', () => {
+  const dir = tmpDir();
+  const file = path.join(dir, 'trully.json');
+  fs.writeFileSync(file, JSON.stringify({ settings: { maxHeight: 2160 }, positions: {}, library: ['C:\\Filme'] }));
+  const unlock = lockFiles(['trully.json', 'trully.json.bak']);
+  let s;
+  try { s = new Store(dir, quick); } finally { unlock(); }
+  assert.strictEqual(s.readOnly, true);
+  s.setSettings({ maxHeight: 720 });
+  s.flush();
+  s.flush();
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).library, ['C:\\Filme'], 'fișierul bun e neatins');
+  assert.ok(!fs.existsSync(file + '.bak'), 'nici copia nu e înlocuită');
+});
+
+test('trully.json blocat doar o clipă: e citit după câteva încercări', () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'trully.json'), JSON.stringify({ settings: { maxHeight: 2160 }, positions: {} }));
+  const unlock = lockFiles(['trully.json'], 2);
+  let s;
+  try { s = new Store(dir, quick); } finally { unlock(); }
+  assert.strictEqual(s.settings.maxHeight, 2160);
+  assert.ok(!s.readOnly);
+});
+
+test('trully.json blocat, dar copia se poate citi: pornește din copie și salvează normal', () => {
+  const dir = tmpDir();
+  const s = new Store(dir);
+  s.setSettings({ maxHeight: 2160 });
+  s.flush();
+  s.flush();
+  const unlock = lockFiles(['trully.json']);
+  let again;
+  try { again = new Store(dir, quick); } finally { unlock(); }
+  assert.strictEqual(again.settings.maxHeight, 2160);
+  assert.ok(!again.readOnly);
+});
+
+// ---------- Aceeași cale cu alte majuscule (NAS) ----------
+
+const win = { skip: process.platform !== 'win32' };
+
+test('film văzut până la capăt pe cealaltă scriere a căii: nu mai rămâne „început”', win, () => {
+  const s = new Store(tmpDir());
+  s.setPosition('\\\\NAS\\Filme\\Dune.mkv', 2400, 9000);
+  s.setPosition('\\\\nas\\filme\\Dune.mkv', 8990, 9000);
+  assert.strictEqual(s.getPosition('\\\\NAS\\Filme\\Dune.mkv'), null);
+  assert.ok(s.data.watched['\\\\NAS\\Filme\\Dune.mkv'], 'văzut și pe scrierea din bibliotecă');
+  assert.ok(s.data.watched['\\\\nas\\filme\\Dune.mkv']);
+});
+
+test('„de la început” pe cealaltă scriere a căii șterge poziția', win, () => {
+  const s = new Store(tmpDir());
+  s.setPosition('\\\\NAS\\Filme\\Dune.mkv', 2400, 9000);
+  s.clearPosition('\\\\nas\\filme\\Dune.mkv');
+  assert.strictEqual(s.getPosition('\\\\NAS\\Filme\\Dune.mkv'), null);
+});
+
+test('poziția nouă pe cealaltă scriere înlocuiește poziția veche (o singură intrare)', win, () => {
+  const s = new Store(tmpDir());
+  s.setPosition('\\\\NAS\\Filme\\Dune.mkv', 2400, 9000);
+  s.setPosition('\\\\nas\\filme\\Dune.mkv', 5000, 9000);
+  assert.strictEqual(s.getPosition('\\\\NAS\\Filme\\Dune.mkv').pos, 5000);
+  assert.strictEqual(Object.keys(s.data.positions).length, 1);
+});
+
+test('intrările duble rămase de la versiunile vechi se unesc la următoarea salvare', win, () => {
+  const s = new Store(tmpDir());
+  s.data.positions['\\\\NAS\\Filme\\Dune.mkv'] = { pos: 2400, duration: 9000, at: 1 };
+  s.data.positions['\\\\nas\\filme\\dune.mkv'] = { pos: 3000, duration: 9000, at: 2 };
+  s.setPosition('\\\\Nas\\Filme\\Dune.mkv', 6000, 9000);
+  assert.strictEqual(Object.keys(s.data.positions).length, 1);
+  assert.strictEqual(s.getPosition('\\\\NAS\\Filme\\Dune.mkv').pos, 6000);
+});
