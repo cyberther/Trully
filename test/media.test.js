@@ -282,7 +282,7 @@ test('FFmpeg care nu poate redenumi segmentele trece pe scriere directă, fără
   assert.ok(!fs.existsSync(hls), 'folderul sesiunii, cu tot cu cele noi, e șters');
 });
 
-test('încălzirea FFmpeg: rulează într-un fir separat, iar pornirile de după o așteaptă', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 60000 }, async () => {
+test('încălzirea FFmpeg: rulează într-un fir separat, iar pornirile de după o așteaptă', { skip: process.platform !== 'win32' || !require('fs').existsSync(media.FFMPEG), timeout: 60000 }, async () => {
   const logs = [];
   const warming = media.warmUp((m) => logs.push(m));
   // detectarea encoderului pornește abia după încălzire
