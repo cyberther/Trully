@@ -14,27 +14,65 @@ const SHA256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
 const out = path.join(__dirname, '..', 'vendor', 'ffmpeg');
 const stamp = path.join(out, 'VERSION');
 
-// Mac: FFmpeg din ffmpeg-static / ffprobe-static (binarele pentru procesorul Mac-ului pe care rulează
-// npm install), copiate în vendor/ffmpeg, ca installerul să le aibă în resources/ffmpeg ca pe Windows.
-function fromStatic() {
-  fs.mkdirSync(out, { recursive: true });
-  const ffmpeg = require('ffmpeg-static');
-  const ffprobe = require('ffprobe-static').path;
-  for (const [src, name] of [[ffmpeg, 'ffmpeg'], [ffprobe, 'ffprobe']]) {
-    if (!src || !fs.existsSync(src)) throw new Error(name + ' lipsește din ' + name + '-static (rulează npm install)');
-    fs.copyFileSync(src, path.join(out, name));
-    fs.chmodSync(path.join(out, name), 0o755);
+// Mac (Apple Silicon): aceeași versiune ca pe Windows, din build-urile statice ale lui Martin Riedl
+// (ffmpeg.martin-riedl.de, release, semnate; cu VideoToolbox, libass, zimg, x264, dav1d), cu SHA-256 verificat.
+// ffmpeg-static de pe npm se oprește la FFmpeg 6.1.1. Pentru o versiune nouă: pe ffmpeg.martin-riedl.de, la
+// „Release” pentru macOS arm64, ia adresa versionată (…/download/macos/arm64/<număr>_<versiune>/) și sumele din
+// ffmpeg.zip.sha256 și ffprobe.zip.sha256.
+const MAC = {
+  version: '9.1',
+  base: 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/',
+  files: {
+    'ffmpeg.zip': '1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1',
+    'ffprobe.zip': '6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd',
+  },
+};
+const MAC_LICENSE = [
+  'FFmpeg ' + MAC.version + ' (static build for macOS arm64 by Martin Riedl, https://ffmpeg.martin-riedl.de)',
+  'Built with --enable-gpl --enable-version3: licensed under the GNU General Public License, version 3 or later.',
+  'Full license text: https://www.gnu.org/licenses/gpl-3.0.html',
+  'Source code: https://ffmpeg.org and https://gitlab.com/martinriedl/ffmpeg-build-script',
+  '',
+].join('\n');
+
+async function fromRiedl() {
+  if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8').trim() === 'riedl-' + MAC.version
+    && fs.existsSync(path.join(out, 'ffmpeg')) && fs.existsSync(path.join(out, 'ffprobe'))) {
+    console.log(`FFmpeg ${MAC.version} e deja în vendor/ffmpeg`);
+    return;
   }
-  const lic = path.join(path.dirname(require.resolve('ffmpeg-static/package.json')), 'ffmpeg.LICENSE');
-  if (fs.existsSync(lic)) fs.copyFileSync(lic, path.join(out, 'LICENSE.txt'));
-  const v = require('ffmpeg-static/package.json').version;
-  fs.writeFileSync(stamp, 'static-' + v + '\n');
-  const info = execFileSync(path.join(out, 'ffmpeg'), ['-hide_banner', '-version']).toString().split('\n')[0];
-  console.log(`FFmpeg pus în vendor/ffmpeg din ffmpeg-static ${v}: ${info}`);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-ffmpeg-'));
+  try {
+    fs.mkdirSync(out, { recursive: true });
+    for (const [file, sha] of Object.entries(MAC.files)) {
+      const url = MAC.base + file;
+      console.log('descarc', url);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`descărcarea a eșuat: HTTP ${res.status}`);
+      const zip = Buffer.from(await res.arrayBuffer());
+      const sum = crypto.createHash('sha256').update(zip).digest('hex');
+      if (sum !== sha) throw new Error(`${file}: suma SHA-256 nu se potrivește (${sum}); nu folosesc arhiva`);
+      const zipFile = path.join(work, file);
+      fs.writeFileSync(zipFile, zip);
+      const dir = path.join(work, path.basename(file, '.zip'));
+      fs.mkdirSync(dir);
+      // ditto păstrează semnătura și atributele executabilului
+      execFileSync('ditto', ['-x', '-k', zipFile, dir], { stdio: 'inherit' });
+      const name = path.basename(file, '.zip');
+      fs.copyFileSync(path.join(dir, name), path.join(out, name));
+      fs.chmodSync(path.join(out, name), 0o755);
+    }
+    fs.writeFileSync(path.join(out, 'LICENSE.txt'), MAC_LICENSE);
+    fs.writeFileSync(stamp, 'riedl-' + MAC.version + '\n');
+    const info = execFileSync(path.join(out, 'ffmpeg'), ['-hide_banner', '-version']).toString().split('\n')[0];
+    console.log(`FFmpeg ${MAC.version} pus în vendor/ffmpeg (SHA-256 verificat): ${info}`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 }
 
 (async () => {
-  if (process.platform !== 'win32') return fromStatic();
+  if (process.platform !== 'win32') return fromRiedl();
   if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8').trim() === VERSION
     && fs.existsSync(path.join(out, 'ffmpeg.exe')) && fs.existsSync(path.join(out, 'ffprobe.exe'))) {
     console.log(`FFmpeg ${VERSION} e deja în vendor/ffmpeg`);
