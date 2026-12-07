@@ -24,6 +24,7 @@ const { Store } = require('./store');
 const media = require('./media');
 const { OpenSubtitles, saveNextToVideo } = require('./opensubtitles');
 const { Library, parse: parseName, code: epCode, isNetwork, hostOf, reachable } = require('./library');
+const { seekTarget, phoneVolume } = require('./controls');
 const { MpvSession, mpvBinary, audioDevices, setMpvDir, installMpv } = require('./mpv-session');
 const { TrullyTvSession, request: tvRequest } = require('./trullytv-session');
 const { Tmdb } = require('./tmdb');
@@ -2256,8 +2257,7 @@ async function control(action, value) {
     case 'play': return s.play().catch((e) => { if (canRestart()) return restart(); throw e; });
     case 'pause': return s.pause();
     case 'seek': {
-      const to = Math.max(0, Math.min(value, (cur.info && cur.info.duration - 1) || value));
-      return s.seek(to);
+      return s.seek(seekTarget(value, cur.info && cur.info.duration));
     }
     case 'skip': {
       const to = Math.max(0, currentPosition() + value);
@@ -3614,8 +3614,7 @@ async function phoneCommand({ action, value } = {}) {
       setSleep(value === 'episode' ? 'episode' : +value || null);
     } else if (action === 'volumeStep' && !isRemotePaired(cur.deviceId || store.settings.lastDevice)) {
       // fără telecomanda TV asociată: volumul Cast, în pași de 5%
-      const level = Math.max(0, Math.min(1, ((cur.volume && cur.volume.level) || 0.5) + Math.sign(+value || 1) * 0.05));
-      await control('volume', level);
+      await control('volume', phoneVolume(cur.volume && cur.volume.level, value));
     } else if (['skip', 'seek'].includes(action)) {
       if (Number.isFinite(+value)) await control(action, +value);
     } else {
