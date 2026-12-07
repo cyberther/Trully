@@ -4175,7 +4175,7 @@ function pushTvPrompt() {
   const want = {
     intro: it ? { label: tr("Sari peste intro"), to: it.end } : null,
     next: next ? {
-      label: next.label, seconds: next.seconds, cancel: tr("Rămân aici"), play: tr("Redă acum"),
+      label: next.label, seconds: next.seconds, remaining: next.remaining, total: next.total, cancel: tr("Rămân aici"), play: tr("Redă acum"),
       heading: nextCode ? tr("Urmează · {}", nextCode) : tr("Urmează"),
       title: nextInfo ? nextInfo.subheading.replace(/^S\d+E\d+ · /, '') : '',
     } : null,
