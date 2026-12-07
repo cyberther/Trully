@@ -3440,7 +3440,9 @@ ipcMain.handle('vpn:status', () => activeVpn());
 
 // ---------- Despre ----------
 // installerele stau în repo-uri separate, doar cu release-uri; „latest” duce mereu la ultima versiune
-const RELEASES = { app: 'https://github.com/cyberther/Trully-Releases/releases/latest', tv: 'https://github.com/cyberther/Trully-TV-Releases/releases/latest' };
+// app: Release-urile repo-ului principal (public; trully-releases e privat și dădea 404 fără cont).
+// „Latest” e mereu ultima versiune Trully: Release-ul pentru mpv e pre-release și nu devine „Latest”.
+const RELEASES = { app: 'https://github.com/cyberther/Trully/releases/latest', tv: 'https://github.com/cyberther/Trully-TV-Releases/releases/latest' };
 function vendorVersion(name) {
   for (const dir of [process.resourcesPath && path.join(process.resourcesPath, name), path.join(__dirname, '..', 'vendor', name)]) {
     try { if (dir) return fs.readFileSync(path.join(dir, 'VERSION'), 'utf8').trim(); } catch (_) {}
