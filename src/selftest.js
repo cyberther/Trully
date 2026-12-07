@@ -76,14 +76,22 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
   if (cfg.scenario === 'local') {
     (async () => {
       await sleep(1500);
+      if (cfg.settings) await invoke('settings:set', cfg.settings);
       addToQueue(cfg.files);
       const dev = getDevice('local');
       out('dispozitiv:', JSON.stringify({ native: dev.native }));
       const t = Date.now();
       await play({ index: 0, deviceId: 'local', startAt: cfg.start || 0 });
       let st = await waitPlaying(30000);
+      { const se = getCur().session; if (se && se.get) out('libmpv: aid', se.get('aid'), '| limba', se.get('current-tracks/audio/lang'), '| sid', se.get('sid'), '| audioIndex Trully', getCur().audioIndex); }
       out(`pornit în ${((Date.now() - t) / 1000).toFixed(1)} s | mod ${getCur().mode} (${getCur().audioLabel || '-'}) | ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s`);
       await sleep(cfg.watch || 4000);
+      if (cfg.audio != null) {
+        await invoke('track:audio', cfg.audio);
+        await sleep(2500);
+        const se = getCur().session;
+        out('după schimbarea pistei audio în', cfg.audio, '→ libmpv: aid', se.get('aid'), '| limba', se.get('current-tracks/audio/lang'), '| audioIndex Trully', getCur().audioIndex);
+      }
       if (cfg.shot) {
         const { BrowserWindow } = require('electron');
         const img = await BrowserWindow.getAllWindows()[0].webContents.capturePage();

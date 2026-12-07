@@ -288,6 +288,10 @@ class LibmpvSession extends EventEmitter {
       throw e;
     }
     await loaded;
+    // Pista audio (și subtitrarea imagine) se pun și după încărcare: la al doilea film pe același player, mpv
+    // păstra pista de dinainte și ignora „aid” din loadfile (filmul mutat de pe televizor revenea în altă limbă).
+    await this.set('aid', n.aid ? n.aid : 'auto').catch((e) => this.log('libmpv: pista audio: ' + e.message));
+    if (n.sid) await this.set('sid', n.sid).catch(() => {});
     this.props['idle-active'] = false;
     this.props['time-pos'] = Math.max(0, opts.currentTime || 0);
     this.props.duration = Number(this.get('duration', 'double')) || this.props.duration;
