@@ -209,3 +209,44 @@ test('conversia HDR → SDR (tone mapping pe procesor) nu trece de 1080p; imagin
   assert.strictEqual(media.convertHeight({ hdr: false }, 2160), 2160);
   assert.strictEqual(media.convertHeight(null, 2160), 2160);
 });
+
+// ---------- Codarea subtitrărilor vechi (fără UTF-8) ----------
+
+// Windows-1252 are aceleași litere ca latin1 pentru textele de mai jos
+const cp1252 = (s) => Buffer.from(s, 'latin1');
+// Windows-1250: literele românești și maghiare de aici, restul ASCII
+const CP1250 = { ă: 0xe3, î: 0xee, â: 0xe2, ş: 0xba, ţ: 0xfe, Ş: 0xaa, Ţ: 0xde, ő: 0xf5, ű: 0xfb, é: 0xe9, ü: 0xfc, ö: 0xf6, á: 0xe1 };
+const cp1250 = (s) => Buffer.from([...s].map((c) => CP1250[c] ?? c.charCodeAt(0)));
+
+test('subtitrările în Windows-1252 (franceză, spaniolă, italiană) nu se strică', () => {
+  assert.strictEqual(media.decodeText(cp1252('Très bien, à demain. Où êtes-vous ?')), 'Très bien, à demain. Où êtes-vous ?');
+  assert.strictEqual(media.decodeText(cp1252('Il était très fatigué, le père.')), 'Il était très fatigué, le père.');
+  assert.strictEqual(media.decodeText(cp1252('¿Dónde está? ¡España, señor!')), '¿Dónde está? ¡España, señor!');
+  assert.strictEqual(media.decodeText(cp1252('Perché è così? Città, però.')), 'Perché è così? Città, però.');
+});
+
+test('subtitrările în Windows-1250 rămân corecte (română, maghiară), cu ș și ț cu virgulă', () => {
+  assert.strictEqual(media.decodeText(cp1250('Aşa că ţara e în pace, şi Ştefan la fel.')), 'Așa că țara e în pace, și Ștefan la fel.');
+  assert.strictEqual(media.decodeText(cp1250('E o casă în pădure.')), 'E o casă în pădure.');
+  assert.strictEqual(media.decodeText(cp1250('Egész ő és ű külön.')), 'Egész ő és ű külön.');
+});
+
+test('UTF-8 (cu sau fără BOM) trece neschimbat', () => {
+  assert.strictEqual(media.decodeText(Buffer.from('Știu că e în regulă — très bien', 'utf8')), 'Știu că e în regulă — très bien');
+  assert.strictEqual(media.decodeText(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('Ăla', 'utf8')])), 'Ăla');
+});
+
+// ---------- Subtitrările de lângă film ----------
+
+test('subtitrarea altui film cu nume mai lung nu e luată drept a filmului', async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-subs-'));
+  for (const f of ['Shrek.mkv', 'Shrek 2.mkv', 'Shrek 2.srt', 'Shrek.ro.srt', 'Shrek_en.srt', 'Shrek.srt',
+    'Alien.mkv', 'Aliens.srt', 'Alien.en.srt', 'Alien-forced.srt']) fs.writeFileSync(path.join(dir, f), '');
+  const names = async (film) => (await media.findExternalSubs(path.join(dir, film))).map((e) => e.name).sort();
+  assert.deepStrictEqual(await names('Shrek.mkv'), ['Shrek.ro.srt', 'Shrek.srt', 'Shrek_en.srt']);
+  assert.deepStrictEqual(await names('Shrek 2.mkv'), ['Shrek 2.srt']);
+  assert.deepStrictEqual(await names('Alien.mkv'), ['Alien-forced.srt', 'Alien.en.srt']);
+});

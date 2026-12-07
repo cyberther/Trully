@@ -223,13 +223,21 @@ async function pruneCache(dir, maxAgeDays = 90) {
   }
 }
 
+// Subtitrările de lângă film: Film.srt, Film.ro.srt, Film_en.srt, Film-forced.srt. Nu și ale altui film care doar
+// începe la fel („Shrek 2.srt” e a lui „Shrek 2.mkv”, nu a lui „Shrek.mkv”; „Aliens.srt” nu e a lui „Alien.mkv”):
+// după numele filmului vine un separator sau nimic, iar dintre filmele din folder câștigă cel cu numele cel mai lung.
 async function findExternalSubs(file) {
   const dir = path.dirname(file);
   const base = path.basename(file, path.extname(file)).toLowerCase();
   let entries = [];
   try { entries = await fsp.readdir(dir); } catch (_) { return []; }
+  const stem = (e) => path.basename(e, path.extname(e)).toLowerCase();
+  const films = entries.filter((e) => VIDEO_EXT.includes(path.extname(e).toLowerCase())).map(stem);
+  if (!films.includes(base)) films.push(base);
+  const belongs = (sub, film) => sub.startsWith(film) && (sub.length === film.length || /[._\-\s]/.test(sub[film.length]));
+  const owner = (sub) => films.filter((f) => belongs(sub, f)).sort((x, y) => y.length - x.length)[0];
   return entries
-    .filter((e) => SUB_EXT.includes(path.extname(e).toLowerCase()) && e.toLowerCase().startsWith(base))
+    .filter((e) => SUB_EXT.includes(path.extname(e).toLowerCase()) && owner(stem(e)) === base)
     .map((e) => {
       // ex: Film.ro.srt -> „ro”
       const rest = e.slice(base.length, -path.extname(e).length).replace(/^[._\-\s]+/, '');
@@ -890,9 +898,17 @@ function decodeRaw(buf) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (_) {}
   const cp1250 = new TextDecoder('windows-1250').decode(buf);
   const cp1252 = new TextDecoder('windows-1252').decode(buf);
-  // Alege codarea care produce mai multe diacritice românești/central-europene.
-  const score = (s) => (s.match(/[ăâîșşțţĂÂÎȘŞȚŢčćđšžłńśźżőű]/g) || []).length;
-  return score(cp1250) >= score(cp1252) ? cp1250 : cp1252;
+  // Același octet e altă literă în cele două codări (0xE8: „č” sau „è”, 0xBA: „ş” sau „º”). Fiecare codare
+  // primește un punct pentru literele obișnuite în limbile ei și pierde două pentru semnele care apar aproape
+  // numai când codarea e greșită („ŕ” din „à” francez, „º” din „ş” românesc). O subtitrare are mii de rânduri,
+  // așa că numărătoarea pe tot textul decide sigur. Înainte, literele vest-europene nu contau deloc, iar
+  // „Très bien, à demain” ieșea „Trčs bien, ŕ demain”.
+  const score = (s, good, rare) => (s.match(good) || []).length - 2 * (s.match(rare) || []).length;
+  const a = score(cp1250, /[ăĂşŞţŢčČćĆđĐłŁńŃśŚźŹżŻőŐűŰřŘěĚůŮňŇęĘąĄ]/g, /[ŕŔĺĹľĽťŤďĎˇ˘˛˝˙\u0080-\u009f]/g);
+  const b = score(cp1252, /[àÀèÈìÌòÒùÙãÃñÑêÊëËïÏœŒ¿¡]/g, /[ºªþÞðÐ¤¦¨¯¸¹²³¼½¾\u0080-\u009f]/g);
+  if (a !== b) return a > b ? cp1250 : cp1252;
+  // la egalitate (un text scurt): literele românești hotărăsc
+  return /[ăĂşŞţŢ]/.test(cp1250) ? cp1250 : cp1252;
 }
 
 async function externalToVtt(srcPath, outPath) {
@@ -1056,7 +1072,7 @@ function stereoFilter(base) { return clarity ? `${clarity},${base}` : base; }
 module.exports = {
   setClarity, stereoFilter, convertHeight, tvAppVideoOk, pickSubtitle,
   FFMPEG, FFPROBE, VIDEO_EXT, SUB_EXT, SEGMENT,
-  probe, probeCached, pruneCache, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
+  probe, probeCached, pruneCache, findExternalSubs, canDirectPlay, contentTypeFor, detectEncoder, detectHwDecoder, limiter,
   HlsSession, CopyHlsSession, TsStream, vttToSrt, canCopyVideo, keyframeIndex, externalToVtt,
   setInput, isStreaming, AUDIO_SYSTEMS, surroundPlan, prepareSurround, deviceCaps, videoPassable, hdrToSdr, embeddedToVtt, cachedSubtitleVtt, shiftVtt, positionVtt, padVtt, decodeText, thumbnail,
 };
