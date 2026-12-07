@@ -69,8 +69,9 @@ function tvScene(out) {
     '-map', '[o]', '-frames:v', '1', '-q:v', '3', out]);
 }
 
-// Windows (installer, scurtătură, bara de activități) și fereastra Trully
+// Windows (installer, scurtătură, bara de activități) și fereastra Trully; din icon.png se face și icon.ico
 rounded(512, path.join(root, 'build', 'icon.png'));
+require('./make-ico');
 rounded(256, path.join(root, 'src', 'renderer', 'icon.png'));
 // Mac (Dock, Finder): pătratul rotunjit la 824 px pe o pânză transparentă de 1024, cu marginea cerută de macOS
 ff(['-f', 'lavfi', '-i', 'color=c=black@0:s=1024x1024:d=0.04,format=rgba', '-i', YORKIE, '-filter_complex',
