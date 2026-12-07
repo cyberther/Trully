@@ -127,8 +127,12 @@ module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMai
     st = await waitPlaying(120000);
     out(`după derulare la ${cfg.seek || 300}s: ${st && st.playerState} la ${st && st.currentTime.toFixed(1)}s (în ${((Date.now() - ts) / 1000).toFixed(1)} s)`);
     await sleep(cfg.watch || 10000);
-    const list = await invoke('torrent:list');
-    out('descărcare:', list.map((x) => `${x.name} ${(x.progress * 100).toFixed(1)}% ${(x.down / 1e6).toFixed(1)} MB/s ${x.peers} surse`).join('; '));
+    // torrent:list a dispărut în 0.10.0; progresul fiecărui fișier și viteza vin din torrent:saved
+    const now = (await invoke('torrent:saved')).find((x) => x.infoHash === infoHash);
+    const f = now && now.items.find((x) => x.index === file.index);
+    const a = now && now.active;
+    out('descărcare:', `${file.name} ${((f ? f.downloaded : 0) * 100).toFixed(1)}%`,
+      a ? `${(a.down / 1e6).toFixed(1)} MB/s ${a.peers} surse` : 'oprit');
   }
 
   (async () => {
