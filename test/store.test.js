@@ -181,3 +181,31 @@ test('intrările duble rămase de la versiunile vechi se unesc la următoarea sa
   assert.strictEqual(Object.keys(s.data.positions).length, 1);
   assert.strictEqual(s.getPosition('\\\\NAS\\Filme\\Dune.mkv').pos, 6000);
 });
+
+test('salvarea din fundal scrie datele, iar una imediată făcută între timp nu e înlocuită de ea', async () => {
+  const dir = tmpDir();
+  const s = new Store(dir);
+  s.data.positions['/filme/a.mkv'] = 1;
+  await s.flushAsync();
+  assert.strictEqual(new Store(dir).data.positions['/filme/a.mkv'], 1);
+  // salvarea din fundal pornește cu 2; înainte să termine, ieșirea salvează pe loc 3
+  s.data.positions['/filme/a.mkv'] = 2;
+  const pending = s.flushAsync();
+  s.data.positions['/filme/a.mkv'] = 3;
+  s.flush();
+  await pending;
+  assert.strictEqual(new Store(dir).data.positions['/filme/a.mkv'], 3);
+  assert.ok(!fs.existsSync(path.join(dir, 'trully.json.async.tmp')));
+});
+
+test('schimbările făcute cât se scrie în fundal se salvează imediat după', async () => {
+  const dir = tmpDir();
+  const s = new Store(dir);
+  s.data.positions['/filme/a.mkv'] = 1;
+  const first = s.flushAsync();
+  s.data.positions['/filme/a.mkv'] = 2;
+  s.flushAsync();
+  await first;
+  for (let i = 0; i < 50 && (s.writing || s.writeAgain); i++) await (s.writing || new Promise((r) => setTimeout(r, 10)));
+  assert.strictEqual(new Store(dir).data.positions['/filme/a.mkv'], 2);
+});

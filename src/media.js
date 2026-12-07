@@ -406,6 +406,10 @@ function contentTypeFor(file) {
 // segmentul cerut. Cadrele cheie sunt forțate la fiecare 6 s, deci segmentele din rulări
 // diferite se potrivesc între ele și derularea oriunde în film funcționează.
 
+// Erorile de scriere în folderul temporar (nu de conversie). Pe Windows, antivirusul (Windows Defender) ține
+// deschis câteva clipe fiecare fișier nou, iar redenumirea seg_N.ts.tmp → seg_N.ts eșuează („Operation not permitted”).
+const WRITE_ERROR = /failed to rename|Failed to open (file|segment)|Operation not permitted|Permission denied/i;
+
 class HlsSession {
   // audioDelay (secunde): sunetul mai târziu (+) sau mai devreme (−) față de imagine
   constructor({ info, audioIndex, burnSubtitle, maxHeight, encoder, dir, log, audioDelay = 0, hwdec }) {
@@ -416,7 +420,10 @@ class HlsSession {
     this.maxHeight = maxHeight || 1080;
     this.encoder = encoder;
     this.hwdec = hwFor(hwdec, info.video); // decodarea pe placa video, dacă testul de la pornire a mers
+    this.root = dir; // folderul sesiunii; dir e cel în care scrie FFmpeg-ul de acum
     this.dir = dir;
+    this.direct = false; // segmentele scrise direct, fără .tmp și redenumire (vezi WRITE_ERROR)
+    this.attempt = 0;
     this.log = log || (() => {});
     this.count = Math.max(1, Math.ceil(info.duration / SEGMENT));
     this.proc = null;
@@ -435,12 +442,16 @@ class HlsSession {
   }
 
   segPath(n) { return path.join(this.dir, 'seg_' + n + '.ts'); }
-  // Cu hls_flags=temp_file, FFmpeg redenumește segmentul abia când e complet.
-  ready(n) { return fs.existsSync(this.segPath(n)); }
+  // Cu hls_flags=temp_file, FFmpeg redenumește segmentul abia când e complet. Scrise direct: un segment e
+  // complet când FFmpeg a trecut la următorul sau a terminat filmul.
+  ready(n) {
+    if (!this.direct) return fs.existsSync(this.segPath(n));
+    return fs.existsSync(this.segPath(n + 1)) || (this.done && fs.existsSync(this.segPath(n)));
+  }
 
   highestReady() {
     let n = Math.max(this.startSeg, this.prunedBelow || 0, 0);
-    while (n < this.count && fs.existsSync(this.segPath(n))) n++;
+    while (n < this.count && this.ready(n)) n++;
     return n - 1;
   }
 
@@ -469,6 +480,11 @@ class HlsSession {
 
   startAt(n) {
     this.kill();
+    // scrise direct: fiecare FFmpeg într-un folder nou, ca să nu rămână segmente vechi, neterminate, sub același nume
+    if (this.direct) {
+      this.dir = path.join(this.root, 'w' + (++this.attempt));
+      try { fs.mkdirSync(this.dir, { recursive: true }); } catch (_) {}
+    }
     this.startSeg = n;
     // un FFmpeg nou (derulare): segmentele vechi de după n nu mai contează pentru numărătoare
     this.prunedBelow = 0;
@@ -509,7 +525,7 @@ class HlsSession {
     args.push('-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
       '-output_ts_offset', String(start), '-muxdelay', '0',
       '-f', 'hls', '-hls_time', String(SEGMENT), '-hls_list_size', '0',
-      '-hls_flags', 'temp_file+independent_segments', '-hls_segment_type', 'mpegts',
+      '-hls_flags', this.direct ? 'independent_segments' : 'temp_file+independent_segments', '-hls_segment_type', 'mpegts',
       '-start_number', String(n), '-hls_segment_filename', path.join(this.dir, 'seg_%d.ts'),
       path.join(this.dir, 'ff.m3u8'));
 
@@ -524,6 +540,14 @@ class HlsSession {
       if (proc.killedByUs) return;
       this.failures++;
       this.log(tr("ffmpeg a eșuat: ") + err.trim());
+      // FFmpeg n-a putut scrie sau redenumi fișierele din folderul temporar: nu e vina plăcii video, nici a encoderului
+      if (WRITE_ERROR.test(err)) {
+        if (!this.direct) {
+          this.direct = true;
+          this.log('Windows nu a lăsat FFmpeg să redenumească segmentele (de obicei antivirusul le verifică chiar atunci); de acum le scrie direct, într-un folder nou');
+        }
+        return;
+      }
       // întâi renunțăm la decodarea pe placa video, apoi (la încă o eroare) la encoderul hardware
       if (this.hwdec) {
         this.log('trec pe decodarea pe procesor');
@@ -548,7 +572,7 @@ class HlsSession {
 
   async destroy() {
     this.kill();
-    await fsp.rm(this.dir, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(this.root, { recursive: true, force: true }).catch(() => {});
   }
 }
 

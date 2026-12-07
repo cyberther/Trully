@@ -153,13 +153,44 @@ class Store {
     if (this.onChange) try { this.onChange(); } catch (_) {}
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      try { this.flush(); } catch (e) { console.log('[trully] salvarea setărilor a eșuat: ' + e.message); }
+      this.flushAsync().catch((e) => console.log('[trully] salvarea setărilor a eșuat: ' + e.message));
     }, 500);
   }
 
+  // Salvarea obișnuită, în fundal: scrierea și confirmarea discului (fsync) nu mai opresc procesul principal.
+  // Pe un laptop vechi, cu discul ocupat de un torrent, fsync-ul ținea fereastra blocată 7 s („Not responding”).
+  // Una singură odată; ce s-a schimbat între timp se scrie imediat după. Redenumirile de la final rămân
+  // sincrone (sunt rapide): o salvare imediată (flush, la ieșire) făcută între timp câștigă, iar aceasta
+  // nu mai înlocuiește fișierul cu datele ei, mai vechi.
+  flushAsync() {
+    clearTimeout(this.timer);
+    if (this.readOnly) return Promise.resolve();
+    if (this.writing) { this.writeAgain = true; return this.writing; }
+    const gen = this.gen = (this.gen || 0) + 1;
+    const json = JSON.stringify(this.data);
+    const tmp = this.file + '.async.tmp';
+    this.writing = (async () => {
+      await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
+      const fh = await fs.promises.open(tmp, 'w');
+      try { await fh.writeFile(json); await fh.sync(); } finally { await fh.close(); }
+      if (gen !== this.gen) { await fs.promises.rm(tmp, { force: true }); return; }
+      try { fs.renameSync(this.file, this.file + '.bak'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      fs.renameSync(tmp, this.file);
+    })().finally(() => {
+      this.writing = null;
+      if (this.writeAgain) {
+        this.writeAgain = false;
+        this.flushAsync().catch((e) => console.log('[trully] salvarea setărilor a eșuat: ' + e.message));
+      }
+    });
+    return this.writing;
+  }
+
+  // Salvarea imediată (la ieșire, la schimbarea limbii): pe loc, cu datele de acum.
   flush() {
     clearTimeout(this.timer);
     if (this.readOnly) return; // trully.json era blocat la pornire: nu-l înlocuim cu datele goale
+    this.gen = (this.gen || 0) + 1; // o salvare din fundal în curs nu mai înlocuiește fișierul după aceasta
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     // scris complet pe disc (fsync) înainte de înlocuire; versiunea de dinainte rămâne ca .bak
     const tmp = this.file + '.tmp';

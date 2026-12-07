@@ -250,3 +250,33 @@ test('subtitrarea altui film cu nume mai lung nu e luată drept a filmului', asy
   assert.deepStrictEqual(await names('Shrek 2.mkv'), ['Shrek 2.srt']);
   assert.deepStrictEqual(await names('Alien.mkv'), ['Alien-forced.srt', 'Alien.en.srt']);
 });
+
+test('FFmpeg care nu poate redenumi segmentele trece pe scriere directă, fără să renunțe la encoder', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 120000 }, async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-write-'));
+  const clip = path.join(dir, 'clip.mkv');
+  require('child_process').execFileSync(media.FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=14',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', clip]);
+  const info = await media.probe(clip);
+  const logs = [];
+  const hls = path.join(dir, 'hls');
+  const s = new media.HlsSession({ info, audioIndex: 0, maxHeight: 180, encoder: 'libx264', dir: hls, log: (m) => logs.push(m) });
+  // un folder cu numele fișierului temporar al segmentului 1: FFmpeg nu-l poate deschide („Failed to open file
+  // seg_1.ts.tmp”), ca pe laptopul cu Windows Defender
+  fs.mkdirSync(path.join(hls, 'seg_1.ts.tmp'), { recursive: true });
+  fs.writeFileSync(path.join(hls, 'seg_1.ts.tmp', 'blocat'), '');
+  try {
+    // primul segment iese întreg; FFmpeg cade la al doilea
+    assert.ok(fs.statSync(await s.getSegment(0)).size > 0);
+    const next = await s.getSegment(1);
+    assert.ok(fs.statSync(next).isFile() && fs.statSync(next).size > 0);
+    assert.ok(s.direct, 'a trecut pe scriere directă');
+    assert.notStrictEqual(path.dirname(next), hls, 'într-un folder nou');
+    assert.strictEqual(s.encoder, 'libx264');
+    assert.ok(!logs.some((l) => /decodarea pe procesor|encoderul software/.test(l)), logs.join('\n'));
+    assert.ok(!fs.readdirSync(path.dirname(next)).some((f) => f.endsWith('.tmp')), 'fără fișiere .tmp');
+  } finally { await s.destroy(); }
+  assert.ok(!fs.existsSync(hls), 'folderul sesiunii, cu tot cu cele noi, e șters');
+});

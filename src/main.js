@@ -9,6 +9,32 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { addAbortListener } = require('node:events');
+
+// Pornirea unui program (FFmpeg, ffprobe, reg, whoami…) e sincronă pe Windows: procesul principal așteaptă până
+// pornește. Pe un laptop vechi, cu Windows Defender verificând fiecare pornire a lui ffmpeg.exe, asta poate
+// dura secunde. Notăm în jurnal orice pornire de peste 0,3 s, cu numele programului. Înlocuirea se face aici,
+// înainte ca modulele de mai jos (media.js, ocr.js…) să-și ia spawn / execFile.
+{
+  const cp = require('child_process');
+  // exec trece prin execFile, deci e notat și el
+  for (const name of ['spawn', 'execFile']) {
+    const original = cp[name];
+    const timed = function (cmd, ...rest) {
+      const t0 = Date.now();
+      try { return original.call(this, cmd, ...rest); }
+      finally {
+        const ms = Date.now() - t0;
+        if (ms >= 300) {
+          try { log(`pornirea programului ${path.basename(String(cmd))} a ținut procesul principal ${(ms / 1000).toFixed(1)} s`); } catch (_) {}
+        }
+      }
+    };
+    // util.promisify(execFile) întoarce { stdout, stderr } doar prin varianta lui proprie
+    const custom = original[require('util').promisify.custom];
+    if (custom) timed[require('util').promisify.custom] = custom;
+    cp[name] = timed;
+  }
+}
 const { tr, setLanguage } = require('./renderer/i18n');
 
 const { Discovery, localAddressFor: subnetAddressFor } = require('./discovery');
@@ -249,6 +275,7 @@ function applyOpenAtLogin() {
 }
 
 function createWindow() {
+  busy('fereastra: crearea ei');
   win = new BrowserWindow({
     show: !hiddenStart,
     width: 1280, height: 820, minWidth: 940, minHeight: 620,
@@ -317,6 +344,7 @@ function createWindow() {
     log(`fereastra gata după ${process.uptime().toFixed(1)} s de la pornire`);
     preloadTorrentEngine();
   });
+  busy('fereastra: încărcarea interfeței');
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Doar pentru dezvoltare: TRULLY_SNAPSHOT=cale.png salvează o captură a ferestrei și închide aplicația.
   // TRULLY_SNAPSHOTS=[{file, js, wait}] face mai multe capturi la rând.
@@ -604,6 +632,7 @@ app.whenReady().then(async () => {
   }
   busy('căutarea televizoarelor');
   discovery.start();
+  busy('detectarea encoderului video');
   media.detectEncoder().then((e) => {
     detectedEncoder = e;
     log(tr("encoder video: ") + e);
@@ -611,8 +640,11 @@ app.whenReady().then(async () => {
   });
   busy('fereastra');
   createWindow();
+  busy('iconița de lângă ceas');
   createTray();
+  busy('pornirea odată cu Windows');
   applyOpenAtLogin();
+  busy('pornire: restul');
   setTimeout(() => enrichLibrary(), 4000);
   // cache-ul ffprobe: rezultatele nefolosite de 90 de zile (fișiere mutate sau șterse), după pornire
   setTimeout(() => media.pruneCache(probeCacheDir()).catch(() => {}), 60000);
@@ -634,6 +666,7 @@ app.whenReady().then(async () => {
   const handed = ['Trully', ...startArgs.takeHandoff(handoffFile())];
   pendingFiles.push(...startArgs.fileArgs(handed, true));
   pendingTorrents.push(...startArgs.torrentArgs(handed, true));
+  busy('linkurile magnet');
   applyMagnetHandler();
 });
 
