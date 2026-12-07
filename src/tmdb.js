@@ -27,11 +27,25 @@ class Tmdb {
 
   get enabled() { return !!(this.getKey() || '').trim(); }
 
+  // Scriem întâi un fișier temporar, apoi îl redenumim: o oprire în timpul scrierii nu strică tmdb.json
+  // (cu alegerile făcute la „Nu e filmul ăsta”).
   save() {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
-      fsp.writeFile(this.file, JSON.stringify(this.cache)).catch((e) => this.log('tmdb: ' + e.message));
+      this.saveTimer = null;
+      const tmp = this.file + '.tmp';
+      fsp.writeFile(tmp, JSON.stringify(this.cache)).then(() => fsp.rename(tmp, this.file))
+        .catch((e) => this.log('tmdb: ' + e.message));
     }, 1000);
+  }
+
+  // la ieșire: ce aștepta salvarea ajunge pe disc acum
+  flush() {
+    if (!this.saveTimer) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    const tmp = this.file + '.tmp';
+    try { fs.writeFileSync(tmp, JSON.stringify(this.cache)); fs.renameSync(tmp, this.file); } catch (e) { this.log('tmdb: ' + e.message); }
   }
 
   lang() { return { en: 'en-US', fr: 'fr-FR', it: 'it-IT', es: 'es-ES', ja: 'ja-JP' }[this.getLanguage()] || 'ro-RO'; }
@@ -48,7 +62,7 @@ class Tmdb {
       const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
       if (res.status === 429 && attempt < 3) { await new Promise((r) => setTimeout(r, 1500 * (attempt + 1))); continue; }
       if (res.status === 401) throw Object.assign(new Error('cheie TMDB invalidă'), { code: 'BAD_KEY' });
-      if (!res.ok) throw new Error('TMDB ' + res.status);
+      if (!res.ok) throw Object.assign(new Error('TMDB ' + res.status), { status: res.status });
       return res.json();
     }
   }
@@ -182,9 +196,10 @@ class Tmdb {
   async season(showId, n) {
     const key = `${showId}|${n}|${this.lang()}`;
     if (this.fresh(this.cache.seasons[key])) return this.cache.seasons[key];
+    // doar „sezonul nu există” (404) se ține minte; fără internet sau cu serverul căzut, încercăm data viitoare
     let data;
     try { data = await this.get(`/tv/${showId}/season/${n}`, { language: this.lang() }); } catch (e) {
-      if (e.code === 'BAD_KEY') throw e;
+      if (e.status !== 404) throw e;
       data = null;
     }
     const out = data ? {

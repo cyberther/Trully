@@ -136,7 +136,9 @@ class OpenSubtitles {
       };
     }).filter((x) => x.fileId);
     // Potrivirile exacte (după hash) primele, apoi limba preferată, apoi descărcările.
-    items.sort((a, b) => (b.hashMatch - a.hashMatch) || (order.indexOf(a.language) - order.indexOf(b.language)) || (b.downloads - a.downloads));
+    // API-ul scrie regiunea cu litere mari (pt-BR), Setările cu mici; o limbă nealeasă vine la urmă.
+    const rank = (l) => { const i = order.indexOf(String(l).toLowerCase()); return i < 0 ? order.length : i; };
+    items.sort((a, b) => (b.hashMatch - a.hashMatch) || (rank(a.language) - rank(b.language)) || (b.downloads - a.downloads));
     return { items, query: q, hash, parsed };
   }
 

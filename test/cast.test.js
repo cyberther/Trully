@@ -23,7 +23,10 @@ function fakeTv() {
       else setImmediate(() => this.emit('error', new Error('connect ECONNREFUSED')));
     }
     launch(App, cb) { tv.appRunning = true; cb(null, (tv.player = new FakePlayer())); }
-    getSessions(cb) { cb(null, tv.appRunning ? [{ appId: DefaultMediaReceiver.APP_ID, transportId: 't1' }] : []); }
+    getSessions(cb) {
+      if (tv.hangSessions && tv.connects > 1) return; // conexiunea merge, dar televizorul nu răspunde
+      cb(null, tv.appRunning ? [{ appId: DefaultMediaReceiver.APP_ID, transportId: 't1' }] : []);
+    }
     join(app, App, cb) { cb(null, (tv.player = new FakePlayer())); }
     getVolume(cb) { cb(null, { level: 0.5 }); }
     stop(player, cb) { tv.appRunning = false; cb(null); }
@@ -91,6 +94,22 @@ test('rețeaua nu revine în timp: abia atunci televizorul e deconectat', async 
   assert.ok(s.closed);
   assert.strictEqual(closed, 1);
   assert.ok(tv.connects >= 2, 'a încercat să se reconecteze');
+});
+
+test('televizorul acceptă conexiunea dar nu răspunde: reconectarea nu se agață, comenzile nu așteaptă la nesfârșit', async () => {
+  const tv = fakeTv();
+  const s = new CastSession(device, { Client: tv.Client, reconnectFor: 2500, stepTimeout: 300 });
+  let closed = 0;
+  s.on('closed', () => closed++);
+  await s.connect();
+  tv.hangSessions = true;
+  tv.dropNetwork();
+  tv.online = true;
+  const t0 = Date.now();
+  await assert.rejects(s.play());
+  assert.ok(Date.now() - t0 < 6000, 'comanda renunță odată cu reconectarea');
+  assert.ok(s.closed);
+  assert.strictEqual(closed, 1);
 });
 
 test('aplicația închisă de utilizator (Back / Home): sesiunea se termină imediat, fără reconectare', async () => {

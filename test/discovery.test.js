@@ -62,6 +62,19 @@ test('lista deschisă de utilizator: ce nu răspunde de două ori la 2 s distan�
   assert.ok(Date.now() - t0 < 4000);
 });
 
+test('un Chromecast adăugat după IP și găsit apoi și prin mDNS apare o singură dată, cu numele lui', () => {
+  const { d } = setup();
+  const id = d.addManual('cast1');
+  const list = d.list();
+  assert.strictEqual(list.filter((x) => x.address === 'cast1').length, 1);
+  const tv = list.find((x) => x.address === 'cast1');
+  assert.strictEqual(tv.id, id, 'rămâne cel adăugat (alegerea și „uită” merg mai departe)');
+  assert.strictEqual(tv.name, 'Sufragerie');
+  // un grup Cast are aceeași adresă dar alt port: rămâne separat
+  d.interfaces.get('192.168.1.10').devices.set('grp', { id: 'grp', name: 'Toată casa', address: 'cast1', port: 32187, group: true });
+  assert.ok(d.list().some((x) => x.id === 'grp'));
+});
+
 test('aplicația Trully se adaugă după IP, iar boxele sunt marcate fără imagine', async () => {
   const http = require('node:http');
   const { Discovery } = require('../src/discovery');

@@ -239,8 +239,13 @@ class Discovery extends EventEmitter {
 
   list() {
     const devices = new Map(this.manual);
+    // Chromecast adăugat după IP și găsit apoi și prin mDNS: rămâne cel adăugat (alegerea și „uită” merg),
+    // cu numele din rețea. Un grup Cast are aceeași adresă, dar alt port: e alt dispozitiv.
+    const manualCast = new Map([...this.manual.values()].filter((d) => d.model === 'manual').map((d) => [`${d.address}:${d.port}`, d]));
     for (const source of this.interfaces.values()) {
       for (const [id, device] of source.devices) {
+        const m = !device.trullyTv && manualCast.get(`${device.address}:${device.port}`);
+        if (m) { devices.set(m.id, { ...m, name: device.name }); continue; }
         if (!devices.has(id)) devices.set(id, device);
       }
     }

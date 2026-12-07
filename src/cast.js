@@ -9,14 +9,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Cât încercăm să refacem legătura după o problemă de rețea (Wi-Fi căzut, router repornit), înainte
 // să declarăm televizorul deconectat. Filmul rulează mai departe pe televizor între timp.
 const RECONNECT_FOR = 60000;
+// Cât așteptăm fiecare răspuns în timpul reconectării: un televizor care acceptă conexiunea dar tace
+// nu trebuie să țină reconectarea (și comenzile care o așteaptă) la nesfârșit.
+const STEP_TIMEOUT = 8000;
+const within = (ms, promise) => {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(tr("Televizorul nu răspunde"))), ms); })])
+    .finally(() => clearTimeout(timer));
+};
 
 class CastSession extends EventEmitter {
   // options.Client: doar pentru teste (un Chromecast simulat)
-  constructor(device, { Client: ClientClass = Client, reconnectFor = RECONNECT_FOR } = {}) {
+  constructor(device, { Client: ClientClass = Client, reconnectFor = RECONNECT_FOR, stepTimeout = STEP_TIMEOUT } = {}) {
     super();
     this.device = device;
     this.Client = ClientClass;
     this.reconnectFor = reconnectFor;
+    this.stepTimeout = stepTimeout;
     this.client = null;
     this.player = null;
     this.closed = false;
@@ -69,8 +78,8 @@ class CastSession extends EventEmitter {
       if (this.closed) return;
       let client = null;
       try {
-        client = await this._open(8000);
-        const apps = await p((cb) => client.getSessions(cb));
+        client = await this._open(this.stepTimeout);
+        const apps = await within(this.stepTimeout, p((cb) => client.getSessions(cb)));
         const app = (apps || []).find((a) => a.appId === DefaultMediaReceiver.APP_ID);
         if (!app) {
           // televizorul răspunde, dar aplicația de redare nu mai e pornită: filmul s-a oprit
@@ -78,8 +87,8 @@ class CastSession extends EventEmitter {
           this._fail(new Error(tr("Aplicația de pe televizor s-a închis")));
           return;
         }
-        const player = await p((cb) => client.join(app, DefaultMediaReceiver, cb));
-        await p((cb) => player.getStatus(cb)); // reface sesiunea media: pauza, derularea merg din nou
+        const player = await within(this.stepTimeout, p((cb) => client.join(app, DefaultMediaReceiver, cb)));
+        await within(this.stepTimeout, p((cb) => player.getStatus(cb))); // reface sesiunea media: pauza, derularea merg din nou
         if (this.closed) { try { client.close(); } catch (_) {} return; }
         this.client = client;
         this._attach(player);

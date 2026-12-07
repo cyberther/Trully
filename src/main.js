@@ -623,6 +623,7 @@ function shutdown() {
 // Ce trebuie făcut la ieșire chiar dacă oprirea s-a agățat: ultima salvare și repornirea cerută.
 function finishQuit() {
   try { store && store.flush(); } catch (e) { console.log(e.message); }
+  try { tmdb && tmdb.flush(); } catch (e) { console.log(e.message); }
   if (relaunchFiles) {
     const args = app.isPackaged ? relaunchFiles : [app.getAppPath(), ...relaunchFiles];
     app.relaunch({ args });

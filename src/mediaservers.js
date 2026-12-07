@@ -91,7 +91,9 @@ function probeLength(url, headers = {}, timeout = 5000, hops = 0) {
     const u = new URL(url);
     const mod = u.protocol === 'https:' ? https : http;
     const req = mod.get(u, { headers: { ...headers, Range: 'bytes=0-0' }, timeout }, (res) => {
-      res.resume();
+      // ne trebuie doar antetul: un server care ignoră Range ar trimite tot filmul, pe care l-am citi degeaba
+      res.on('error', () => {});
+      res.destroy();
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         if (hops >= 4) return reject(Object.assign(new Error('prea multe redirecționări'), { code: 'HTTP' }));
         return probeLength(new URL(res.headers.location, u).href, headers, timeout, hops + 1).then(resolve, reject);
