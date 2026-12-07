@@ -87,6 +87,95 @@ test('standby după reconectare: starea veche „pornit” nu trimite POWER unui
   }
 });
 
+// Televizorul simulat care ține minte dacă e pornit și răspunde la POWER (câmpul 10, tasta 26) cu noua stare.
+// ignore: câte apăsări POWER ignoră (Sony ignoră uneori tasta: imediat după conectare sau cât se trezește).
+function powerTv({ on, ignore = 0, quietMs = 0 }) {
+  const tv = { on, presses: [], connectedAt: 0 };
+  tv.ready = fakeTv((s, got) => {
+    tv.connectedAt = Date.now();
+    handshake(s, tv.on);
+    const seen = new Set();
+    const timer = setInterval(() => {
+      got.forEach((m, i) => {
+        if (seen.has(i) || !m[10]) return;
+        seen.add(i);
+        const k = decode(m[10][0]);
+        if (k[1][0] !== 26) return;
+        tv.presses.push(Date.now() - tv.connectedAt);
+        if (tv.presses.length <= ignore || Date.now() - tv.connectedAt < quietMs) return; // ignorată
+        tv.on = !tv.on;
+        s.write(frame(encode([[40, [[1, tv.on]]]])));
+      });
+    }, 10);
+    s.on('close', () => clearInterval(timer));
+  });
+  return tv;
+}
+const opts = { settle: 150, confirmFor: 400 };
+
+test('aprinderea: televizorul ignoră prima apăsare POWER → Trully mai apasă o dată și vede că s-a aprins', async () => {
+  const tv = powerTv({ on: false, ignore: 1 });
+  const srv = await tv.ready;
+  try {
+    const r = new TvRemote('127.0.0.1', client, srv.address().port, opts);
+    const w = await r.wake();
+    assert.strictEqual(tv.on, true);
+    assert.strictEqual(tv.presses.length, 2);
+    assert.deepStrictEqual({ state: w.state, key: w.key, confirmed: w.confirmed }, { state: false, key: 'POWER', confirmed: true });
+    r.close();
+  } finally { srv.close(); }
+});
+
+test('aprinderea reușită din prima: o singură apăsare (a doua l-ar stinge la loc)', async () => {
+  const tv = powerTv({ on: false });
+  const srv = await tv.ready;
+  try {
+    const r = new TvRemote('127.0.0.1', client, srv.address().port, opts);
+    await r.wake();
+    await wait(600);
+    assert.strictEqual(tv.on, true);
+    assert.strictEqual(tv.presses.length, 1);
+    r.close();
+  } finally { srv.close(); }
+});
+
+test('stingerea: apasă până când televizorul spune standby, cel mult de 3 ori', async () => {
+  const tv = powerTv({ on: true, ignore: 1 });
+  const srv = await tv.ready;
+  try {
+    const r = new TvRemote('127.0.0.1', client, srv.address().port, opts);
+    await r.standby();
+    assert.strictEqual(tv.on, false);
+    assert.strictEqual(tv.presses.length, 2);
+    r.close();
+  } finally { srv.close(); }
+});
+
+test('un televizor care nu răspunde deloc la POWER primește cel mult 3 apăsări', async () => {
+  const tv = powerTv({ on: false, ignore: 99 });
+  const srv = await tv.ready;
+  try {
+    const r = new TvRemote('127.0.0.1', client, srv.address().port, opts);
+    const w = await r.wake();
+    assert.strictEqual(tv.presses.length, 3);
+    assert.strictEqual(w.confirmed, false);
+    r.close();
+  } finally { srv.close(); }
+});
+
+test('prima tastă pe o conexiune nouă pleacă abia după pauza de așezare (imediat, televizorul o ignoră)', async () => {
+  const tv = powerTv({ on: false, quietMs: 120 });
+  const srv = await tv.ready;
+  try {
+    const r = new TvRemote('127.0.0.1', client, srv.address().port, opts);
+    await r.wake();
+    assert.ok(tv.presses[0] >= 140, `prima apăsare la ${tv.presses[0]} ms de la conectare`);
+    assert.strictEqual(tv.on, true);
+    assert.strictEqual(tv.presses.length, 1);
+    r.close();
+  } finally { srv.close(); }
+});
+
 test('asocierea refuzată de televizor închide conexiunea', async () => {
   let serverClosed;
   const done = new Promise((res) => { serverClosed = res; });

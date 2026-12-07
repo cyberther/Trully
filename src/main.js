@@ -571,7 +571,9 @@ app.whenReady().then(async () => {
   // Jellyfin / Plex: lista de filme, acum și la 10 minute
   setTimeout(refreshRemote, 2500);
   setInterval(refreshRemote, 10 * 60 * 1000);
-  if (process.env.TRULLY_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app });
+  if (process.env.TRULLY_SELFTEST && !app.isPackaged) require('./selftest')({ addToQueue, getCur: () => cur, discovery, log, play, ipcMain, app,
+    getDevice, tvAppReady, tvRequest, remoteIdentity,
+    tvPower: async (d) => { const r = new (tvRemoteModule().TvRemote)(d.address, remoteIdentity()); try { return await r.powerState(); } finally { r.close(); } } });
   // fișiere deschise cu „Deschide cu Trully”
   const args = launchArgs(process.argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
   const torrentsIn = torrentArgs(process.argv);
@@ -3211,34 +3213,45 @@ async function tvAppReady(device) {
   }
   send('status', { state: 'LOADING', title: '', message: tr("Pornesc televizorul și aplicația Trully…") });
   log(tr("aplicația Trully de pe {} nu răspunde; pornesc televizorul și aplicația", device.name));
+  // fiecare pas al aprinderii, în jurnal (cu secundele de la început): ce spune televizorul, ce tastă primește
+  const t0 = Date.now();
+  const step = (msg) => log(`aprindere ${device.name} +${((Date.now() - t0) / 1000).toFixed(1)}s: ${msg}`);
   const known = tvAppDevices()[device.tvId] || {};
-  if (known.mac) wakeOnLan(known.mac, device.localAddress);
+  if (known.mac) { wakeOnLan(known.mac, device.localAddress); step('Wake-on-LAN trimis'); } else step('fără adresă MAC: fără Wake-on-LAN');
   const r = new (tvRemoteModule().TvRemote)(device.address, remoteIdentity());
   let remoteOk = false;
   let notPaired = false;
+  let lastError = '';
   try {
     const end = Date.now() + 25000;
     for (let i = 0; Date.now() < end; i++) {
-      if (await ping()) return;
+      if (await ping()) { step(`aplicația răspunde (${remoteOk ? 'după telecomandă' : 'fără telecomandă'})`); return; }
       if (!remoteOk) {
         try {
-          await r.wake();
+          const w = await r.wake();
+          step(`telecomanda: televizorul spunea ${w.state === false ? 'standby' : w.state === true ? 'pornit' : 'nimic (3 s)'}; ${w.key}` +
+            (w.presses != null ? ` apăsat de ${w.presses} ori, ${w.confirmed ? 'televizorul spune acum pornit' : 'fără confirmare'}` : ' trimis'));
           await new Promise((res) => setTimeout(res, 1500));
           await r.launch('trully://open');
+          step('trully://open trimis');
           remoteOk = true;
         } catch (e) {
           if (e.code === 'NOT_PAIRED' && !/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH/.test(e.message)) notPaired = true;
-          if (known.mac && i % 4 === 3) wakeOnLan(known.mac, device.localAddress);
+          const msg = `${e.message}${e.code ? ' [' + e.code + ']' : ''}`;
+          if (msg !== lastError) { step('telecomanda nu merge: ' + msg); lastError = msg; }
+          if (known.mac && i % 4 === 3) { wakeOnLan(known.mac, device.localAddress); step('Wake-on-LAN trimis din nou'); }
         }
       } else if (i % 8 === 7) {
         r.launch('trully://open').catch(() => {}); // încă o dată, dacă televizorul abia s-a aprins
+        step('trully://open trimis din nou');
       }
       await new Promise((res) => setTimeout(res, 1000));
     }
   } finally {
     r.close();
   }
-  if (await ping()) return;
+  if (await ping()) { step('aplicația răspunde (la final)'); return; }
+  step('aplicația n-a răspuns în 25 s');
   throw new Error(notPaired
     ? tr("Ca Trully să poată aprinde televizorul și deschide aplicația, asociază telecomanda: Setări → Sunet → Asociază televizorul. Până atunci, deschide aplicația Trully de pe televizor.")
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
@@ -3939,7 +3952,11 @@ async function tvStandby(deviceId) {
   }
   // televizorul închide aplicația abia după oprire; o mică pauză ca tasta să ajungă după
   await new Promise((r) => setTimeout(r, 1500));
-  try { await remoteFor(deviceId).standby(); log(tr("televizorul {} e în standby", d.name)); }
+  try {
+    const r = await remoteFor(deviceId).standby();
+    if (r && r.confirmed === false) log(`stingerea ${d.name}: POWER apăsat de ${r.presses} ori, televizorul n-a confirmat standby`);
+    else log(tr("televizorul {} e în standby", d.name));
+  }
   catch (e) {
     log(tr("nu am putut stinge televizorul: ") + e.message);
     if (e.code === 'NOT_PAIRED') {

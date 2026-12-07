@@ -187,11 +187,17 @@ async function startPairing(host, identity, port = PAIR_PORT) {
 
 // ---------- telecomanda ----------
 
+// Televizorul (Sony BRAVIA, verificat) ignoră uneori tastele: imediat după conectare sau cât abia se trezește
+// (după Wake-on-LAN). settle: pauza dintre conectare și prima tastă; confirmFor: cât așteptăm, după POWER,
+// să spună noua stare înainte să mai apăsăm o dată; tries: cel mult atâtea apăsări POWER.
+const TIMING = { settle: 1200, confirmFor: 3000, tries: 3 };
+
 class TvRemote extends EventEmitter {
-  constructor(host, identity, port = REMOTE_PORT) {
+  constructor(host, identity, port = REMOTE_PORT, timing = {}) {
     super();
     this.host = host;
     this.port = port;
+    this.timing = { ...TIMING, ...timing };
     this.identity = identity;
     this.socket = null;
     this.volume = null; // { level, max, muted }
@@ -219,6 +225,7 @@ class TvRemote extends EventEmitter {
         socket.once('error', (e) => { clearTimeout(timer); reject(Object.assign(e, { code: remoteErrorCode(e) })); });
         socket.once('close', () => { clearTimeout(timer); reject(Object.assign(new Error('închis'), { code: 'NOT_PAIRED' })); });
       });
+      this.readyAt = Date.now();
       socket.on('close', () => { this.socket = null; this.ready = null; this.emit('closed'); });
       socket.on('error', () => {});
     })();
@@ -254,8 +261,15 @@ class TvRemote extends EventEmitter {
     }
   }
 
-  async key(code, times = 1) {
+  // pe o conexiune abia deschisă, televizorul ignoră comenzile: le trimitem după pauza de așezare
+  async _settled() {
     await this.connect();
+    const wait = (this.readyAt || 0) + this.timing.settle - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  }
+
+  async key(code, times = 1) {
+    await this._settled();
     for (let i = 0; i < times; i++) {
       this._send([[10, [[1, code], [2, 3]]]]); // apăsare scurtă
       if (times > 1) await new Promise((r) => setTimeout(r, 120));
@@ -276,19 +290,46 @@ class TvRemote extends EventEmitter {
     }
     return this.started;
   }
+  // POWER până când televizorul spune starea dorită (want: true = pornit). Apăsăm doar cât spune sigur
+  // starea opusă: cu starea necunoscută (de exemplu după o reconectare) POWER l-ar putea comuta înapoi.
+  async _powerTo(want) {
+    let presses = 0;
+    for (let i = 0; i < this.timing.tries; i++) {
+      if (await this.powerState() !== !want) break;
+      await this.key(KEY.POWER);
+      presses++;
+      const outcome = await new Promise((resolve) => {
+        if (this.started === want) { resolve('gata'); return; }
+        const done = (v) => { clearTimeout(timer); this.off('start', onStart); this.off('closed', onClosed); resolve(v); };
+        const onStart = (s) => { if (s === want) done('gata'); };
+        const onClosed = () => done('închis');
+        const timer = setTimeout(() => done('fără răspuns'), this.timing.confirmFor);
+        this.on('start', onStart);
+        this.on('closed', onClosed);
+      });
+      if (outcome === 'gata') return { presses, confirmed: true };
+      if (outcome === 'închis') break; // televizorul a închis legătura (se aprinde / se stinge): nu mai apăsăm orbește
+    }
+    return { presses, confirmed: this.started === want };
+  }
+
+  // întoarce ce a văzut și ce a făcut, pentru jurnal:
+  // { state: true | false | undefined, key: 'POWER' | 'WAKEUP', presses, confirmed }
   async wake() {
-    await this.powerState();
-    if (this.started === false) return this.key(KEY.POWER);
-    return this.key(KEY.WAKEUP);
+    const state = await this.powerState();
+    if (state === false) return { state, key: 'POWER', ...(await this._powerTo(true)) };
+    await this.key(KEY.WAKEUP);
+    return { state, key: 'WAKEUP' };
   }
   async standby() {
-    await this.powerState();
-    if (this.started !== false) return this.key(KEY.POWER);
+    const state = await this.powerState();
+    if (state === true) return { state, key: 'POWER', ...(await this._powerTo(false)) };
+    if (state !== false) return this.key(KEY.POWER);
   }
 
   // Deschide o aplicație după adresa ei (ex. trully://open), ca un link apăsat pe televizor.
   async launch(url) {
-    await this.connect();
+    await this._settled();
     this._send([[90, [[1, url]]]]); // RemoteAppLinkLaunchRequest
   }
 
@@ -297,7 +338,12 @@ class TvRemote extends EventEmitter {
   toggleMute() { return this.key(KEY.VOLUME_MUTE); }
 
   close() {
-    try { this.socket && this.socket.destroy(); } catch (_) {}
+    // end(): ce a rămas de trimis (ultima tastă) pleacă întâi; distrus oricum după o secundă
+    const s = this.socket;
+    if (s) {
+      try { s.end(); } catch (_) {}
+      setTimeout(() => { try { s.destroy(); } catch (_) {} }, 1000).unref?.();
+    }
     this.socket = null;
     this.ready = null;
   }

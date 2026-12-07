@@ -1,12 +1,64 @@
 // Doar pentru dezvoltare (TRULLY_SELFTEST=<json>, aplicație nepachetată): rulează un scenariu
 // pe un televizor real, prin aceleași funcții ca interfața, și scrie ce se întâmplă.
 // cfg: { device, files: [...], scenario: 'basic' | 'surround' | ..., watch, addByIp: [adrese] }
-module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMain, app }) {
+module.exports = function selftest({ addToQueue, getCur, discovery, play, ipcMain, app, getDevice, tvAppReady, tvRequest, tvPower, remoteIdentity }) {
   const cfg = JSON.parse(process.env.TRULLY_SELFTEST);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const invoke = (ch, arg) => ipcMain._invokeHandlers.get(ch)({ sender: null }, arg);
   const t0 = Date.now();
   const out = (...a) => console.log(`[test ${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
+
+  // Aprinderea televizorului (cfg.deviceId = 'trullytv:<id>'), fără film: exact ce face Play cu televizorul stins,
+  // apoi un minut în care urmărim ce spune televizorul (pornit / standby) și dacă aplicația e pe ecran.
+  if (cfg.scenario === 'wake') {
+    (async () => {
+      await sleep(3000); // descoperirea din rețea, ca la o pornire obișnuită
+      const d = getDevice(cfg.deviceId);
+      if (!d) throw new Error('televizorul nu e cunoscut: ' + cfg.deviceId);
+      out('înainte:', d.name, '| televizorul spune:', await tvPower(d).catch((e) => 'eroare ' + e.message));
+      const ts = Date.now();
+      try { await tvAppReady(d); out(`tvAppReady gata după ${((Date.now() - ts) / 1000).toFixed(1)} s`); }
+      catch (e) { out('tvAppReady EȘEC:', e.message); }
+      for (let i = 0; i < 12; i++) {
+        const info = await tvRequest(d, null, 'GET', '/info', null, 2500).catch(() => null);
+        const power = await tvPower(d).catch((e) => 'eroare ' + e.message);
+        out(`+${((Date.now() - ts) / 1000).toFixed(0)}s televizorul: ${power} | aplicația: ${info ? (info.foreground === false ? 'pornită, nu e pe ecran' : 'pe ecran') : 'nu răspunde'}`);
+        await sleep(5000);
+      }
+    })().catch((e) => out('EȘEC', e && e.stack || e)).finally(() => setTimeout(() => app.quit(), 1500));
+    return;
+  }
+
+  // Doar tasta de pornire, cu modulul de telecomandă cfg.module (de exemplu versiunea veche, pentru comparație):
+  // wake(), conexiunea ținută deschisă cfg.hold ms, apoi ce spune televizorul timp de 30 s.
+  if (cfg.scenario === 'remote') {
+    (async () => {
+      await sleep(3000);
+      const d = getDevice(cfg.deviceId);
+      const { TvRemote } = require(cfg.module);
+      const r = new TvRemote(d.address, remoteIdentity());
+      const msgs = [];
+      r.on('start', (s) => msgs.push('start=' + s));
+      // ordinea mesajelor de la televizor (câmpurile de nivel 1), cu ms de la conectare
+      const { decode } = require(cfg.module)._test;
+      const tc = Date.now();
+      const orig = r._onMessage.bind(r);
+      r._onMessage = (msg, onReady) => {
+        msgs.push(`${Object.keys(decode(msg)).join('+')}@${Date.now() - tc}`);
+        return orig(msg, () => { msgs.push(`gata@${Date.now() - tc}`); onReady(); });
+      };
+      const origSend = r._send.bind(r);
+      r._send = (fields) => { msgs.push(`trimis ${fields[0][0]}@${Date.now() - tc}`); return origSend(fields); };
+      if (cfg.delay) { await r.connect(); await sleep(cfg.delay); } // pauză între conectare și tastă
+      const w = cfg.action === 'standby' ? await r.standby() : await r.wake();
+      out('wake() a întors:', JSON.stringify(w), '| stare înainte:', r.started, '| socket:', r.socket ? (r.socket.destroyed ? 'distrus' : 'deschis') : 'null');
+      await sleep(cfg.hold || 0);
+      out('după', cfg.hold || 0, 'ms socket:', r.socket ? (r.socket.destroyed ? 'distrus' : 'deschis') : 'null', '| mesaje:', msgs.join(' '));
+      r.close();
+      for (let i = 0; i < 6; i++) { await sleep(5000); out('televizorul:', await tvPower(d).catch((e) => 'eroare ' + e.message)); }
+    })().catch((e) => out('EȘEC', e && e.stack || e)).finally(() => setTimeout(() => app.quit(), 1500));
+    return;
+  }
   const status = async () => { const s = getCur().session; return s ? s.status() : null; };
   const waitPlaying = async (ms) => {
     const end = Date.now() + ms;
