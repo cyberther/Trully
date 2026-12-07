@@ -317,10 +317,11 @@ function createWindow() {
 }
 
 // Linkurile magnet (din browser) și fișierele .torrent primite la pornire: le deschide fila Torrente.
-const launchArgs = (argv) => argv.slice(app.isPackaged ? 1 : 2);
-function torrentArgs(argv) {
-  return launchArgs(argv).filter((a) => /^magnet:\?/i.test(a) || (/\.torrent$/i.test(a) && fs.existsSync(a)));
-}
+const startArgs = require('./launch-args');
+const launchArgs = (argv) => startArgs.launchArgs(argv, app.isPackaged);
+const torrentArgs = (argv) => startArgs.torrentArgs(argv, app.isPackaged);
+// ce a venit cât Trully se închidea, deschis după repornire
+const handoffFile = () => path.join(app.getPath('userData'), 'deschide-dupa-repornire.json');
 let rendererReady = false;
 const pendingTorrents = [];
 const pendingFiles = [];
@@ -427,7 +428,8 @@ ipcMain.handle('magnet:choose', async () => {
 // Mac: linkurile magnet, fișierele .torrent și filmele deschise cu Trully vin prin evenimente, nu în argv.
 // Pot sosi înainte ca aplicația să fie gata, așa că trec prin același drum ca a doua pornire de pe Windows.
 function openFromMac(arg) {
-  if (closing) return;
+  // venit cât Trully se închide: îl reia repornirea (ca a doua pornire de pe Windows), nu se pierde
+  if (closing) { log('deschis cât Trully se închide: îl reiau după'); (relaunchFiles ??= []).push(arg); return; }
   const torrentsIn = /^magnet:\?/i.test(arg) || /\.torrent$/i.test(arg) ? [arg] : [];
   const files = torrentsIn.length ? [] : [arg];
   if (!app.isReady() || !rendererReady) { pendingFiles.push(...files); pendingTorrents.push(...torrentsIn); if (app.isReady()) showWindow(); return; }
@@ -444,11 +446,11 @@ app.on('second-instance', (_e, argv) => {
   log('a doua pornire: ' + argv.slice(1).map(shortArg).join(' '));
   const torrentsIn = torrentArgs(argv);
   const files = launchArgs(argv).filter((a) => fs.existsSync(a) && !/\.torrent$/i.test(a));
-  // Dacă fereastra s-a închis, repornim după ce se termină curățarea.
+  // Dacă fereastra s-a închis, repornim după ce se termină curățarea, cu tot ce a adus (și linkurile magnet)
   if (closing) {
     log('a doua pornire în timp ce Trully se închide: o reiau după');
     relaunchFiles ??= [];
-    relaunchFiles.push(...files);
+    relaunchFiles.push(...startArgs.relaunchArgs(argv, app.isPackaged));
     return;
   }
   if (!app.isReady() || !rendererReady) { pendingFiles.push(...files); openExternalTorrents(torrentsIn); if (app.isReady()) showWindow(); return; }
@@ -575,6 +577,10 @@ app.whenReady().then(async () => {
   const torrentsIn = torrentArgs(process.argv);
   pendingFiles.push(...args);
   pendingTorrents.push(...torrentsIn);
+  // ce a venit cât instanța de dinainte se închidea (a doua pornire, link magnet, fișier deschis pe Mac)
+  const handed = ['Trully', ...startArgs.takeHandoff(handoffFile())];
+  pendingFiles.push(...startArgs.fileArgs(handed, true));
+  pendingTorrents.push(...startArgs.torrentArgs(handed, true));
   applyMagnetHandler();
 });
 
@@ -625,8 +631,10 @@ function finishQuit() {
   try { store && store.flush(); } catch (e) { console.log(e.message); }
   try { tmdb && tmdb.flush(); } catch (e) { console.log(e.message); }
   if (relaunchFiles) {
-    const args = app.isPackaged ? relaunchFiles : [app.getAppPath(), ...relaunchFiles];
-    app.relaunch({ args });
+    // ce trebuie deschis trece prin fișier: app.relaunch nu repornește pe Windows dacă după un link magnet
+    // mai vine vreun argument (vezi launch-args.js); fără argumente, repornirea merge mereu
+    try { if (relaunchFiles.length) startArgs.saveHandoff(handoffFile(), relaunchFiles); } catch (e) { console.log(e.message); }
+    app.relaunch({ args: app.isPackaged ? [] : [app.getAppPath()] });
   }
 }
 

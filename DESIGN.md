@@ -128,7 +128,7 @@ Neutre calde, un singur accent chihlimbar și culori de stare doar unde au sens.
 - **Ridicat** (#131217): bara de redare, panoul de setări, tabele, câmpuri.
 - **Suprafață** (#17161D) și **Suprafață 2** (#201E27): butoane secundare, carduri, popovere, stări de hover și selecție.
 - **Linie** (#2A2731) și **Linie 2** (#36323E): borduri de 1 px și separatoare; Linie 2 la hover.
-- **Text** (#EDE9E3), **Text 2** (#B9B2A8), **Text 3** (#8E8880): ierarhia textului, niciodată gri pur. (Telecomanda de pe telefon folosește încă vechiul Text 3, #8A847C.)
+- **Text** (#EDE9E3), **Text 2** (#B9B2A8), **Text 3** (#8E8880): ierarhia textului, niciodată gri pur. Telecomanda de pe telefon are aceleași culori în toate temele (un test le compară).
 - **Văzut** (#7ED6A0) și **Eroare** (#FF7A6B): doar pentru stări.
 
 În CSS, aceleași culori există și ca triplete RGB, pentru transparențe: `--accent-rgb`, `--text-rgb`, `--ground-rgb`, `--panel-rgb`. Temele le schimbă împreună cu culorile.

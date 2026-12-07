@@ -25,14 +25,15 @@ test('npm run dist nu descarcă mpv: nu intră în installer (Trully îl descarc
   assert.doesNotMatch(packaged, /vendor\/mpv/);
 });
 
-// o „aplicație” care scrie mult (ca jurnalul real), apoi linia finală, și iese imediat
+// o „aplicație” care scrie mult (ca jurnalul real), apoi linia finală, și iese imediat după ea.
+// Ca Trully (main.js, smokeTest): iese abia după ce linia finală a plecat; pe macOS scrierea în pipe e
+// asincronă, iar process.exit() chemat imediat taie ce n-a plecat încă (așa pica testul în CI pe Mac).
 function fakeApp(code, lines = 20000) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-smoke-'));
   const file = path.join(dir, 'app.js');
   fs.writeFileSync(file, `
     for (let i = 0; i < ${lines}; i++) process.stdout.write('[smoke] ok   modulul ' + i + ' ' + 'x'.repeat(80) + '\\n');
-    process.stdout.write('[smoke] done 10/10\\n');
-    process.exit(${code});
+    process.stdout.write('[smoke] done 10/10\\n', () => process.exit(${code}));
   `);
   return file;
 }
