@@ -305,6 +305,15 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // fereastra nu pleacă de pe interfața Trully: altă pagină ar primi și ea acces la tot (preload)
+  const { navigationAction } = require('./navguard');
+  win.webContents.on('will-navigate', (e) => {
+    const action = navigationAction(e.url, win.webContents.getURL());
+    if (action === 'allow') return;
+    e.preventDefault();
+    if (action === 'external') shell.openExternal(e.url);
+    else log('navigare oprită: ' + shortArg(e.url));
+  });
 }
 
 // Linkurile magnet (din browser) și fișierele .torrent primite la pornire: le deschide fila Torrente.

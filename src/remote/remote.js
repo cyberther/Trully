@@ -199,8 +199,14 @@
       setTimeout(connect, Math.min(5000, 400 * failures));
     };
   }
-  // telefoanele vechi, fără EventSource: o întrebare pe secundă, ca înainte
+  // telefoanele vechi, fără EventSource: o întrebare pe secundă, ca înainte.
+  // O singură buclă: un apel în plus (ecranul aprins) doar o grăbește, nu pornește încă una.
+  let pollTimer = null;
+  let polling = false;
   async function poll() {
+    clearTimeout(pollTimer);
+    if (polling) return;
+    polling = true;
     try {
       const r = await fetch(base + '/state', { cache: 'no-store' });
       if (!r.ok) throw new Error(r.status);
@@ -209,11 +215,19 @@
       $('err').hidden = false;
       const o = await findTrully();
       if (o) base = (o === location.origin ? '' : o) + path;
+    } finally {
+      polling = false;
     }
-    setTimeout(poll, document.hidden ? 5000 : 1000);
+    pollTimer = setTimeout(poll, document.hidden ? 5000 : 1000);
   }
-  // ecranul telefonului s-a aprins din nou: legătura poate fi moartă, o refacem imediat
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !es && window.EventSource) connect(); });
+  // ecranul telefonului s-a aprins din nou: legătura poate fi moartă, o refacem imediat;
+  // pe fila Torrente progresul se oprise cât ecranul era stins
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (!window.EventSource) poll();
+    else if (!es) connect();
+    if (!$('torView').hidden) loadTorrents();
+  });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
   document.querySelectorAll('[data-cmd]').forEach((b) => {
@@ -236,7 +250,6 @@
   $('sleepTv').onchange = (e) => cmd('sleepTvOff', e.target.checked);
   $('seek').oninput = () => { seeking = true; $('pos').textContent = fmt($('seek').value); paint($('seek')); };
   $('seek').onchange = async () => { await cmd('seek', +$('seek').value); setTimeout(() => { seeking = false; }, 1500); };
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
   // ---------- Bibliotecă ----------
   let lib = null;
@@ -361,8 +374,10 @@
   let torKey = '';
   const mb = (n) => (n / 1e6 >= 1000 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
 
+  let torSeq = 0;
   async function loadTorrents() {
     clearTimeout(torTimer);
+    const seq = ++torSeq; // doar cererea cea mai nouă programează următoarea: o singură buclă
     try {
       const r = await fetch(base + '/torrents', { cache: 'no-store' });
       if (r.ok) {
@@ -373,7 +388,7 @@
       }
     } catch (_) { /* rămâne lista veche */ }
     // cât fila e deschisă: progresul descărcării, o dată la 2 secunde
-    if (!$('torView').hidden && !document.hidden) torTimer = setTimeout(loadTorrents, 2000);
+    if (seq === torSeq && !$('torView').hidden && !document.hidden) torTimer = setTimeout(loadTorrents, 2000);
   }
 
   function renderTorrents() {

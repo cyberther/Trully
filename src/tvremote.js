@@ -75,7 +75,9 @@ function decode(buf) {
 }
 
 // Mesajele vin precedate de lungime (varint); pot sosi lipite sau rupte în mai multe pachete.
-function framer(onMessage) {
+// Un mesaj pe care nu-l putem citi merge la onBad: altfel eroarea ar ieși din evenimentul socketului
+// și ar ajunge fereastră de eroare pe calculator.
+function framer(onMessage, onBad = () => {}) {
   let pending = Buffer.alloc(0);
   return (chunk) => {
     pending = Buffer.concat([pending, chunk]);
@@ -85,7 +87,7 @@ function framer(onMessage) {
       if (pending.length < start + len) return;
       const msg = pending.subarray(start, start + len);
       pending = pending.subarray(start + len);
-      onMessage(msg);
+      try { onMessage(msg); } catch (e) { onBad(Object.assign(e, { code: 'BAD_MESSAGE' })); }
     }
   };
 }
@@ -122,13 +124,18 @@ function connectTls(host, port, identity) {
   });
 }
 
-const hexBytes = (hex) => Buffer.from(hex.length % 2 ? '0' + hex : hex, 'hex');
+// Televizorul care nu ne cunoaște închide conexiunea TLS (alertă de certificat, ECONNRESET).
+// O cădere de rețea (ETIMEDOUT, EHOSTUNREACH…) nu înseamnă că asocierea s-a pierdut: n-o ștergem pentru ea.
+const REFUSED = /ECONNRESET|certificate|alert|socket hang up|closed/i;
+const remoteErrorCode = (e) => (REFUSED.test(e.message) ? 'NOT_PAIRED' : e.code);
+
+const hexBytes =(hex) => Buffer.from(hex.length % 2 ? '0' + hex : hex, 'hex');
 
 // ---------- asocierea (o singură dată per televizor) ----------
 // startPairing() → pe televizor apare un cod de 6 caractere → finish(code).
 
-async function startPairing(host, identity) {
-  const socket = await connectTls(host, PAIR_PORT, identity);
+async function startPairing(host, identity, port = PAIR_PORT) {
+  const socket = await connectTls(host, port, identity);
   const waiters = [];
   let failed = null;
   const fail = (e) => { failed = e; while (waiters.length) waiters.shift().reject(e); };
@@ -139,7 +146,7 @@ async function startPairing(host, identity) {
     if (!w) return;
     if (status !== 200) w.reject(Object.assign(new Error('pairing ' + status), { status }));
     else w.resolve(m);
-  }));
+  }, (e) => { fail(e); socket.destroy(); }));
   socket.on('error', fail);
   socket.on('close', () => fail(new Error('închis')));
   const send = (fields) => new Promise((resolve, reject) => {
@@ -149,9 +156,14 @@ async function startPairing(host, identity) {
   });
 
   const hex6 = [[1, 3], [2, 6]]; // HEXADECIMAL, 6 simboluri
-  await send([[10, [[1, 'atvremote'], [2, 'Trully']]]]);
-  await send([[20, [[1, hex6], [3, 1]]]]);   // opțiuni: intrare hex, rol INPUT
-  await send([[30, [[1, hex6], [2, 1]]]]);   // configurare → televizorul afișează codul
+  try {
+    await send([[10, [[1, 'atvremote'], [2, 'Trully']]]]);
+    await send([[20, [[1, hex6], [3, 1]]]]);   // opțiuni: intrare hex, rol INPUT
+    await send([[30, [[1, hex6], [2, 1]]]]);   // configurare → televizorul afișează codul
+  } catch (e) {
+    socket.destroy(); // televizorul a refuzat un pas: nu lăsăm conexiunea deschisă
+    throw e;
+  }
 
   return {
     async finish(code) {
@@ -176,9 +188,10 @@ async function startPairing(host, identity) {
 // ---------- telecomanda ----------
 
 class TvRemote extends EventEmitter {
-  constructor(host, identity) {
+  constructor(host, identity, port = REMOTE_PORT) {
     super();
     this.host = host;
+    this.port = port;
     this.identity = identity;
     this.socket = null;
     this.volume = null; // { level, max, muted }
@@ -188,19 +201,22 @@ class TvRemote extends EventEmitter {
   // Se rezolvă când televizorul acceptă comenzi; respinge cu code 'NOT_PAIRED' dacă nu ne cunoaște.
   connect() {
     if (this.ready) return this.ready;
+    // starea pornit / standby e a conexiunii: după o reconectare o spune din nou televizorul
+    this.started = undefined;
     this.ready = (async () => {
       let socket;
       try {
-        socket = await connectTls(this.host, REMOTE_PORT, this.identity);
+        socket = await connectTls(this.host, this.port, this.identity);
       } catch (e) {
-        // televizorul închide conexiunea TLS dacă certificatul nu e asociat
-        throw Object.assign(new Error(e.message), { code: /ECONNRESET|certificate|alert|socket hang up|closed/i.test(e.message) ? 'NOT_PAIRED' : e.code });
+        throw Object.assign(new Error(e.message), { code: remoteErrorCode(e) });
       }
       this.socket = socket;
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('televizorul nu a răspuns telecomenzii')), 8000);
-        socket.on('data', framer((msg) => this._onMessage(msg, () => { clearTimeout(timer); resolve(); })));
-        socket.once('error', (e) => { clearTimeout(timer); reject(Object.assign(e, { code: 'NOT_PAIRED' })); });
+        // mesaj stricat: înainte de „gata” respinge conectarea, după închide conexiunea (se reface la nevoie)
+        socket.on('data', framer((msg) => this._onMessage(msg, () => { clearTimeout(timer); resolve(); }),
+          (e) => { clearTimeout(timer); reject(e); socket.destroy(); }));
+        socket.once('error', (e) => { clearTimeout(timer); reject(Object.assign(e, { code: remoteErrorCode(e) })); });
         socket.once('close', () => { clearTimeout(timer); reject(Object.assign(new Error('închis'), { code: 'NOT_PAIRED' })); });
       });
       socket.on('close', () => { this.socket = null; this.ready = null; this.emit('closed'); });
@@ -287,4 +303,4 @@ class TvRemote extends EventEmitter {
   }
 }
 
-module.exports = { TvRemote, startPairing, makeIdentity, _test: { encode, decode, varint } };
+module.exports = { TvRemote, startPairing, makeIdentity, _test: { encode, decode, varint, framer, remoteErrorCode } };
