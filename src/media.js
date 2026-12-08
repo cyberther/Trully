@@ -360,6 +360,12 @@ function canDirectPlay(info, audioIndex, opts) {
 // Tone mappingul rulează pe procesor: la 4K un segment de 6 s durează cam 11 s, deci filmul se oprește. Peste 1080p nu merge.
 const TONEMAP_MAX_HEIGHT = 1080;
 const convertHeight = (v, maxHeight) => (v && v.hdr ? Math.min(maxHeight, TONEMAP_MAX_HEIGHT) : maxHeight);
+// Imaginea convertită încape în 16:9 la înălțimea dată (1080 → 1920×1080), cu proporțiile păstrate: un film lat de
+// 3840×2020 iese 1920×1010, nu 2054×1080, pe care televizoarele Full HD (Samsung din 2012) îl refuză.
+function fitScale(height, flags = '') {
+  const h = height || 1080;
+  return `scale=w='min(${Math.round(h * 16 / 9)},iw)':h='min(${h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2${flags}`;
+}
 function hdrToSdr(fmtOut = 'yuv420p') {
   return 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,' +
     `zscale=t=bt709:m=bt709:r=tv,format=${fmtOut}`;
@@ -411,7 +417,7 @@ function prepareSurround({ info, audioIndex, target, videoCopy, encoder, burnSub
     if (videoCopy) {
       args.push('-map', '0:v:0', '-c:v', 'copy');
     } else {
-      const scale = `scale=-2:'min(${maxHeight || 1080},ih)'`;
+      const scale = fitScale(maxHeight);
       const pre = info.video.interlaced ? 'yadif=0:-1:1,' : '';
       const outFmt = encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
       const fmt = info.video.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`;
@@ -545,7 +551,7 @@ class HlsSession {
     const start = n * SEGMENT;
     const info = this.info;
     const v = info.video;
-    const scale = `scale=-2:'min(${convertHeight(v, this.maxHeight)},ih)':flags=bicubic`;
+    const scale = fitScale(convertHeight(v, this.maxHeight), ':flags=bicubic');
     const pre = [];
     if (v && v.interlaced) pre.push('yadif=0:-1:1');
     const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
@@ -693,7 +699,7 @@ class TsStream {
         else if (v.codec === 'hevc') args.push('-bsf:v', 'hevc_mp4toannexb');
       } else {
         const outFmt = this.encoder === 'h264_qsv' ? 'nv12' : 'yuv420p';
-        const vf = [...(v.interlaced ? ['yadif=0:-1:1'] : []), `scale=-2:'min(${convertHeight(v, this.maxHeight)},ih)':flags=bicubic`,
+        const vf = [...(v.interlaced ? ['yadif=0:-1:1'] : []), fitScale(convertHeight(v, this.maxHeight), ':flags=bicubic'),
           v.hdr ? hdrToSdr(outFmt) : `format=${outFmt}`, ...(this.burnText ? burnTextFilter(this.burnText, start) : [])].join(',');
         if (this.burnSubtitle != null) args.push('-filter_complex', `[0:v:0][0:s:${this.burnSubtitle}]overlay=eof_action=pass,${vf}[v]`, '-map', '[v]');
         else args.push('-map', '0:v:0', '-vf', vf);
