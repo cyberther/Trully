@@ -233,6 +233,11 @@ const MODERN = /samsung|lg|sony|bravia|philips|panasonic|hisense|tcl|sharp|toshi
 // Samsung (Tizen) citește subtitrarea trimisă separat (sec:CaptionInfo); LG și altele de obicei o ignoră.
 const SEPARATE_SUBS = /samsung|\[tv\]|tizen/i;
 const who = (device) => `${(device && device.model) || ''} ${(device && device.name) || ''}`;
+// Samsung din 2008–2013 (UE32EH6030: U = LED, E = Europa, 32 inch, E = 2012): fără HEVC, HDR sau 4K; ce mai
+// știe se vede din lista pe care o anunță. Codurile noi rămân la „modern”: QE…, UE55RU…, UE43TU…, iar din 2021
+// anul (A, B, C, D) e urmat de U: UE55AU7100, UE55CU7100.
+const LEGACY_SAMSUNG = /\b[ULP][A-Z]\d{2}[A-F](?!U)[A-Z]?\d{3,4}/i;
+const isModern = (device) => MODERN.test(who(device)) && !LEGACY_SAMSUNG.test(who(device));
 
 // Alegerile unui televizor DLNA, ținute minte pentru fiecare: subtitrarea trimisă separat sau desenată în
 // imagine, și HDR (auto / yes / no). Fără alegere salvată: separat doar la Samsung; HDR automat = mărcile moderne.
@@ -242,14 +247,14 @@ function dlnaPrefs(device, saved = {}) {
     subs: ['separate', 'burn'].includes(saved && saved.subs) ? saved.subs : subsAuto,
     subsAuto,
     hdr: ['auto', 'yes', 'no'].includes(saved && saved.hdr) ? saved.hdr : 'auto',
-    hdrAuto: MODERN.test(who(device)),
+    hdrAuto: isModern(device),
   };
 }
 
 // Ce poate reda direct, după ce anunță televizorul (lista „Sink”), după producător și după alegerile lui.
 function dlnaCaps(device, prefs = dlnaPrefs(device)) {
   const sink = (device.dlna && device.dlna.sink) || '';
-  const modern = MODERN.test(who(device));
+  const modern = isModern(device);
   return {
     mkv: /matroska|x-mkv/i.test(sink) || modern,
     hevc: /hevc|h265/i.test(sink) || modern,

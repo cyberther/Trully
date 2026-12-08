@@ -1566,7 +1566,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         burnText: dlnaBurn ? { file: path.join(TMP, token + '-sub.srt'), scale: store.settings.subSize || 1,
           position: store.settings.subPosition || 0, background: !!store.settings.subBackground, yellow: store.settings.subColor === 'yellow' } : null,
         info, audioIndex, burnSubtitle: burn, maxHeight: settings.maxHeight, encoder: await media.detectEncoder(),
-        copyVideo: !quickStereo && media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(deviceId) / 1000,
+        copyVideo: !quickStereo && !noCopy && media.canCopyVideo(info, settings), log, audioDelay: audioDelayFor(deviceId) / 1000,
         hwdec: store.settings.hwDecode === false ? null : undefined,
       });
     } else if (mode === 'copy') {
@@ -1752,7 +1752,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         directRejected.add(q.file + '|' + deviceId);
         retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true,
           quickStereo: !!preparedDolby, autoplay };
-      } else if (!attempt.signal.aborted && mode === 'copy' && !noCopy) {
+      } else if (!attempt.signal.aborted && !noCopy && (mode === 'copy' || (mode === 'ts' && item.ts && item.ts.copyVideo))) {
         // imaginea copiată n-a mers (ex. un HEVC pe care televizorul nu-l știe): o dată cu conversie completă
         log(tr("televizorul a refuzat imaginea copiată ({}); trec pe conversie completă", e.message));
         retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true, noCopy: true, autoplay };

@@ -91,6 +91,15 @@ test('HDR: automat da la mărcile moderne, nu la cele necunoscute; alegerea îl 
   assert.strictEqual(dlnaCaps(unknown, dlnaPrefs(unknown, { hdr: 'yes' })).hdr, true);
 });
 
+test('Samsung vechi (2012): doar ce anunță în listă, fără HEVC, HDR sau 4K', () => {
+  const old = { name: '[TV]UE32EH6030', model: 'Samsung Electronics UE32EH6030', dlna: { sink: 'http-get:*:video/x-mkv:*,http-get:*:video/mp4:*' } };
+  const caps = dlnaCaps(old);
+  assert.deepStrictEqual([caps.mkv, caps.hevc, caps.hdr, caps.uhd], [true, false, false, false]);
+  assert.strictEqual(dlnaPrefs(old).subs, 'separate');
+  for (const name of ['UE40F6400', 'LE32C450', 'PS51D490', 'UN46ES6100']) assert.strictEqual(dlnaCaps({ ...old, name, model: 'Samsung Electronics ' + name }).hevc, false, name);
+  for (const name of ['UE55RU7100', 'UE43TU7000', 'QE55Q60', 'UE55AU7100', 'UE55CU7100', 'UE50DU7100', 'UE40H6400']) assert.strictEqual(dlnaCaps({ ...old, name, model: 'Samsung Electronics ' + name }).hevc, true, name);
+});
+
 // ---------- Sesiunea: un televizor fals care răspunde la comenzile SOAP ----------
 
 const { DlnaSession } = require('../src/dlna');
