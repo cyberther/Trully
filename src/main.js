@@ -1416,7 +1416,7 @@ function textTrackStyle() {
 }
 
 async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', startAt = null, extraSubs = null,
-  noDirect = false, noCopy = false, quickStereo = false, preparedDolby = null, autoplay = true }) {
+  noDirect = false, noCopy = false, quickStereo = false, preparedDolby = null, autoplay = true, loadRetried = false }) {
   if (cur.loading) {
     // Alt film se încarcă: îl anulăm și pornim cererea nouă (ultimul clic câștigă).
     const ticket = cur.playTicket = (cur.playTicket || 0) + 1;
@@ -1437,6 +1437,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
   cur.loadAbort = attempt;
   let token;
   let retryStereo = null;
+  let retryLoad = null; // aplicația de pe televizor n-a pornit filmul (acoperită de altceva): încă o dată
   let backgroundDolby = null;
   try {
     const q = queue[index];
@@ -1716,6 +1717,11 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     log(`${label}: ${q.name}${startAt ? tr(" de la {}s", Math.round(startAt)) : ''}`);
 
     let loaded;
+    const onTv = !localTarget && !nativeTarget;
+    // de aici așteptăm televizorul: mesajul de până acum („Pregătesc subtitrarea…”) nu mai e adevărat
+    if (onTv) send('status', { state: 'LOADING', title: q.name, file: q.file, message: tr("Pornesc filmul pe televizor…") });
+    const loadStarted = Date.now();
+    const loadSecs = () => ((Date.now() - loadStarted) / 1000).toFixed(1);
     try {
       loaded = await session.load(mediaInfo, {
         autoplay, currentTime: startAt,
@@ -1724,11 +1730,22 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         // așteptarea (nu la Cast: Cast trimite opțiunile mai departe, la televizor)
         ...(dlnaTarget || localTarget ? { signal: attempt.signal } : {}),
       });
+      if (onTv) log(tr("televizorul a răspuns la încărcare după {} s: {}", loadSecs(), [loaded?.playerState, loaded?.idleReason].filter(Boolean).join(' / ') || '-'));
       if (loaded?.playerState === 'IDLE' && loaded.idleReason === 'ERROR') {
         throw new Error(tr("Televizorul nu a acceptat fluxul."));
       }
+      // aplicația de pe televizor a răspuns, dar playerul e oprit fără eroare: altceva l-a acoperit cât se încărca
+      if (tvApp && loaded?.playerState === 'IDLE' && !loaded.idleReason) throw Object.assign(new Error('idle'), { notStarted: true });
     } catch (e) {
+      if (onTv && !attempt.signal.aborted && !e.notStarted) log(tr("televizorul nu a încărcat filmul după {} s: {}", loadSecs(), e.message));
       if (!attempt.signal.aborted && noAnswer(getDevice(deviceId), e)) throw noAnswerError(getDevice(deviceId));
+      // aplicația de pe televizor a fost acoperită cât se încărca filmul (409 de la Trully TV 0.2.12+, sau IDLE fără motiv)
+      if (!attempt.signal.aborted && tvApp && (e.notStarted || e.status === 409)) {
+        if (loadRetried) throw new Error(tr("Televizorul nu a pornit filmul. Încearcă din nou peste câteva secunde."));
+        log(tr("aplicația de pe televizor nu a pornit filmul ({}); o aduc pe ecran și îl trimit din nou", e.status === 409 ? 'covered' : 'idle'));
+        retryLoad = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect, noCopy, quickStereo,
+          preparedDolby, autoplay, loadRetried: true };
+      } else
       // Televizorul n-a acceptat fișierul direct (ex. un Chromecast fără MKV): trecem pe conversie.
       if (!attempt.signal.aborted && (mode === 'direct' || mode === 'surround') && !noDirect) {
         log(tr("televizorul a refuzat redarea directă ({}); trec pe conversie", e.message));
@@ -1741,7 +1758,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         retryStereo = { index, deviceId, audioIndex, subtitle: chosen.id, startAt, extraSubs, noDirect: true, noCopy: true, autoplay };
       } else throw e;
     }
-    if (!retryStereo) {
+    if (!retryStereo && !retryLoad) {
       attempt.signal.throwIfAborted();
       const previousToken = cur.token;
       Object.assign(cur, {
@@ -1802,6 +1819,17 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
   if (retryStereo) {
     send('toast', tr("Televizorul nu a acceptat fișierul direct, așa că îl convertesc (sunet stereo)."));
     return play(retryStereo);
+  }
+  if (retryLoad) {
+    const ticket = cur.playTicket;
+    const q = queue[retryLoad.index];
+    send('status', { state: 'LOADING', title: q && q.name, file: q && q.file, message: tr("Pornesc filmul pe televizor…") });
+    const d = getDevice(retryLoad.deviceId);
+    const settled = d ? await tvAppSettle(d) : false;
+    log(settled ? 'aplicația de pe televizor e din nou pe ecran' : 'aplicația de pe televizor nu stă pe ecran; trimit filmul oricum');
+    // între timp s-a cerut alt film (sau același, din nou): acela câștigă
+    if (ticket !== cur.playTicket || cur.loading) return false;
+    return play(retryLoad);
   }
   return false;
 }
@@ -2326,6 +2354,7 @@ async function control(action, value) {
   }
   if (action === 'stop') {
     if (cur.loadAbort) cur.loadAbort.abort();
+    cur.playTicket = (cur.playTicket || 0) + 1; // nici reîncercarea care așteaptă televizorul nu mai pornește filmul
     return stopPlayback(false);
   }
   // Televizor asociat ca telecomandă: volumul merge spre soundbar, ca de pe telecomanda fizică.
@@ -3322,10 +3351,28 @@ async function tvAppReady(device) {
   let remoteOk = false;
   let notPaired = false;
   let lastError = '';
+  // Abia aprins, televizorul pornește aplicația înainte să termine pornirea, iar ecranul lui de pornire o poate
+  // acoperi după câteva secunde: filmul trimis atunci rămânea pe ecran negru. O socotim gata abia când stă pe ecran
+  // la câteva întrebări la rând (aplicațiile vechi, fără „foreground”, la primul răspuns).
+  let answered = false;
+  let steady = 0;
   try {
     const end = Date.now() + 25000;
     for (let i = 0; Date.now() < end; i++) {
-      if (await ping()) { step(`aplicația răspunde (${remoteOk ? 'după telecomandă' : 'fără telecomandă'})`); return; }
+      const st = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
+      if (st) {
+        if (!answered) { answered = true; step(`aplicația răspunde (${remoteOk ? 'după telecomandă' : 'fără telecomandă'})`); }
+        if (st.foreground !== false) {
+          if (++steady >= TV_APP_STEADY) { step('aplicația e pe ecran'); tvCapsCache.delete(device.id); return; }
+        } else {
+          if (steady || i % 3 === 0) step('aplicația e acoperită de altă aplicație');
+          steady = 0;
+          if (remoteOk && i % 3 === 0) r.launch('trully://open').catch(() => {});
+        }
+        await new Promise((res) => setTimeout(res, 1000));
+        continue;
+      }
+      steady = 0;
       if (!remoteOk) {
         try {
           const w = await r.wake();
@@ -3350,11 +3397,27 @@ async function tvAppReady(device) {
   } finally {
     r.close();
   }
-  if (await ping()) { step('aplicația răspunde (la final)'); return; }
+  // răspunde, dar nu stă pe ecran: trimitem filmul oricum (aplicația încearcă să vină singură în față)
+  if (await ping()) { step(answered ? 'aplicația răspunde, dar nu stă pe ecran; trimit filmul oricum' : 'aplicația răspunde (la final)'); tvCapsCache.delete(device.id); return; }
   step('aplicația n-a răspuns în 25 s');
   throw new Error(notPaired
     ? tr("Ca Trully să poată aprinde televizorul și deschide aplicația, asociază telecomanda: Setări → Sunet → Asociază televizorul. Până atunci, deschide aplicația Trully de pe televizor.")
     : tr("Aplicația Trully de pe televizor nu a pornit. Verifică să fie aprins televizorul și deschide aplicația de pe el."));
+}
+
+// De câte ori la rând (o dată pe secundă) trebuie să fie aplicația pe ecran după aprindere
+const TV_APP_STEADY = 3;
+// Filmul n-a pornit pentru că altceva a acoperit aplicația: o aducem pe ecran și așteptăm să rămână acolo.
+async function tvAppSettle(device) {
+  await tvAppToFront(device);
+  let steady = 0;
+  for (const end = Date.now() + 15000; Date.now() < end;) {
+    const st = await tvRequest(device, null, 'GET', '/info', null, 2500).catch(() => null);
+    steady = st && st.foreground !== false ? steady + 1 : 0;
+    if (steady >= TV_APP_STEADY) return true;
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  return false;
 }
 
 async function tvAppToFront(device) {
