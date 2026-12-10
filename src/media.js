@@ -1009,32 +1009,79 @@ async function externalToVtt(srcPath, outPath) {
   return outPath;
 }
 
-async function embeddedToVtt(file, subIndex, outPath) {
-  await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-i', input(file), '-map', `0:s:${subIndex}`, '-f', 'webvtt', outPath], { timeout: 300000 });
+// O subtitrare din film se scoate citind tot fișierul (pistele text sunt împrăștiate printre cadre).
+// Un film de 30 GB de pe un NAS se citește în câteva minute: limita crește cu mărimea (cel puțin 5 minute,
+// apoi un minut pentru fiecare 600 MB), ca scoaterea să se termine și să rămână salvată.
+const subtitleTimeout = (size) => Math.max(300000, Math.round((size || 0) / (10 * 1024 * 1024)) * 1000);
+
+async function embeddedToVtt(file, subIndex, outPath, timeout = 300000) {
+  await run(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-i', input(file), '-map', `0:s:${subIndex}`, '-f', 'webvtt', outPath], { timeout });
   return outPath;
 }
 
+// Mai multe piste text dintr-o singură citire a fișierului: outputs = [{ index, out }].
+// Fiecare pistă reușită ajunge în `out`; la o eroare nu rămâne nimic pe jumătate.
+async function embeddedManyToVtt(file, outputs, timeout = 300000) {
+  const args = ['-hide_banner', '-v', 'error', '-y', '-i', input(file)];
+  for (const o of outputs) args.push('-map', `0:s:${o.index}`, '-f', 'webvtt', o.out + '.tmp');
+  try {
+    await run(FFMPEG, args, { timeout });
+    for (const o of outputs) await fsp.rename(o.out + '.tmp', o.out);
+  } finally {
+    for (const o of outputs) await fsp.rm(o.out + '.tmp', { force: true }).catch(() => {});
+  }
+}
+
+function subtitleCachePath(source, kind, index, stat, cacheDir) {
+  const key = JSON.stringify([source, kind, index, stat.size, stat.mtimeMs, stat.ctimeMs]);
+  return path.join(cacheDir, require('crypto').createHash('sha256').update(key).digest('hex') + '.vtt');
+}
+
 const subtitleJobs = new Map();
-async function cachedSubtitleVtt(file, choice, cacheDir) {
+const subtitleBatches = new Map(); // fișierul .vtt -> scoaterea comună în care e cuprins
+// together: indicii tuturor pistelor text din film. Cerută una, se scot toate dintr-o singură citire:
+// altfel fiecare pistă cerută citea iar tot filmul (40 de piste = 40 de citiri ale unui fișier de 30 GB).
+async function cachedSubtitleVtt(file, choice, cacheDir, { together = [] } = {}) {
   const source = choice.kind === 'external' ? choice.path : file;
   const stat = await fsp.stat(source);
-  const key = JSON.stringify([source, choice.kind, choice.index, stat.size, stat.mtimeMs, stat.ctimeMs]);
-  const hash = require('crypto').createHash('sha256').update(key).digest('hex');
-  const out = path.join(cacheDir, hash + '.vtt');
+  const out = subtitleCachePath(source, choice.kind, choice.index, stat, cacheDir);
   let job = subtitleJobs.get(out);
   if (!job) {
     job = (async () => {
-      try {
-        return await fsp.readFile(out, 'utf8');
-      } catch (e) {
-        if (e.code !== 'ENOENT') throw e;
+      const cached = () => fsp.readFile(out, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+      let text = await cached();
+      if (text != null) return text;
+      const timeout = subtitleTimeout(stat.size);
+      if (choice.kind === 'embedded') {
+        // pista e deja în scoaterea comună pornită de altă cerere: o așteptăm pe aceea
+        const running = subtitleBatches.get(out);
+        if (running) {
+          await running.catch(() => {});
+          if ((text = await cached()) != null) return text;
+        }
+        const others = [...new Set(together)].filter((i) => i !== choice.index)
+          .map((index) => ({ index, out: subtitleCachePath(source, 'embedded', index, stat, cacheDir) }))
+          .filter((o) => !subtitleJobs.has(o.out) && !subtitleBatches.has(o.out) && !fs.existsSync(o.out));
+        if (others.length) {
+          const outputs = [{ index: choice.index, out }, ...others];
+          const batch = fsp.mkdir(cacheDir, { recursive: true }).then(() => embeddedManyToVtt(source, outputs, timeout));
+          for (const o of outputs) subtitleBatches.set(o.out, batch);
+          try {
+            await batch;
+          } catch (_) {
+            // o pistă pe care FFmpeg n-o poate converti strică scoaterea comună: o luăm doar pe cea cerută
+          } finally {
+            for (const o of outputs) if (subtitleBatches.get(o.out) === batch) subtitleBatches.delete(o.out);
+          }
+          if ((text = await cached()) != null) return text;
+        }
       }
       await fsp.mkdir(cacheDir, { recursive: true });
       const tmp = out + '.tmp';
       try {
         if (choice.kind === 'external') await externalToVtt(source, tmp);
-        else await embeddedToVtt(source, choice.index, tmp);
-        const text = await fsp.readFile(tmp, 'utf8');
+        else await embeddedToVtt(source, choice.index, tmp, timeout);
+        text = await fsp.readFile(tmp, 'utf8');
         await fsp.rename(tmp, out);
         return text;
       } finally {

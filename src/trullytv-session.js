@@ -60,6 +60,7 @@ class TrullyTvSession extends EventEmitter {
     this.media = media;
     this.activeTrackIds = opts.activeTrackIds || [];
     const t = media.tvApp || {};
+    this.embedded = t.embeddedSubtitle ?? null;
     const ext = this.activeTrackIds[0];
     const body = {
       url: media.contentId,
@@ -98,13 +99,22 @@ class TrullyTvSession extends EventEmitter {
   pause() { return this._cmd('pause'); }
   seek(t) { return this._cmd('seek', t); }
 
+  // ids gol păstrează subtitrarea din fișier aleasă acum (folosit și doar pentru a trimite aspectul din nou)
   async setTracks(ids) {
     this.activeTrackIds = ids || [];
-    const t = (this.media && this.media.tvApp) || {};
+    if (this.activeTrackIds[0]) this.embedded = null;
     const value = this.activeTrackIds[0] ? { kind: 'external', id: String(this.activeTrackIds[0]) }
-      : t.embeddedSubtitle != null ? { kind: 'embedded', index: t.embeddedSubtitle } : { kind: 'none' };
+      : this.embedded != null ? { kind: 'embedded', index: this.embedded } : { kind: 'none' };
     await this._cmd('style', this.getStyle());
     return this._cmd('subtitle', value);
+  }
+
+  // o subtitrare din fișier, citită de televizor (index = a câta pistă de subtitrare din film), sau null = niciuna
+  async setEmbedded(index) {
+    this.activeTrackIds = [];
+    this.embedded = index ?? null;
+    await this._cmd('style', this.getStyle());
+    return this._cmd('subtitle', this.embedded != null ? { kind: 'embedded', index: this.embedded } : { kind: 'none' });
   }
 
   // butoanele de pe ecranul televizorului: { intro: { label, to }, next: { label, seconds, cancel } }

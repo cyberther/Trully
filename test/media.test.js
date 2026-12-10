@@ -293,3 +293,43 @@ test('încălzirea FFmpeg: rulează într-un fir separat, iar pornirile de după
   assert.ok(warmAt && encoderAt >= warmAt);
   assert.ok(logs.some((l) => /FFmpeg pregătit în fundal/.test(l) && /ffprobe/.test(l)), logs.join('\n'));
 });
+
+test('subtitrările text din film se scot toate dintr-o singură citire; o pistă cerută apoi vine din cache', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 60000 }, async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-subs-'));
+  const film = path.join(dir, 'Film.mkv');
+  const srts = ['Unu', 'Doi', 'Trei'].map((t, i) => {
+    const p = path.join(dir, `s${i}.srt`);
+    fs.writeFileSync(p, `1\n00:00:00,500 --> 00:00:01,500\n${t}\n`);
+    return p;
+  });
+  require('child_process').execFileSync(media.FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:d=2',
+    ...srts.flatMap((p) => ['-i', p]), '-map', '0', '-map', '1', '-map', '2', '-map', '3',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-c:s', 'srt', film]);
+  const cache = path.join(dir, 'cache');
+  const vtt = await media.cachedSubtitleVtt(film, { kind: 'embedded', index: 1 }, cache, { together: [0, 1, 2] });
+  assert.match(vtt, /Doi/);
+  assert.strictEqual(fs.readdirSync(cache).filter((f) => f.endsWith('.vtt')).length, 3, 'toate cele trei piste sunt salvate');
+  assert.ok(!fs.readdirSync(cache).some((f) => f.endsWith('.tmp')), 'nu rămân fișiere pe jumătate');
+  // altă pistă din același film: citită din cache, fără FFmpeg
+  const files = fs.readdirSync(cache).length;
+  assert.match(await media.cachedSubtitleVtt(film, { kind: 'embedded', index: 2 }, cache, { together: [0, 1, 2] }), /Trei/);
+  assert.strictEqual(fs.readdirSync(cache).length, files);
+});
+
+test('o pistă pe care scoaterea comună n-o poate lua nu le strică pe celelalte: cea cerută se scoate singură', { skip: !require('fs').existsSync(media.FFMPEG), timeout: 60000 }, async () => {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trully-subs-'));
+  const film = path.join(dir, 'Film.mkv');
+  const srt = path.join(dir, 's.srt');
+  fs.writeFileSync(srt, '1\n00:00:00,500 --> 00:00:01,500\nSingura\n');
+  require('child_process').execFileSync(media.FFMPEG, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:d=2',
+    '-i', srt, '-map', '0', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:s', 'srt', film]);
+  // pista 7 nu există: FFmpeg refuză toată comanda comună
+  const vtt = await media.cachedSubtitleVtt(film, { kind: 'embedded', index: 0 }, path.join(dir, 'cache'), { together: [0, 7] });
+  assert.match(vtt, /Singura/);
+});

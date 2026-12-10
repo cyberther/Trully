@@ -1083,6 +1083,8 @@ async function getInfo(file) {
 
 // Lista de subtitrări disponibile pentru un fișier
 const subOffsetKey = (file, c) => file + '|' + (c ? (c.path ? path.basename(c.path) : c.id) : 'none');
+// indicii pistelor text din fișier: la scoaterea uneia se scot toate dintr-o singură citire
+const textSubIndexes = (info) => info.subtitles.filter((s) => s.text).map((s) => s.index);
 function subtitleChoices(info, extraExternal = []) {
   const out = [{ id: 'none', label: tr("Fără subtitrare") }];
   const ext = [...info.external, ...extraExternal.filter((e) => !info.external.some((x) => x.path === e.path))];
@@ -1496,7 +1498,10 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // sincronizarea reglată se ține minte pentru filmul și subtitrarea asta
     const offset = (store.data.subOffsets || {})[subOffsetKey(q.file, chosen)] || 0;
     // subtitrarea aleasă se extrage de acum, în paralel cu indexarea cadrelor, nu după ea
-    if (!streaming && (chosen.kind === 'embedded' || chosen.kind === 'external')) media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles')).catch(() => {});
+    // (pentru aplicația Trully TV hotărâm mai jos: la redarea directă o citește televizorul din fișier)
+    const prefetchChosen = () => media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles'),
+      { together: textSubIndexes(info) }).catch(() => {});
+    if (!streaming && !(getDevice(deviceId) || {}).trullyTv && (chosen.kind === 'embedded' || chosen.kind === 'external')) prefetchChosen();
     // cu mpv nimic nu se convertește: fișierul, sunetul și subtitrările imagine merg așa cum sunt
     const nativeTarget = !!(getDevice(deviceId) || {}).native;
     // aplicația Trully de pe televizor redă singură subtitrările imagine (PGS) și aproape orice format
@@ -1534,6 +1539,13 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     // înseamnă conversia întregului film. Samsung o citește separat; alegerea se ține minte pentru fiecare televizor.
     const dlnaBurn = dlnaTarget && burn == null && chosen.id !== 'none' && !!chosen.cast && dlnaPrefsFor(getDevice(deviceId)).subs === 'burn';
     const direct = nativeTarget || !!surround || (tvApp && !noDirect && media.tvAppVideoOk(info.video, tvCaps)) || (!tvApp && !noDirect && burn == null && !dlnaBurn && media.canDirectPlay(info, audioIndex, settings));
+    // Aplicația Trully TV care redă fișierul așa cum e citește singură subtitrările text din el, cât redă.
+    // Trimise ca fișiere separate, televizorul le cerea pe toate la pornire, iar calculatorul citea tot filmul
+    // pentru fiecare: pornirea aștepta ~37 s după ele. Excepție: pista aleasă cu sincronizarea reglată
+    // rămâne fișier separat, pentru că decalajul e scris în VTT.
+    const tvOwnSubs = tvApp && direct && playFile === q.file;
+    const tvEmbedded = (c) => tvOwnSubs && c.kind === 'embedded' && !(c === chosen && offset);
+    if (tvApp && !streaming && !tvEmbedded(chosen) && (chosen.kind === 'embedded' || chosen.kind === 'external')) prefetchChosen();
 
     // H.264 într-un container sau cu un sunet pe care TV-ul nu-l ia: copiem video-ul,
     // convertim doar sunetul. Trebuie întâi indexate cadrele cheie (o dată per fișier).
@@ -1590,7 +1602,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
     const tracks = [];
     let trackId = 1;
     const subtitleCache = path.join(app.getPath('userData'), 'text-subtitles');
-    for (const c of choices.filter((x) => x.cast)) {
+    for (const c of choices.filter((x) => x.cast && !tvEmbedded(x))) {
       const id = trackId++;
       c.trackId = id;
       const subPositionInFile = device.trullyTv || device.native ? 0 : (store.settings.subPosition || 0);
@@ -1601,12 +1613,12 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
         // doar pentru teste, în versiunea de dezvoltare: simulează un disc lent (TRULLY_TEST_SLOW_SUBS=milisecunde)
         if (!app.isPackaged && process.env.TRULLY_TEST_SLOW_SUBS) await new Promise((r) => setTimeout(r, +process.env.TRULLY_TEST_SLOW_SUBS));
         try {
-          return await media.cachedSubtitleVtt(q.file, c, subtitleCache);
+          return await media.cachedSubtitleVtt(q.file, c, subtitleCache, { together: textSubIndexes(info) });
         } catch (e) {
           // torrent terminat între timp, dar citit încă de la adresa veche: mai încercăm o dată de pe disc
           if (!q.torrent || !media.isStreaming(q.file) || !torrentComplete(q)) throw e;
           media.setInput(q.file, null);
-          return media.cachedSubtitleVtt(q.file, c, subtitleCache);
+          return media.cachedSubtitleVtt(q.file, c, subtitleCache, { together: textSubIndexes(info) });
         }
       };
       let prepared;
@@ -1660,7 +1672,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       attempt.signal.throwIfAborted();
       if (initialTrack && item.ts && item.ts.burnText) {
         try {
-          const vtt = await media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles'))
+          const vtt = await media.cachedSubtitleVtt(q.file, chosen, path.join(app.getPath('userData'), 'text-subtitles'), { together: textSubIndexes(info) })
             .catch(() => (chosen.kind === 'ocr' ? fs.promises.readFile(ocrCachePath(q.file, chosen.index), 'utf8') : Promise.reject(new Error('vtt'))));
           await fs.promises.mkdir(TMP, { recursive: true });
           await fs.promises.writeFile(item.ts.burnText.file, media.vttToSrt(media.shiftVtt(vtt, offset)), 'utf8');
@@ -1688,7 +1700,8 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       const prepared = playFile !== q.file || mode === 'hls' || mode === 'copy';
       mediaInfo.tvApp = {
         audioIndex: prepared ? 0 : audioIndex,
-        embeddedSubtitle: !prepared && chosen.kind === 'image' ? chosen.index : null,
+        // subtitrarea din fișier (imagine, sau text citit de televizor) se alege după indicele ei din film
+        embeddedSubtitle: !prepared && (chosen.kind === 'image' || tvEmbedded(chosen)) ? chosen.index : null,
         ...tvHeading(q.file),
       };
     }
@@ -1763,7 +1776,7 @@ async function play({ index, deviceId, audioIndex = null, subtitle = 'auto', sta
       const previousToken = cur.token;
       Object.assign(cur, {
         token, item, info, index, audioIndex, subtitle: chosen.trackId && !initialTrack ? 'none' : chosen.id, mode, choices, audioLabel, subtitlePicked: false,
-        extraSubs, subOffset: offset, subPositionLoaded: store.settings.subPosition || 0, lastPos: startAt || 0,
+        extraSubs, subOffset: offset, subPositionLoaded: store.settings.subPosition || 0, lastPos: startAt || 0, tvOwnSubs,
       });
       if (previousToken) discardStream(previousToken);
       if (!wakeLock) wakeLock = powerSaveBlocker.start('prevent-app-suspension');
@@ -2704,8 +2717,10 @@ function prewarmNextSubtitle(st) {
     const embedded = choices.filter((c) => c.kind === 'embedded');
     const pick = media.pickSubtitle(choices, info, embedded, store.settings.subLanguages);
     if (!pick) return;
+    // pe aplicația Trully TV, o pistă din fișier o citește televizorul: nimic de pregătit
+    if (pick.kind === 'embedded' && cur.tvOwnSubs) return;
     const t0 = Date.now();
-    await media.cachedSubtitleVtt(next.file, pick, path.join(app.getPath('userData'), 'text-subtitles'));
+    await media.cachedSubtitleVtt(next.file, pick, path.join(app.getPath('userData'), 'text-subtitles'), { together: textSubIndexes(info) });
     log(tr("subtitrarea episodului următor e gata ({} s)", ((Date.now() - t0) / 1000).toFixed(1)));
   })().catch((e) => log(tr("subtitrarea episodului următor: ") + e.message));
 }
@@ -3540,6 +3555,19 @@ async function setSubtitle(id) {
     return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition() });
   }
   const { session, token, item } = cur;
+  // Trully TV citește subtitrările text din fișier: îi spunem doar pe care s-o arate (sau niciuna)
+  if (cur.tvOwnSubs && !next.trackId && (next.kind === 'embedded' || next.id === 'none')) {
+    // sincronizarea reglată se aplică doar fișierului VTT: pista cu decalaj se încarcă din nou, ca fișier
+    if (next.kind === 'embedded' && (store.data.subOffsets || {})[subOffsetKey(cur.info.file, next)]) {
+      return play({ index: cur.index, deviceId: cur.deviceId, audioIndex: cur.audioIndex, subtitle: id, startAt: currentPosition() });
+    }
+    cur.subtitlePicked = true;
+    await session.setEmbedded(next.kind === 'embedded' ? next.index : null, textTrackStyle());
+    if (cur.session !== session || cur.token !== token) return;
+    cur.subtitle = next.id;
+    send('nowPlaying', nowPlaying());
+    return;
+  }
   cur.subtitlePicked = true;
   if (next.trackId) await item.subs.get(next.trackId)();
   if (cur.session !== session || cur.token !== token || cur.loading) return;
