@@ -294,6 +294,7 @@ function renderHome() {
   $('homeFull').hidden = empty;
   if (empty) return;
   renderHero();
+  tilePlace = 'home';
   // Acasă arată doar ce ai început și n-ai terminat; restul e în Bibliotecă.
   const playingFile = state.np && state.np.file;
   const series = lib.series.filter((s) => s.watchedCount < s.episodes.length
@@ -482,6 +483,10 @@ function openSeries(key) {
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+// Unde se desenează cardurile acum (Acasă sau Bibliotecă). Imaginea păstrată ține de acest loc, nu de
+// ecranul deschis: Acasă se redesenează și când ești în Bibliotecă (de exemplu la alegerea televizorului),
+// iar cu ecranul în cheie cardurile de pe Acasă mutau imaginile din grila Bibliotecii, care rămâneau goale.
+let tilePlace = 'home';
 function tileBase(file, t, menuItems, entry) {
   const b = h('div', 'tile');
   b.tabIndex = 0;
@@ -489,7 +494,7 @@ function tileBase(file, t, menuItems, entry) {
   const f = h('div', 'frame');
   // imaginea cardului se păstrează între redesenări (de exemplu la clic pe un film de pe Acasă):
   // altfel fiecare card pornea iar de la transparent și toată pagina „clipea”
-  const img = keptImg('tile|' + state.view + '|' + file + '|' + t);
+  const img = keptImg('tile|' + tilePlace + '|' + file + '|' + t);
   f.appendChild(img);
   loadArt(img, entry, file, t);
   b.appendChild(f);
@@ -634,6 +639,7 @@ function renderLibrary() {
   const lib = state.library;
   const q = state.search.toLowerCase();
   const grid = $('libGrid');
+  tilePlace = 'library';
   const npFile = state.np && state.np.file;
   const tiles = [];
   const used = new Set();
